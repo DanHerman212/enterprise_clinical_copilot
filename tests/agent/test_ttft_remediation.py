@@ -556,7 +556,87 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guard is 30s so Vertex queue stalls don't prematurely restart."""
-    assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
+    """Stream first-token guards fail over promptly on dead sockets without clipping healthy turns."""
+    assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 15.0
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 18.0
+
+
+def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
+    """On `GEMINI_MODEL`, `/ehr` prose routes to `HELPER_MODEL` (`CALL_PROFILE_MINIMAL`); others keep their model."""
+    from services.mcp import config as mcp_config
+
+    seen: dict[str, Any] = {}
+
+    def _build(model, **kwargs):
+        seen["model"] = model
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(model_turn, "build_llm", _build)
+    deterministic._formatting_client(routing.command_for("summarize"), mcp_config.GEMINI_MODEL)
+    assert seen == {
+        "model": mcp_config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+    }
+
+    seen.clear()
+    deterministic._formatting_client(routing.command_for("summarize"), "test-model")
+    assert seen == {
+        "model": "test-model",
+        "call_profile": gateway.CALL_PROFILE_LOW,
+    }
+
+    seen.clear()
+    deterministic._formatting_client(routing.command_for("labs"), mcp_config.GEMINI_MODEL)
+    assert seen == {
+        "model": mcp_config.GEMINI_MODEL,
+        "call_profile": gateway.CALL_PROFILE_LOW,
+    }
+
+
+def test_ehr_late_predict_result_does_not_overwrite_reviewing_stage(monkeypatch):
+    """Late `predict_readmission` completion suppresses its `result` UI event once `reviewing` starts."""
+
+    class _LatePredictToolbox:
+        async def call(self, name, _args):
+            if name == "rag_search_sections":
+                return {
+                    "hadm_id": 90000015,
+                    "returned": 1,
+                    "passages": [{"section": "brief_hospital_course", "text": "Stable stay.", "id": "p1"}],
+                }
+            if name == "predict_readmission":
+                await asyncio.sleep(0.05)
+                return {"probability": 0.24, "threshold": 0.11, "decision": 1, "top_factors": []}
+            return {}
+
+    class _DelayedFormatModel:
+        async def astream(self, _prompt, config=None):
+            await asyncio.sleep(0.08)
+            yield AIMessageChunk(content="**Hospital course & procedures.**\nStable stay ^[1].")
+
+    async def _no_comp(*_a, **_kw):
+        return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(deterministic, "_readmission_comparators", _no_comp)
+    with patch.object(model_turn, "build_llm", lambda *_a, **_kw: _DelayedFormatModel()):
+        state = asyncio.run(deterministic.run_command(
+            _LatePredictToolbox(),
+            routing.command_for("summarize"),
+            90000015,
+            question="/ehr",
+            model="gemini-4-hydrogen",
+            on_event=events.append,
+            prose_stream=True,
+        ))
+
+    review_idx = next(i for i, e in enumerate(events) if e.get("stage") == stages.STAGE_REVIEWING)
+    late_predict_results = [
+        e for e in events[review_idx:]
+        if e.get("stage") == stages.STAGE_RESULT and e.get("tool") == "predict_readmission"
+    ]
+    assert late_predict_results == []
+    assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
+    assert "24.0%" in graph.final_text(state)
 

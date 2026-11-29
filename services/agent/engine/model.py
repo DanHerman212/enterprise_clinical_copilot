@@ -69,7 +69,7 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 30.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32

@@ -822,7 +822,7 @@ async def _retrying(
         call, what=what, attempts=attempts, pause_fn=_pause_before_retry
     )
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 30.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 15.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 
@@ -1072,7 +1072,7 @@ _FORMATTING_PROFILE = model_gateway.FORMATTING_PROFILES
 
 def _formatting_client(command: Command, model: str) -> Any:
     """The client this command's formatting turn runs on."""
-    if str(command.wire) == "meds" and model == mcp_config.GEMINI_MODEL:
+    if str(command.wire) in ("meds", "summarize") and model == mcp_config.GEMINI_MODEL:
         return model_gateway.build_llm(
             mcp_config.HELPER_MODEL,
             call_profile=model_gateway.CALL_PROFILE_MINIMAL,
@@ -1146,9 +1146,10 @@ async def run_command(
         evidence_state=evidence_state,
     )
     prose_started = False
+    reviewing_started = False
 
     def _predict_event_sink(event: dict[str, Any]) -> None:
-        if not prose_started:
+        if not prose_started and not reviewing_started:
             _emit(on_event, event)
 
     predict_task = (
@@ -1299,6 +1300,7 @@ async def run_command(
 
         if command.wire == "summarize" and not outpatient_record and command.prose:
             command_extras["has_discharge_section"] = _has_discharge_section(recorded)
+            reviewing_started = True
             _emit(on_event, stages.reviewing_event(
                 cite_labels=cite_labels_from(evidence_state, recorded),
             ))

@@ -589,6 +589,13 @@ def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
     seen.clear()
     deterministic._formatting_client(routing.command_for("labs"), mcp_config.GEMINI_MODEL)
     assert seen == {
+        "model": mcp_config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+    }
+
+    seen.clear()
+    deterministic._formatting_client(routing.command_for("literature"), mcp_config.GEMINI_MODEL)
+    assert seen == {
         "model": mcp_config.GEMINI_MODEL,
         "call_profile": gateway.CALL_PROFILE_LOW,
     }
@@ -737,4 +744,115 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
         "duration_ms": record["duration_ms"],
         "trace_id": "lf-trace-4",
     }
+
+
+def test_labs_skips_prior_session_bloat():
+    """`/labs` does not inject prior-turn `<session_evidence_state>` into its formatting prompt."""
+    captured_prompts: list[list[Any]] = []
+
+    class _LabsToolbox:
+        async def call(self, name, _args):
+            if name == "get_lab_trends":
+                return {
+                    "hadm_id": 90000015,
+                    "returned": 1,
+                    "trends": [{
+                        "label": "Creatinine",
+                        "specimen": "Blood",
+                        "unit": "mg/dL",
+                        "reference_low": 0.6,
+                        "reference_high": 1.3,
+                        "points": [{"offset_days": 1.0, "value": 1.8}],
+                    }],
+                }
+            return {}
+
+    class _SpyLabsLLM:
+        async def ainvoke(self, messages, config=None):
+            captured_prompts.append(messages)
+            return AIMessage(content="Creatinine was 1.8 mg/dL on day 1.")
+
+    replayed = [{
+        "name": "rag_search_sections",
+        "args": {"hadm_id": 90000015},
+        "response": {
+            "hadm_id": 90000015,
+            "returned": 1,
+            "passages": [{
+                "id": "MT-2788-DS_brief_hospital_course_1",
+                "section": "brief_hospital_course",
+                "text": "Prior turn hospital course narrative that should not bloat /labs.",
+            }],
+        },
+    }]
+
+    with patch.object(deterministic, "_formatting_client", lambda *_a, **_kw: _SpyLabsLLM()):
+        state = asyncio.run(deterministic.run_command(
+            _LabsToolbox(),
+            routing.command_for("labs"),
+            90000015,
+            question="/labs",
+            model="gemini-4-hydrogen",
+            replayed_calls=replayed,
+        ))
+
+    assert len(captured_prompts) == 1
+    human_prompt = captured_prompts[0][-1].content
+    assert "<session_evidence_state" not in human_prompt
+    assert "Creatinine" in human_prompt
+    assert "Creatinine" in graph.final_text(state)
+
+
+def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
+    """`/meds` bounds `ainvoke` at `MEDS_AINVOKE_TIMEOUT_S` and retries cleanly without calling `astream`."""
+    assert deterministic.MEDS_AINVOKE_TIMEOUT_S == 12.0
+
+    calls: list[str] = []
+
+    class _MedsToolbox:
+        async def call(self, name, _args):
+            if name == "discharge_medications":
+                return {
+                    "hadm_id": 90000015,
+                    "returned": 1,
+                    "passages": [{
+                        "id": "MT-2788-DS_discharge_medications_1",
+                        "section": "discharge_medications",
+                        "text": "Discharge medications: Aspirin 81 mg daily.",
+                    }],
+                }
+            return {}
+
+    class _SlowThenFastInvokeMedsLLM:
+        async def astream(self, _messages, config=None):
+            calls.append("astream")
+            yield AIMessageChunk(content="{}")
+
+        async def ainvoke(self, _messages, config=None):
+            calls.append("ainvoke")
+            if len(calls) == 1:
+                await asyncio.sleep(0.5)
+            return AIMessage(
+                content='{"medications": [{"medication": "Aspirin", "dosage": "81 mg", "frequency": "daily", "route": "", "setting": "discharge"}]}'
+            )
+
+    events: list[dict[str, Any]] = []
+    with (
+        patch.object(deterministic, "MEDS_AINVOKE_TIMEOUT_S", 0.04),
+        patch.object(deterministic, "_formatting_client", lambda *_a, **_kw: _SlowThenFastInvokeMedsLLM()),
+    ):
+        state = asyncio.run(deterministic.run_command(
+            _MedsToolbox(),
+            routing.command_for("meds"),
+            90000015,
+            question="/meds",
+            model="gemini-4-hydrogen",
+            on_event=events.append,
+            prose_stream=True,
+        ))
+
+    assert calls == ["ainvoke", "ainvoke"]
+    deltas = [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA]
+    assert deltas == [state["deterministic_answer"]]
+    assert "Aspirin" in state["deterministic_answer"]
 

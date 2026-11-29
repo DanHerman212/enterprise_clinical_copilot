@@ -823,6 +823,7 @@ async def _retrying(
     )
 
 STREAM_FIRST_TOKEN_TIMEOUT_S = 15.0
+MEDS_AINVOKE_TIMEOUT_S = 12.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 
@@ -834,12 +835,35 @@ async def _formatting_turn(
     config: dict | None,
     announce: Callable[[str], None] | None = None,
     on_thought: Callable[[str], None] | None = None,
+    invoke_timeout_s: float | None = None,
 ) -> Any:
     """Run one formatting model turn, streaming deltas when `announce` is provided."""
     if announce is None:
-        return await _retrying(
-            lambda: llm.ainvoke(prompt, config=config), what="the formatting turn"
-        )
+        if invoke_timeout_s is None:
+            return await _retrying(
+                lambda: llm.ainvoke(prompt, config=config), what="the formatting turn"
+            )
+        try:
+            return await _retrying(
+                lambda: asyncio.wait_for(
+                    llm.ainvoke(prompt, config=config), timeout=invoke_timeout_s
+                ),
+                what="the formatting turn",
+            )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            logger.warning(
+                "formatting ainvoke exceeded %.1fs (%s); retrying once with bounded fallback",
+                invoke_timeout_s,
+                exc,
+            )
+            return await _retrying(
+                lambda: asyncio.wait_for(
+                    llm.ainvoke(prompt, config=config),
+                    timeout=FALLBACK_AINVOKE_TIMEOUT_S,
+                ),
+                what="the formatting turn",
+                attempts=2,
+            )
 
     attempt = 1
     while True:
@@ -1072,7 +1096,7 @@ _FORMATTING_PROFILE = model_gateway.FORMATTING_PROFILES
 
 def _formatting_client(command: Command, model: str) -> Any:
     """The client this command's formatting turn runs on."""
-    if str(command.wire) in ("meds", "summarize") and model == mcp_config.GEMINI_MODEL:
+    if str(command.wire) in ("meds", "summarize", "labs") and model == mcp_config.GEMINI_MODEL:
         return model_gateway.build_llm(
             mcp_config.HELPER_MODEL,
             call_profile=model_gateway.CALL_PROFILE_MINIMAL,
@@ -1373,7 +1397,9 @@ async def run_command(
             instruction = formatting_for(command.wire)
             if command.wire == "meds":
                 instruction = meds_formatting_for(sections)
-            format_session_block = "" if command.wire == "meds" else prior_session_block
+            format_session_block = (
+                "" if command.wire in ("meds", "labs") else prior_session_block
+            )
             format_messages = [
                 SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
                 HumanMessage(content=_formatter_input(
@@ -1394,6 +1420,9 @@ async def run_command(
                 config=config,
                 announce=_announce if streams and command.prose_is_model_output else None,
                 on_thought=_announce_thought if streams and command.prose_is_model_output and on_event is not None else None,
+                invoke_timeout_s=(
+                    MEDS_AINVOKE_TIMEOUT_S if command.wire == "meds" else None
+                ),
             )
     finally:
         if predict_task is not None and not predict_task.done():

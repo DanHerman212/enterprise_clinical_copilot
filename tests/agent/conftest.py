@@ -54,6 +54,7 @@ os.environ.setdefault("PROJECT_ID", _project_id_from_repo_env() or "unit-test-pr
 @pytest.fixture(autouse=True)
 def _forget_cached_reads():
     """Clear process-level agent and MCP read caches between tests."""
+    from services.agent.engine import gateway, mcp_client
     from services.agent.routing import admission_context
     from services.mcp.dependencies.features import clear_feature_cache
     from services.mcp.tools import retrieval
@@ -61,10 +62,14 @@ def _forget_cached_reads():
     admission_context.clear_read_cache()
     clear_feature_cache()
     retrieval.clear_caches()
+    mcp_client.clear_pool()
+    gateway.clear_client_cache()
     yield
     admission_context.clear_read_cache()
     clear_feature_cache()
     retrieval.clear_caches()
+    mcp_client.clear_pool()
+    gateway.clear_client_cache()
 
 
 @pytest.fixture(scope="session")

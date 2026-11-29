@@ -11,10 +11,12 @@ nothing and breaks when an instance is recycled.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
 import re
+from typing import Any
 import uuid
 
 from starlette.applications import Starlette
@@ -22,13 +24,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from services.agent.telemetry import observability as chain
-from services.agent.routing import encounter, routing
-from services.agent.telemetry import stages
-from services.agent.routing import routing as questions
 from services.agent import turn
 from services.agent.ingress.contracts import AgentRequestError, parse_agent_request
-from services.agent.telemetry import observability
+from services.agent.routing import encounter, routing
+from services.agent.telemetry import observability, stages
 from services.agent.turn import (
     AgentAnswerUnavailable,
     MCP_TRANSPORT,
@@ -42,6 +41,9 @@ from services.agent.turn import (
     unserved_admission as _unserved_admission,
 )
 from services.mcp.runtime import requires_cloud_run_auth, timeout_chain
+
+chain = observability
+questions = routing
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +263,56 @@ async def health(request: Request) -> JSONResponse:
     )
 
 
+def _is_outpatient(state: dict | Any) -> bool:
+    if isinstance(state, dict) and "is_outpatient" in state:
+        return state["is_outpatient"] is True
+    return encounter.current_is_outpatient() is True
+
+
+def _record_chain_failure(
+    exc: BaseException,
+    route_path: str,
+    parsed: dict,
+    trace: str,
+    log: _StageLog,
+) -> tuple[str, str, str | None, int]:
+    """Unwrap, log, and record timeout or infrastructure errors for `/ask` and `/ask/stream`."""
+    if isinstance(exc, TimeoutError):
+        logger.error(
+            "agent %s timed out after %.0fs trace=%s",
+            route_path,
+            ASK_TIMEOUT_SECONDS,
+            trace,
+        )
+        log.record(trace, parsed["question"], "timeout", error="timeout")
+        return (
+            "timeout",
+            f"The agent did not answer within {ASK_TIMEOUT_SECONDS:.0f}s.",
+            None,
+            504,
+        )
+    cause = exc
+    if isinstance(exc, BaseExceptionGroup):
+        detail = " | ".join(str(e) for e in exc.exceptions)
+        cause = RuntimeError(f"{type(exc).__name__}: {detail}")
+        cause.__cause__ = exc
+    correlation_id = uuid.uuid4().hex[:12]
+    logger.error(
+        "agent %s failed [%s] trace=%s",
+        route_path,
+        correlation_id,
+        trace,
+        exc_info=cause,
+    )
+    log.record(trace, parsed["question"], "error", error="agent_failed")
+    return (
+        "agent_failed",
+        "The agent failed to answer. Please retry.",
+        correlation_id,
+        502,
+    )
+
+
 async def ask_route(request: Request) -> JSONResponse:
     error = _auth_error(request)
     if error is not None:
@@ -270,63 +322,28 @@ async def ask_route(request: Request) -> JSONResponse:
     if error is not None:
         return error
 
-    # Input validation is settled: from here the chain runs, and every exit below
-    # emits exactly one execution record.
     log = _StageLog(intent=parsed.get("intent"))
-    # Before the chain, because "is this admission served?" is a lookup and a lookup
-    # answered deterministically cannot be talked into inventing a patient.
     refusal = await _unserved_admission(parsed, trace)
     if refusal is not None:
         return JSONResponse(refusal)
-    # The turn span: opened before the chain and closed after the composition,
-    # because the answer is not settled until the guardrails have run
-    # (`turn.compose_success`). It used to be opened inside `graph.ask`, which was
-    # right while the trace was written there; once the write moved to `turn.py`
-    # the span had already closed, and every trace row lost both columns.
     with turn.turn_trace(parsed):
         try:
             state = await _run_chain(parsed, on_event=log)
-        except TimeoutError:
-            logger.error("agent /ask timed out after %.0fs trace=%s", ASK_TIMEOUT_SECONDS, trace)
-            log.record(trace, parsed["question"], "timeout", error="timeout")
-            return JSONResponse(
-                {"error": "timeout",
-                 "message": f"The agent did not answer within {ASK_TIMEOUT_SECONDS:.0f}s."},
-                status_code=504,
-            )
         except Exception as exc:
-            # Never let an infrastructure failure surface as a plausible answer.
-            # The MCP SDK raises asyncio.ExceptionGroup when a transport task
-            # fails; unwrap it so the real cause is logged instead of hiding
-            # behind "unhandled errors in a TaskGroup".
-            cause = exc
-            if isinstance(exc, BaseExceptionGroup):
-                detail = " | ".join(str(e) for e in exc.exceptions)
-                cause = RuntimeError(f"{type(exc).__name__}: {detail}")
-                cause.__cause__ = exc  # keep the group as the logged root cause
-            # Detail stays server-side (ECC-06): exception text routinely embeds
-            # the private MCP URL, IAM/audience detail and table names. The caller
-            # gets a stable code + correlation id that pairs with the log line.
-            correlation_id = uuid.uuid4().hex[:12]
-            logger.error("agent /ask failed [%s] trace=%s", correlation_id, trace, exc_info=cause)
-            log.record(trace, parsed["question"], "error", error="agent_failed")
-            return JSONResponse(
-                {"error": "agent_failed",
-                 "message": "The agent failed to answer. Please retry.",
-                 "correlation_id": correlation_id},
-                status_code=502,
+            code, message, correlation_id, status_code = _record_chain_failure(
+                exc, "/ask", parsed, trace, log
             )
+            body: dict[str, Any] = {"error": code, "message": message}
+            if correlation_id:
+                body["correlation_id"] = correlation_id
+            return JSONResponse(body, status_code=status_code)
 
         try:
             payload = await _compose_success(
                 parsed["question"], state, trace,
                 want_follow_ups=parsed.get("follow_ups") is True,
-                outpatient=encounter.current_is_outpatient() is True,
+                outpatient=_is_outpatient(state),
                 asked=_asked_questions(parsed),
-                # The workflow this run went through, carried in the answer rather than
-                # only in the frames. A caller that never streamed (this route) has no other
-                # way to learn it, and a stored turn keeps it so a browser refresh does not
-                # take the run's own account with it.
                 steps=log.steps,
             )
         except AgentAnswerUnavailable as exc:
@@ -597,40 +614,14 @@ async def _stream_frames(
 
         try:
             state = task.result()
-        except TimeoutError:
-            logger.error(
-                "agent /ask/stream timed out after %.0fs trace=%s",
-                ASK_TIMEOUT_SECONDS, trace,
-            )
-            log.record(trace, parsed["question"], "timeout", error="timeout")
-            yield _error_frame(
-                "timeout",
-                f"The agent did not answer within {ASK_TIMEOUT_SECONDS:.0f}s.",
-            )
-            return
         except Exception as exc:
-            # Same unwrapping and same policy as /ask: the detail stays in the
-            # log (ECC-06), the caller gets a code and a correlation id.
-            cause = exc
-            if isinstance(exc, BaseExceptionGroup):
-                detail = " | ".join(str(e) for e in exc.exceptions)
-                cause = RuntimeError(f"{type(exc).__name__}: {detail}")
-                cause.__cause__ = exc
-            correlation_id = uuid.uuid4().hex[:12]
-            logger.error(
-                "agent /ask/stream failed [%s] trace=%s", correlation_id, trace, exc_info=cause
+            code, message, correlation_id, _status = _record_chain_failure(
+                exc, "/ask/stream", parsed, trace, log
             )
-            log.record(trace, parsed["question"], "error", error="agent_failed")
-            yield _error_frame(
-                "agent_failed", "The agent failed to answer. Please retry.", correlation_id
-            )
+            yield _error_frame(code, message, correlation_id)
             return
 
-        # The model has stopped; the guardrails have not run yet. Say so rather
-        # than letting the stream go silent at the point closest to the answer.
         verify = stages.verify_event()
-        # Recorded as a step as well as sent, because the payload's `steps` is the list
-        # the reader watched and this frame is part of it — the chain does not emit it.
         log.note(verify)
         yield _sse(stages.STAGE_VERIFY, verify)
 
@@ -638,10 +629,8 @@ async def _stream_frames(
             payload = await _compose_success(
                 parsed["question"], state, trace,
                 want_follow_ups=parsed.get("follow_ups") is True,
-                outpatient=encounter.current_is_outpatient() is True,
+                outpatient=_is_outpatient(state),
                 asked=_asked_questions(parsed),
-                # The same labels the frames above carried, in the terminal payload: the
-                # stream is the live view of the run and this is the durable one.
                 steps=log.steps,
             )
         except AgentAnswerUnavailable as exc:
@@ -689,28 +678,33 @@ async def _stream_frames(
             task.cancel()
 
 
+@asynccontextmanager
+async def _lifespan(_app: Starlette):
+    yield
+    await turn.shutdown()
+
+
 app = Starlette(
     routes=[
         Route("/health", health, methods=["GET"]),
         Route("/ask", ask_route, methods=["POST"]),
         Route("/ask/stream", ask_stream_route, methods=["POST"]),
-    ]
+    ],
+    lifespan=_lifespan,
 )
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    # Python's root logger defaults to WARNING and nothing else in this process
-    # configures logging, so the per-request INFO line in ask_route would be
-    # discarded — Cloud Run collects stdout and stderr, and nothing was writing
-    # there at INFO. One line per request at INFO, everything else at ERROR, is
-    # the intended volume. uvicorn's own dictConfig leaves the root logger
-    # alone, so this survives the call below.
     logging.basicConfig(
         level=logging.INFO,
         format="%(levelname)s %(asctime)s %(name)s %(message)s",
     )
 
-    # Cloud Run injects PORT. Do not hardcode it.
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")))
+    uvicorn.run(
+        "services.agent.ingress.http:app",
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "8080")),
+        workers=int(os.environ.get("WEB_CONCURRENCY", "2")),
+    )

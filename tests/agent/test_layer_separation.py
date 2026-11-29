@@ -95,6 +95,7 @@ AGENT_MODULES = frozenset({
     'engine/gateway.py',
     'engine/graph.py',
     'engine/mcp_client.py',
+    'engine/tool_executor.py',
     'engine/model.py',
     'engine/prompts.py',
     'ingress/__init__.py',

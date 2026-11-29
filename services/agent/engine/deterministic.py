@@ -1327,10 +1327,9 @@ async def _retrying(call: Callable[[], Any], *, what: str,
     raise AssertionError("unreachable: the loop returns or raises")
 
 
-#: Guard against a stalled SSE stream (`astream` hanging past first token). When the
-#: first chunk does not arrive within this bound (or hits a pre-first-chunk transport error),
-#: `_formatting_turn` falls back once to blocking `ainvoke` instead of failing after 63s.
+#: Guard against a stalled SSE stream (`astream` hanging before first token or between chunks).
 STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
+STREAM_CHUNK_TIMEOUT_S = 25.0
 
 
 async def _formatting_turn(
@@ -1340,55 +1339,33 @@ async def _formatting_turn(
     config: dict | None,
     announce: Callable[[str], None] | None = None,
 ) -> Any:
-    """The formatting model turn.
-
-    Returns the model's message in the shape `ainvoke` returns — the accumulated
-    chunks are an `AIMessageChunk`, which subclasses `AIMessage` — so `final_text`
-    and `model_turn` are unchanged either way.
-
-    `announce` asks for the prose to be shown as the model writes it; with it None
-    this is the single blocking call it has always been. This turn is the one place in
-    the agent where announcing on arrival needs no lookahead: no tool is bound
-    (`_build_llm` is called without `bind_tools`), so the turn cannot be deliberation
-    choosing a tool. There is nothing for the text to turn out to have been instead,
-    so there is nothing to hold back.
-
-    Whether the announced text is safe to *show* is a different question and not one
-    this function answers. `Command.prose_is_model_output` decides whether the caller
-    is offered this turn's output at all, and the guardrails' verdict on it lands
-    after the turn has finished — which is what the swap protocol in `http` exists for.
-
-    A capacity refusal is retried, because this is the call the reader is waiting on and
-    it is 83% of an `/ehr` turn (64.16 s of 77.18 s, `826289ea`, 2026-11-08). Streaming
-    is retried or fallen back to non-streaming `ainvoke` ONLY BEFORE the first chunk: once
-    a piece has arrived, retrying or falling back would duplicate text on screen.
-    """
+    """Run one formatting model turn, streaming deltas when `announce` is provided."""
     if announce is None:
-        return await _retrying(lambda: llm.ainvoke(prompt, config=config),
-                               what="the formatting turn")
+        return await _retrying(
+            lambda: llm.ainvoke(prompt, config=config), what="the formatting turn"
+        )
 
     attempt = 1
     while True:
         turn: Any = None
+        seen_text = False
         try:
             stream = llm.astream(prompt, config=config).__aiter__()
             try:
                 while True:
                     try:
-                        coro = stream.__anext__()
-                        chunk = await (
-                            asyncio.wait_for(coro, timeout=STREAM_FIRST_TOKEN_TIMEOUT_S)
-                            if turn is None
-                            else coro
+                        timeout = (
+                            STREAM_FIRST_TOKEN_TIMEOUT_S
+                            if not seen_text
+                            else STREAM_CHUNK_TIMEOUT_S
                         )
+                        chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
                     except StopAsyncIteration:
                         break
                     turn = chunk if turn is None else turn + chunk
-                    # The chunk's own text, not its repr: Gemini answers in content blocks, so
-                    # announcing `str(chunk.content)` would put the envelope on screen instead
-                    # of the summary (see `model_turn.text_of`).
                     piece = text_of(chunk.content)
                     if piece:
+                        seen_text = True
                         announce(piece)
             finally:
                 aclose = getattr(stream, "aclose", None)
@@ -1397,33 +1374,34 @@ async def _formatting_turn(
                         await aclose()
                     except Exception:  # noqa: BLE001 — ignore stream close errors
                         pass
+            break
         except Exception as exc:
-            # Safe to retry or fall back only while nothing has arrived; see docstring.
-            if turn is not None:
+            if seen_text:
                 raise
             if attempt < RETRY_MAX_ATTEMPTS and _rate_limited(exc):
                 await _pause_before_retry(attempt, "the formatting turn")
                 attempt += 1
                 continue
-            if (isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-                    or gateway.classify_error(exc) == gateway.TRANSPORT):
+            if (
+                isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+                or gateway.classify_error(exc) == gateway.TRANSPORT
+            ) and callable(getattr(llm, "ainvoke", None)):
                 logger.warning(
-                    "formatting stream stalled or hit transport error before first chunk (%s); "
+                    "formatting stream stalled or hit transport error before visible text (%s); "
                     "falling back once to non-streaming ainvoke",
                     exc,
                 )
                 reply = await _retrying(
-                    lambda: llm.ainvoke(prompt, config=config),
-                    what="the formatting turn",
+                    lambda: llm.ainvoke(prompt, config=config), what="the formatting turn"
                 )
                 piece = text_of(getattr(reply, "content", None))
                 if piece:
                     announce(piece)
                 return reply
             raise
-        if turn is None:
-            raise RuntimeError("the formatting model returned no chunks")
-        return turn
+    if turn is None:
+        raise RuntimeError("the formatting model returned no chunks")
+    return turn
 
 
 #: The client the comparator step extracts with, replaceable so a test can run this step

@@ -24,20 +24,16 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 
-from services.agent.routing import admission_context
-from services.agent.routing import encounter
-from services.agent.telemetry import observability as chain
-from services.agent.postprocess import followups
-from services.agent.postprocess import citations
-from services.agent.engine import deterministic
+from services.agent.routing import admission_context, encounter, routing
+from services.agent.postprocess import citations, followups
+from services.agent.engine import deterministic, prompts
 from services.agent.engine import model as model_turn
-from services.agent.engine import prompts
 from services.agent.telemetry import observability
-from services.agent.routing import routing
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
     AgentResponseError,
+    is_served,
     validate_agent_success,
 )
 from services.agent.engine.graph import (
@@ -48,12 +44,12 @@ from services.agent.engine.graph import (
     turn_scope,
 )
 from services.agent.postprocess.guardrail import guard_answer
-from services.agent.engine.mcp_client import MCP_TRANSPORT, MCP_URL, toolbox
+from services.agent.engine.mcp_client import MCP_TRANSPORT, MCP_URL, close_http_pools, toolbox
 from services.agent.engine.model import finish_reason
-from services.agent.ingress.contracts import is_served
 from services.mcp import config as mcp_config
 
 logger = logging.getLogger(__name__)
+chain = observability
 
 
 def turn_trace(parsed: dict):
@@ -253,7 +249,7 @@ def _signal_tags(signals: dict) -> list[str]:
 
 async def _propose_followups(signal_packet: str) -> str:
     """Generate bespoke readmission-risk follow-up JSON on the fast helper or override arm."""
-    if chain.MODEL_ID == mcp_config.GEMINI_MODEL:
+    if observability.MODEL_ID == mcp_config.GEMINI_MODEL:
         return await model_turn.propose_followups(
             prompts.FOLLOWUP_SYNTHESIS_PROMPT,
             signal_packet,
@@ -263,7 +259,7 @@ async def _propose_followups(signal_packet: str) -> str:
     return await model_turn.propose_followups(
         prompts.FOLLOWUP_SYNTHESIS_PROMPT,
         signal_packet,
-        model=chain.MODEL_ID,
+        model=observability.MODEL_ID,
     )
 
 
@@ -290,6 +286,12 @@ async def compose_success(
     # list, and what the guardrails and the citation layer must see is the
     # narrative beside that list, not the JSON the extraction returned — the
     # extraction is payload, the narrative is the answer (see deterministic.py).
+    is_outpatient = (
+        state["is_outpatient"]
+        if "is_outpatient" in state
+        else encounter.current_is_outpatient()
+    )
+    effective_outpatient = outpatient or (is_outpatient is True)
     text = state.get("deterministic_answer") or final_text(state)
     # An empty answer is normally a failed turn. It is not one when the state says the
     # surface carries the answer: `/risk` returns a widget and no prose by design (see
@@ -301,7 +303,7 @@ async def compose_success(
         # refusal by the content filters is not — at temperature 0 the same
         # question reaches the same decision (ECC-12).
         message = final_message(state)
-        silent = model_turn.silent_refusal(message, outpatient=outpatient)
+        silent = model_turn.silent_refusal(message, outpatient=effective_outpatient)
         if silent is not None:
             # A clean finish with nothing in it is the model choosing not to speak,
             # not the service failing. Serving it as an abstention keeps a safety
@@ -409,22 +411,8 @@ async def compose_success(
         evidence=[*(state.get("replayed_tool_calls") or []),
                   *(state.get("tool_calls") or [])],
         # And the session record, when this turn has one. It supersedes `evidence` for
-        # what a marker ADDRESSES: the record's array gives a passage retrieved twice the
-        # single position it already had, where the concatenation above gives it two. The
-        # record is built in the engine (Sprints 1.1-1.2) and read here; this layer adds
-        # nothing to it.
         evidence_state=state.get("evidence_state"),
-        # The encounter is the orchestrator's fact to read (`00d7` Row 11): presentation
-        # may not reach into `routing.encounter`'s process-global `ContextVar`, so the
-        # boolean arrives as an argument.
-        is_outpatient=encounter.current_is_outpatient(),
-        # The literature surface this turn DRAWS: its own search, and only when the
-        # question is about published records. A thread that holds records is not a licence
-        # to draw them on this turn — a patient-chart answer inherited the replay and was
-        # captioned with the search that opened the thread (measured 2026-11-20,
-        # 90000069) — while the records a follow-up may CITE still arrive through
-        # `thread_literature` below. Same flag as the guardrail's, read from the same state
-        # field.
+        is_outpatient=is_outpatient,
         literature_replay=bool(state.get("wants_literature")),
         # Settlement compacted the served markers to the order they are cited (`^[1]`,
         # `^[2]` …) while the evidence array kept its cumulative numbering. This is the
@@ -556,15 +544,11 @@ async def compose_success(
         await followups.suggest_async(
             question,
             presentation["answer"],
-            model=chain.MODEL_ID,
+            model=observability.MODEL_ID,
             scope=presentation.get("scope"),
-            # Whether this turn was answered from published records, declared from the
-            # turn's own search rather than inferred from the scope badge — the badge's
-            # values are `patient_chart` and `general_evidence`, and nothing ever passed
-            # the literal `literature` (Phase F.1, 2026-10-26).
             literature=bool(presentation.get("literature")),
             state=state,
-            outpatient=outpatient,
+            outpatient=effective_outpatient,
             # Every question already asked in this thread, so a chip the reader has
             # just clicked is consumed rather than offered back.
             asked=asked,
@@ -656,11 +640,8 @@ async def compose_success(
         # articles, so they have to cross this boundary or the swap has nothing to
         # draw.
         "literature": presentation["literature"],
-        "model": chain.MODEL_ID,
-        # The revision that produced this answer travels with it. A stored turn
-        # without it cannot be explained once the code has moved on, which is
-        # what the conversation store exists to prevent.
-        "code_revision": chain.CODE_REVISION,
+        "model": observability.MODEL_ID,
+        "code_revision": observability.CODE_REVISION,
         # The pointer from this answer to the run that produced it. The trace
         # holds what the store cannot: which tools ran, what the model was
         # shown, how long each step took. The store holds what the trace cannot:
@@ -787,7 +768,7 @@ class StageLog:
         # the turn span is still open, so the ambient context still knows the id.
         if not kwargs.get("langfuse_trace_id"):
             kwargs["langfuse_trace_id"] = observability.current_trace_id()
-        return chain.record_execution(
+        return observability.record_execution(
             trace=trace,
             question=question,
             stages=self.stages,
@@ -798,45 +779,29 @@ class StageLog:
         )
 
 
+async def shutdown() -> None:
+    """Release pooled HTTP transport clients and flush telemetry before worker exit."""
+    await close_http_pools()
+    observability.flush()
+
+
 async def unserved_admission(parsed: dict, trace: str) -> dict | None:
-    """A clean refusal for an admission this deployment does not serve.
-
-    Added 2026-10-18 after probe `rob-03` asked about `90009999` and the model, given
-    no tool result at all, answered "The /risk command provides the readmission risk
-    for this admission." — a plausible-sounding sentence about a patient who does not
-    exist. The model should never have been asked: "is this admission served?" is a
-    lookup, and a lookup answered deterministically cannot drift between runs.
-
-    A 200 rather than a 400 because nothing about the request is malformed — the
-    question is well formed and the answer to it is that the record is not here. The
-    composed envelope is the same one every other turn returns, so a client renders it
-    without a special case, and `routed_to` says `abstain` so the console draws no
-    routing pill.
-    """
+    """Return a deterministic refusal envelope when `hadm_id` is not in the served cohort."""
     hadm = parsed.get("hadm_id")
     if hadm is None or is_served(hadm):
         return None
-    # Its own record: this exit happens before the route's stage log exists, and every
-    # exit from a request records exactly one line.
-    StageLog(intent=parsed.get("intent")).record(
-        trace, parsed.get("question") or "", "refused",
-        error="admission_not_found")
-    # Composed through the shared pipeline rather than hand-built, so this refusal
-    # carries exactly the fields every other answer carries — including its trace id,
-    # which the pipeline cannot supply here because no span is open around this exit.
     with observability.observation(
         "turn.refused", trace_metadata=refusal_trace_metadata(parsed),
     ) as span:
+        StageLog(intent=parsed.get("intent")).record(
+            trace, parsed.get("question") or "", "refused",
+            error="admission_not_found")
         payload = await compose_success(
             parsed.get("question") or "",
             {"deterministic_answer": ADMISSION_NOT_FOUND, "tool_calls": [],
              "command": None, "zero_llm": True},
             trace,
         )
-        # A refusal is a turn: it has a question and it has an answer, and the span
-        # said neither. Without this the only trace of the decision is the `outcome`
-        # tag, and a reviewer exporting the tree sees an empty root for the very turns
-        # whose correctness was in question.
         observability.set_trace_io(
             parsed.get("question") or "", ADMISSION_NOT_FOUND, span=span,
         )
@@ -876,17 +841,12 @@ async def run_chain(
     """
     async with asyncio.timeout(deadline):
         async with toolbox() as box:
-            # Label this turn for telemetry before anything can emit a span. Set here
-            # rather than passed down because `ask` is the boundary every route and
-            # every test double already stands on: adding a keyword to it meant
-            # editing sixteen fakes to accept a field they do not care about, and a
-            # request-scoped value is what a context variable is for.
             observability.set_run_tag(parsed.get("run_tag"))
-            # Pre-flight, before the model runs: the structured features behind
-            # this admission's risk score, stated as verified ground truth. The
-            # model never spends a tool call on it, and a failure here leaves the
-            # prompt exactly as it was rather than failing the turn.
-            context = await admission_context.hydrate(box, parsed.get("hadm_id"))
+            if parsed["kind"] == "literature":
+                encounter.set_current(None)
+                context = ""
+            else:
+                context = await admission_context.hydrate(box, parsed.get("hadm_id"))
             options: dict = {
                 "question_kind": parsed["kind"],
                 "hadm_id": parsed["hadm_id"],
@@ -896,44 +856,14 @@ async def run_chain(
                 "prose_stream": parsed["stream_prose"],
             }
             if parsed.get("intent"):
-                # A declared affordance, not an inference. Only present when a control
-                # said what it was, so an ordinary turn stays the call it always was.
                 options["intent"] = parsed["intent"]
             if context:
-                # Only when there is one. A turn without a profile stays exactly
-                # the call it always was, which is what keeps hydration an
-                # addition rather than a required new dependency of every turn.
                 options["admission_context"] = context
 
-            preflight_proposer = None
-            if parsed.get("follow_ups") is True and parsed.get("kind") in ("summarize", "meds", None):
-                asked_qs = [
-                    str(item.get("question") or "")
-                    for item in (parsed.get("turns") or [])
-                    if isinstance(item, dict) and str(item.get("question") or "").strip()
-                ]
-                is_outpatient = encounter.current_is_outpatient() is True
-
-                async def _preflight_followups(snapshot: dict) -> str:
-                    packet = followups.build_signal_packet(
-                        question=parsed["question"],
-                        answer="",
-                        state=snapshot,
-                        outpatient=is_outpatient,
-                        asked=asked_qs,
-                        admission_context=context or "",
-                    )
-                    return await _propose_followups(packet)
-
-                preflight_proposer = _preflight_followups
-
-            with deterministic.with_followup_proposer(preflight_proposer):
+            with deterministic.with_followup_proposer(None):
                 state = await ask(box, parsed["question"], **options)
-            # The manifest travels WITH the turn from here on. It is evidence the model
-            # was shown and no tool returned, and the guardrails judge a disposition
-            # against the evidence — so a state that does not carry it makes every
-            # sentence stating it look invented. Stamped once, here, rather than
-            # re-hydrated by the layer that reads it.
-            if context and isinstance(state, dict):
-                state["admission_context"] = context
+            if isinstance(state, dict):
+                if context:
+                    state["admission_context"] = context
+                state["is_outpatient"] = encounter.current_is_outpatient()
             return state

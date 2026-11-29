@@ -192,68 +192,42 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-#: Guard against a stalled SSE stream (`astream` hanging past first token).
+#: Guard against a stalled SSE stream (`astream` hanging before first token or between chunks).
 STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
+STREAM_CHUNK_TIMEOUT_S = 25.0
 
 
 async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
-    """One model turn, announced once it has turned out to be the answer.
-
-    Concatenates as it goes: `AIMessageChunk + AIMessageChunk` is how LangChain
-    accumulates a streamed turn, and `AIMessageChunk` subclasses `AIMessage`, so the
-    accumulator satisfies every `isinstance(m, AIMessage)` reading the graph already
-    does — `route()` and `final_message()` included.
-
-    The prose is held to the END of the turn, and announced then only if the turn called
-    no tool. `agent_node` writes two different things through one call — the deliberation
-    that picks a tool, and the answer the reader came for — and which one a turn is cannot
-    be known while it is being written.
-
-    This used to hold only the OPENING chunk, on the theory that a turn calling a tool
-    writes the call first. It does not. The measured failure on 2026-10-26 was a follow-up
-    after `/ehr` that opened with "I'll check the sections for an inpatient diagnosis",
-    then called a tool four times: each of those paragraphs reached the client, was drawn,
-    and was discarded when the run went back for evidence, so the reader watched the answer
-    appear and vanish four times in one turn. A hold on the opening chunk cannot help with
-    prose that PRECEDES the call.
-
-    What it costs is time-to-first-token on free-text turns: the prose arrives when the turn
-    ends rather than as it is written, and the client's reading cadence (`copilot_reveal.js`)
-    paces whatever arrives either way. What it buys is that no reader is shown a sentence
-    the turn then withdraws. The command path is untouched — `deterministic._format`
-    announces on arrival, because no tool is bound there and a formatting turn cannot be
-    anything but the answer.
-
-    `immediate` is the caller saying the hold has nothing to protect: with ZERO tools bound
-    the model cannot emit a tool call, so no sentence of the turn can be withdrawn and the
-    prose is announced as it arrives. `agent_node` passes it exactly when the answering
-    client is the unbound one. The delivered text is identical either way — this flag moves
-    the timing of the deltas and nothing else.
-    """
+    """Stream one model turn, holding prose until completion unless `immediate=True`."""
     pieces: list[str] = []
     turn: AIMessageChunk | None = None
+    seen_output = False
 
     for attempt in range(2):
         pieces = []
         turn = None
+        seen_output = False
         try:
             stream = llm.astream(messages).__aiter__()
             try:
                 while True:
                     try:
-                        coro = stream.__anext__()
-                        chunk = await (
-                            asyncio.wait_for(coro, timeout=STREAM_FIRST_TOKEN_TIMEOUT_S)
-                            if turn is None
-                            else coro
+                        timeout = (
+                            STREAM_FIRST_TOKEN_TIMEOUT_S
+                            if not seen_output
+                            else STREAM_CHUNK_TIMEOUT_S
                         )
+                        chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
                     except StopAsyncIteration:
                         break
                     turn = chunk if turn is None else turn + chunk
-                    # The chunk's own text, not its repr. Gemini answers in content blocks, and
-                    # `str(chunk.content)` announced the envelope and not the prose — measured live
-                    # on `/ehr`, 2026-10-14 (see `model_turn.text_of`).
                     piece = text_of(chunk.content)
+                    if (
+                        piece
+                        or has_tool_call(chunk)
+                        or bool(getattr(chunk, "tool_calls", None))
+                    ):
+                        seen_output = True
                     if piece:
                         pieces.append(piece)
                         if immediate:
@@ -266,28 +240,32 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                     except Exception:  # noqa: BLE001 — ignore stream close errors
                         pass
             break
-        except Exception as exc:  # noqa: BLE001 — retry/fallback only before first chunk
-            if turn is not None or pieces:
+        except Exception as exc:  # noqa: BLE001 — fallback only before visible output/tool calls
+            if seen_output:
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
             if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
                 logger.warning(
-                    "streamed_turn hit transient %s before first chunk; retrying once: %s",
+                    "streamed_turn hit transient %s before visible output; retrying once: %s",
                     kind,
                     exc,
                 )
                 await asyncio.sleep(2.0)
                 continue
-            if (timed_out or kind == gateway.TRANSPORT) and callable(getattr(llm, "ainvoke", None)):
+            if (
+                (timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY))
+                and callable(getattr(llm, "ainvoke", None))
+            ):
                 logger.warning(
-                    "streamed_turn stalled or hit transport error before first chunk (%s); "
+                    "streamed_turn stalled or failed (%s) before visible output (%s); "
                     "falling back once to non-streaming ainvoke",
+                    kind,
                     exc,
                 )
                 reply = await llm.ainvoke(messages)
                 gateway.stamp(reply)
-                if not has_tool_call(reply):
+                if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
                     piece = text_of(getattr(reply, "content", None))
                     if piece:
                         emit(on_event, stages.answer_delta_event(piece))
@@ -297,16 +275,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
     if turn is None:
         raise RuntimeError("the model returned no chunks")
 
-    # The settled turn carries the neutral outcome before anyone reads it. A streamed turn
-    # arrives as fragments and the metadata a provider reports the reason in is on the last
-    # of them, so this is the one place the whole turn exists — stamping here means the
-    # streaming path and the blocking path are read by the same rules.
     gateway.stamp(turn)
-
-    # Deliberation is never announced: not its held prefix, not the paragraph it wrote
-    # first. The turn is a routing turn, so none of it is the answer. With `immediate` the
-    # check cannot fire — no tool is bound, so there is no call to find — and it is kept
-    # because a turn that somehow produced one must not have its prose announced twice.
     if not has_tool_call(turn) and not immediate:
         for piece in pieces:
             emit(on_event, stages.answer_delta_event(piece))

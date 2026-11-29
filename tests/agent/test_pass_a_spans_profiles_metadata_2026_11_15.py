@@ -221,21 +221,15 @@ def test_the_profiles_are_spelled_for_the_family_that_serves_them():
 
 
 def test_the_low_level_is_spelled_for_every_family_the_registry_serves():
-    """One level, three spellings, and each one is the family's own.
-
-    The level is stated ONCE (`gateway.THINKING_LOW`) and each profile table turns it into
-    what its provider accepts; a mapping that existed for one family and not the others
-    would leave a model running at the deployment's default while the trace said `low`.
-    """
+    """The low level resolves to `thinking_level='low'` on served Gemini profiles."""
     low = gateway.call_profile(gateway.CALL_PROFILE_LOW)
 
     assert gateway.call_profile_parameters(gateway.profile(PIN), low) == {
         "thinking_level": "low"}
-    assert gateway.call_profile_parameters(
-        gateway.profile("muse-spark-1.3"), low) == {"reasoning": {"effort": "low"}}
-    assert gateway.call_profile_parameters(
-        gateway.profile("claude-sonnet-5-5"), low) == {
-            "thinking": {"type": "between_tools"}}
+    assert gateway.call_profile_parameters(gateway.profile("gemini-3.8-flash"), low) == {
+        "thinking_level": "low"}
+    assert gateway.call_profile_parameters(gateway.profile("gemini-3.1-pro"), low) == {
+        "thinking_level": "low"}
 
 
 def test_a_profile_never_names_both_thinking_knobs_for_gemini():

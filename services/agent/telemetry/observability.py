@@ -40,8 +40,6 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
-from typing import Any
-
 logger = logging.getLogger(__name__)
 
 # All three are required. A host without keys, or keys without a host, would

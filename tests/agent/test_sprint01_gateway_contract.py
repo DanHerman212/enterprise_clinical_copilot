@@ -34,13 +34,10 @@ PIN = "gemini-4-hydrogen"
 FLASH_CANDIDATE = "gemini-3.8-flash"
 HYDROGEN_CANDIDATE = "gemini-4-hydrogen"
 PRO_CANDIDATE = "gemini-3.1-pro"
-CLAUDE = "claude-sonnet-5-5"
-MUSE = "muse-spark-1.3"
 
-#: The five ids the programme evaluates as primary arms (`gemini-3.1-flash-lite` retired
-#: 2026-11-13) plus the pinned fast structured-JSON helper model (`HELPER_FLASH`).
-ALL_FIVE = (PIN, FLASH_CANDIDATE, PRO_CANDIDATE, CLAUDE, MUSE)
+#: The evaluated Google Gemini models plus the pinned fast structured-JSON helper model (`HELPER_FLASH`).
 HELPER_FLASH = "gemini-3.5-flash"
+ALL_GOOGLE = (PIN, FLASH_CANDIDATE, PRO_CANDIDATE)
 
 
 def _turn(text="", **metadata):
@@ -53,7 +50,7 @@ def _turn(text="", **metadata):
 
 
 def test_every_planned_model_has_a_profile():
-    assert set(gateway.PROFILES) == set(ALL_FIVE) | {HELPER_FLASH}
+    assert set(gateway.PROFILES) == set(ALL_GOOGLE) | {HELPER_FLASH}
 
 
 def test_a_canonical_id_and_its_wire_id_are_both_recorded():
@@ -146,12 +143,6 @@ def test_a_json_request_maps_to_each_providers_mechanism():
     assert gateway.wire_bindings(gateway.profile(PIN), {"json_mode": True}) == {
         "response_mime_type": "application/json",
     }
-    assert gateway.wire_bindings(gateway.profile(MUSE), {"json_mode": True}) == {
-        "response_format": {"type": "json_object"},
-    }
-    # Anthropic has no request-level JSON parameter, and inventing one would be a setting
-    # that never applies. The prompt already asks for the object.
-    assert gateway.wire_bindings(gateway.profile(CLAUDE), {"json_mode": True}) == {}
 
 
 def test_the_extraction_request_round_trips_through_the_default_profile():
@@ -174,83 +165,6 @@ def test_the_extraction_request_is_re_expressed_for_a_candidate():
         gateway.profile(PRO_CANDIDATE), deterministic._STRUCTURED_CALL_PARAMS)
     assert bound["thinking_level"] == "low"
     assert "response_mime_type" in bound
-
-
-# --------------------------------------------------------------------------------------
-# 3. Anthropic's two wire facts: no temperature, and no forcing.
-# --------------------------------------------------------------------------------------
-
-
-def test_a_provider_that_rejects_temperature_is_marked_as_such():
-    assert gateway.profile(CLAUDE).sends_temperature is False
-    assert gateway.profile(PIN).sends_temperature is True
-
-
-def test_tool_choice_forcing_is_translated_for_a_provider_that_rejects_it():
-    # A provider answering `tool_choice="any"` with a 400 is real, and the graph asks for
-    # it on every first turn. The translation happens at the wire boundary, so `graph.py`
-    # is untouched.
-    claude = gateway.profile(CLAUDE)
-    assert gateway.translate_tool_choice(claude, gateway.FORCE_ANY) == gateway.AUTO
-    assert gateway.translate_tool_choice(claude, "required") == gateway.AUTO
-    assert gateway.translate_tool_choice(claude, None) is None
-
-
-def test_a_provider_that_can_be_forced_is_left_alone():
-    gemini = gateway.profile(PIN)
-    assert gateway.translate_tool_choice(gemini, gateway.FORCE_ANY) == gateway.FORCE_ANY
-
-
-def test_the_tool_binding_carries_the_translated_choice():
-    claude = gateway.translate_tools(gateway.profile(CLAUDE), ["a", "b"], "any")
-    assert claude["tool_choice"] == "auto"
-    assert claude["tools"] == ["a", "b"]
-    gemini = gateway.translate_tools(gateway.profile(PIN), ["a"], "any")
-    assert gemini["tool_choice"] == "any"
-
-
-# --------------------------------------------------------------------------------------
-# 4. Adjacent user turns, merged for a provider that requires alternation.
-# --------------------------------------------------------------------------------------
-
-
-def _conversation():
-    return [
-        SystemMessage(content="instructions"),
-        HumanMessage(content="the evidence record"),
-        HumanMessage(content="the question"),
-    ]
-
-
-def test_adjacent_user_turns_are_merged_for_a_strict_provider():
-    merged = gateway.merge_adjacent_human(_conversation())
-    assert [type(message).__name__ for message in merged] == [
-        "SystemMessage", "HumanMessage"]
-    assert merged[-1].content == "the evidence record\n\nthe question"
-
-
-def test_the_callers_message_list_is_not_mutated():
-    conversation = _conversation()
-    before = list(conversation)
-    gateway.merge_adjacent_human(conversation)
-    assert conversation == before
-    assert len(conversation) == 3
-
-
-def test_a_tolerant_provider_is_sent_the_conversation_unchanged():
-    conversation = _conversation()
-    assert gateway.wire_messages(gateway.profile(PIN), conversation) == conversation
-    assert len(gateway.wire_messages(gateway.profile(CLAUDE), conversation)) == 2
-
-
-def test_an_alternating_conversation_survives_the_merge_untouched():
-    conversation = [
-        SystemMessage(content="instructions"),
-        HumanMessage(content="one"),
-        AIMessage(content="two"),
-        HumanMessage(content="three"),
-    ]
-    assert gateway.merge_adjacent_human(conversation) == conversation
 
 
 # --------------------------------------------------------------------------------------
@@ -564,153 +478,7 @@ def test_the_gateway_does_not_retry_or_choose_a_model_for_itself():
 
 
 # --------------------------------------------------------------------------------------
-# 10. The Muse credential is refreshed rather than captured.
-# --------------------------------------------------------------------------------------
-
-
-def test_the_bearer_token_is_callable_and_minted_per_call():
-    token = gateway.BearerToken()
-    assert callable(token) is True
-    # The callable is the contract: a static string captured at construction expires inside
-    # one long evaluation run and then fails every remaining item for no reason.
-    assert not isinstance(token, str)
-    assert "def __call__" in inspect.getsource(gateway.BearerToken)
-
-
-def test_the_responses_endpoint_names_the_project_and_the_publisher():
-    url = gateway.responses_base_url(gateway.profile(MUSE), project="a-project")
-    assert url == (
-        "https://aiplatform.googleapis.com/v1/projects/a-project"
-        "/locations/global/publishers/meta/v1"
-    )
-
-
-def test_a_profile_whose_sdk_is_missing_says_which_package():
-    # A silent fallback would be an evaluation of the wrong model, which is the one failure
-    # the programme cannot tolerate.
-    with pytest.raises(gateway.GatewayUnavailable) as caught:
-        gateway.chat_model(CLAUDE)
-    assert "langchain-anthropic" in str(caught.value)
-
-
-# --------------------------------------------------------------------------------------
-# 11. The wrapper: the three adaptations, proven against a fake provider.
-#
-# The two partner SDKs are not installed here, so the wrapper is exercised with a fake
-# inner client. That is the right unit: what this sprint decides is the adaptation, and
-# what the authorised ping decides is the wire.
-# --------------------------------------------------------------------------------------
-
-
-class _FakeProvider:
-    """A stand-in that records what it was asked and answers like a real turn."""
-
-    def __init__(self, content="answer", metadata=None) -> None:
-        self.calls: list[dict] = []
-        self.binds: list[dict] = []
-        self.content = content
-        self.metadata = metadata if metadata is not None else {"stop_reason": "end_turn"}
-
-    def bind(self, **kwargs):
-        self.binds.append(kwargs)
-        return _FakeProvider(self.content, self.metadata)
-
-    def bind_tools(self, tools, **kwargs):
-        self.calls.append({"tools": list(tools), **kwargs})
-        return _FakeProvider(self.content, self.metadata)
-
-    async def ainvoke(self, messages, config=None, **kwargs):
-        self.calls.append({"messages": list(messages), "config": config})
-        return AIMessage(content=self.content, response_metadata=dict(self.metadata))
-
-    async def astream(self, messages, config=None, **kwargs):
-        self.calls.append({"messages": list(messages), "config": config})
-        yield AIMessageChunk(content="ans")
-        yield AIMessageChunk(content="wer", response_metadata=dict(self.metadata))
-
-
-def _wrapped(fake, profile_name=CLAUDE):
-    return gateway._WireWrapper(fake, gateway.profile(profile_name))
-
-
-def test_the_wrapper_translates_a_forced_tool_choice_on_the_way_out():
-    fake = _FakeProvider()
-    _wrapped(fake).bind_tools(["rag_search"], tool_choice="any")
-    assert fake.calls[-1]["tool_choice"] == "auto"
-    assert fake.calls[-1]["tools"] == ["rag_search"]
-
-
-def test_the_wrapper_leaves_a_forceable_providers_choice_alone():
-    fake = _FakeProvider()
-    _wrapped(fake, PIN).bind_tools(["rag_search"], tool_choice="any")
-    assert fake.calls[-1]["tool_choice"] == "any"
-
-
-def test_the_wrapper_merges_adjacent_user_turns_and_stamps_the_turn():
-    fake = _FakeProvider(content="", metadata={"stop_reason": "refusal"})
-    result = asyncio.run(_wrapped(fake).ainvoke([
-        SystemMessage(content="instructions"),
-        HumanMessage(content="evidence"),
-        HumanMessage(content="question"),
-    ]))
-    sent = fake.calls[-1]["messages"]
-    assert [type(message).__name__ for message in sent] == ["SystemMessage", "HumanMessage"]
-    # The stamp is what lets the engine read one vocabulary whichever provider answered.
-    assert result.response_metadata[model_outcomes.OUTCOME_KEY] == model_outcomes.FILTERED
-    assert model_turn.outcome(result) == model_turn.REFUSED
-
-
-def test_the_wrapper_stamps_every_streamed_chunk():
-    fake = _FakeProvider(metadata={"stop_reason": "max_tokens"})
-
-    async def collect():
-        return [chunk async for chunk in
-                _wrapped(fake).astream([HumanMessage(content="q")])]
-
-    chunks = asyncio.run(collect())
-    # Every chunk carries the key, so the caller's accumulated turn does too; the reason a
-    # provider reports usually arrives on the last chunk, and that is the one that settles
-    # it. A first chunk stamped `unknown` is the honest reading of a fragment that has
-    # reported nothing yet.
-    assert all(model_outcomes.OUTCOME_KEY in chunk.response_metadata for chunk in chunks)
-    assert chunks[-1].response_metadata[model_outcomes.OUTCOME_KEY] == model_outcomes.LENGTH
-
-
-def test_the_accumulated_stream_reads_as_one_turn():
-    fake = _FakeProvider(metadata={"stop_reason": "max_tokens"})
-
-    async def accumulate():
-        whole = None
-        async for chunk in _wrapped(fake).astream([HumanMessage(content="q")]):
-            whole = chunk if whole is None else whole + chunk
-        return whole
-
-    whole = asyncio.run(accumulate())
-    assert model_turn.text_of(whole.content) == "answer"
-    assert model_turn.outcome(whole) == model_turn.TRUNCATED
-
-
-def test_the_wrapper_falls_through_to_the_wrapped_clients_own_attributes():
-    class _WithBounds(_FakeProvider):
-        timeout = 60
-        max_retries = 3
-
-    wrapped = _wrapped(_WithBounds())
-    assert wrapped.timeout == 60
-    assert wrapped.max_retries == 3
-
-
-# --------------------------------------------------------------------------------------
-# 12. The shapes live GCP endpoints actually return (probe of 2026-11-12).
-#
-# These fixtures are the payloads the three reachable profiles produced during the live
-# verification pass, kept here so a future change to `text_of`, `token_usage` or the
-# outcome reader is checked against the wire rather than against a guess.
-#
-# Provenance for `usage_metadata`: the probe read `thinking` and `cached` as INTEGERS for
-# every profile, and `token_usage` only reports an integer when the corresponding detail
-# mapping is present on the message. So the detail keys below were demonstrably on the
-# wire, and the numbers are the ones the probe printed.
+# 10. The shapes live GCP endpoints return.
 # --------------------------------------------------------------------------------------
 
 GEMINI_LIVE_METADATA = {
@@ -730,16 +498,6 @@ GEMINI_LIVE_METADATA = {
     },
 }
 
-META_LIVE_METADATA = {
-    "model_name": "meta/muse-spark-1.3",
-    "finish_reason": "stop",
-    "usage_metadata": {
-        "input_tokens": 59, "output_tokens": 374, "total_tokens": 433,
-        "input_token_details": {"cache_read": 0},
-        "output_token_details": {"reasoning": 361},
-    },
-}
-
 
 def test_the_gemini_shape_reads_as_a_stop_with_measured_thinking():
     reply = AIMessage(content=[{"type": "text", "text": "139 mEq/L."}],
@@ -753,41 +511,3 @@ def test_the_gemini_shape_reads_as_a_stop_with_measured_thinking():
     assert model_turn.token_usage({"messages": [reply]}) == {
         "input": 32, "output": 144, "total": 176, "thinking": 136, "cached": 0,
     }
-
-
-def test_the_meta_shape_reads_as_a_stop_and_names_its_publisher():
-    # The Responses API reports the model as `meta/muse-spark-1.3`, not as the id we
-    # asked for. That is the served model, and it is what attribution must record.
-    reply = AIMessage(content="139 mEq/L",
-                      response_metadata=dict(META_LIVE_METADATA),
-                      usage_metadata=dict(META_LIVE_METADATA["usage_metadata"]))
-    assert model_turn.outcome(reply) == model_turn.OK
-    assert model_turn.served_model(reply) == "meta/muse-spark-1.3"
-    tokens = model_turn.token_usage({"messages": [reply]})
-    assert (tokens["input"], tokens["output"], tokens["thinking"]) == (59, 374, 361)
-
-
-def test_a_provider_that_forces_nothing_is_a_profile_fact_not_a_caller_decision():
-    # Measured live: the Meta endpoint refuses `tool_choice="required"` outright, and
-    # accepts the same turn under `auto`. The registry holds that, so `graph.py` keeps
-    # asking to force and the wire gets the nearest thing the provider accepts.
-    assert gateway.profile(MUSE).forces_tool_choice is False
-    assert gateway.translate_tool_choice(gateway.profile(MUSE), "any") == "auto"
-    # The Gemini profiles were measured calling the tool under a forced choice.
-    assert gateway.profile(PIN).forces_tool_choice is True
-
-
-def test_a_credentials_expiry_is_read_as_a_datetime_or_a_number():
-    # The live probe raised `TypeError: float() argument must be ... not 'datetime'` on the
-    # Meta path before this was handled: google-auth carries `expiry` as a datetime.
-    import datetime
-
-    class _Credentials:
-        def __init__(self, expiry):
-            self.expiry = expiry
-
-    moment = datetime.datetime(2030, 1, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
-    assert gateway.BearerToken._expiry_seconds(_Credentials(moment), 0) == \
-        moment.timestamp()
-    assert gateway.BearerToken._expiry_seconds(_Credentials(1893456000), 0) == 1893456000.0
-    assert gateway.BearerToken._expiry_seconds(_Credentials(None), 100) == 700

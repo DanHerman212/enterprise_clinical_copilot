@@ -62,54 +62,9 @@ class ResolvedSource(TypedDict):
     query: str
 
 
-# The literature payload is declared once, by the server that produces it. The agent's
-# copy of these two shapes had already drifted: the server's article carries
-# `authors: str` for the reference line, and this view of it did not, so a field added
-# to a tool payload was invisible to the wire contract that describes the same bytes.
-# The two images are built from this one tree, and this module already imports
-# `services.mcp.contracts` elsewhere, so a shared declaration costs nothing the copy
-# was buying.
 from services.mcp.contracts import LiteratureArticle, LiteratureResult  # noqa: F401
 
-# Whether a tool's result can be produced again by asking the same tool the same
-# question, and therefore whether a caller that stores a turn needs to keep it.
-#
-# The site stores a turn so a later turn can be replayed, and what it keeps of a
-# tool call is the name, the arguments, and the result only when the result
-# cannot be obtained again: retrieval returns discharge-note text, and a store of
-# clinical prose in the web application's database is exactly what the memory
-# policy refuses. A prediction score is kept, because re-deriving it re-bills the
-# endpoint and the score behind a published answer should be the score that was
-# shown.
-#
-# The two sets are exhaustive over the tools the MCP server registers, and a test
-# holds them to that: a tool that is added without being classified makes the
-# suite fail rather than quietly deciding by default.
-#
-# `search_literature` moved OUT of this set on 2026-11-08 and into `RESULT_KEPT_TOOLS`.
-# It was derivable in the narrow sense — asking PubMed twice returns the same articles —
-# but the replay pays that round trip on every later turn of the thread, before the model
-# is asked anything, and nothing is emitted to say the wait is happening. Reproducible is
-# not cheap. What is left here is the note text: a passage carries the patient's chart, and
-# that is what a stored turn must never hold raw. `RESULT_KEPT_TOOLS` holds public
-# literature metadata, an estimate and a generated series — none of it note prose.
 RE_DERIVABLE_TOOLS = routing.PASSAGE_TOOLS
-#: Results a caller must keep if it wants to replay a turn cheaply.
-#:
-#: `predict_readmission` was alone here until Phase 5C. `get_lab_trends` joined it on
-#: 2026-10-25, and the reason is not that its result became less reproducible — it is
-#: as reproducible as it ever was — but that "reproducible" was read as "free". The
-#: replay re-runs every derivable call to rebuild the transcript, which means a thread
-#: that had ever answered `/labs` paid for `get_lab_trends` again on **every subsequent
-#: turn**, before the model was asked anything, and nothing was emitted as a progress
-#: stage because the replay happens before the run (see `graph.replay_messages`). The
-#: series is values, intervals and flags, generated from the admission's own feature
-#: row — it carries no note prose — so keeping it in the site's database costs nothing
-#: the memory policy protects, and it stops the round trip.
-#:
-#: The set itself is declared in `routing` (Charter 13 Law 4) and re-exported here,
-#: because this module is where callers have always found it and a rename should be a
-#: one-line change rather than a search.
 RESULT_KEPT_TOOLS = routing.RESULT_KEPT_TOOLS
 
 
@@ -134,63 +89,22 @@ class AgentRequestError(ValueError):
         self.code = code
         self.message = message
         self.status_code = status_code
-# The complete set of fields this request accepts. Closed deliberately: an
-# unknown field used to be ignored, so a caller that sent `history` received a
-# confident answer that had silently dropped it — a capability gap wearing the
-# costume of a working feature. Refusing is the honest answer, and it is what
-# keeps the shape of a request a decision rather than an accident.
-#
-# `turns` is the one accepted way to carry earlier turns, and it carries them as
-# structure rather than as text: the chain replays each one as its own messages
-# instead of pasting a transcript into the prompt. A caller that reaches for
-# `history`, `messages`, `session_id` or any other name is refused by
-# `CONVERSATION_FIELDS` below, which says why rather than leaving the caller to
-# infer it from an answer that quietly lost its context.
+
+
 ACCEPTED_REQUEST_FIELDS = frozenset(
-    {"question", "hadm_id", "chip", "turns", "stream_prose", "follow_ups",
-     "run_tag", "intent"}
+    {"question", "hadm_id", "chip", "turns", "stream_prose", "follow_ups", "run_tag", "intent"}
 )
-
-#: The affordances a surface can declare about its own request.
-#:
-#: A clicked risk-driver bar is not a typed question: the reader chose a control that
-#: already means "explain this driver in this chart". Until Phase 01 the service could
-#: only infer that from the wording, and the wording is a feature label — "what is the
-#: oncology history for this patient?" says nothing structural. Declaring it removes the
-#: guess, and removes the temptation to match a specific label.
-#:
-#: A closed vocabulary, deliberately: an intent the service does not know is refused
-#: rather than ignored, because a surface that thinks it declared something and did not
-#: would be silently back to the wording game.
 REQUEST_INTENTS = frozenset({"risk_driver", "follow_up"})
-
-# Names a caller reaches for when it expects the agent to remember the
-# conversation by itself. The agent holds nothing between requests, so a turn is
-# only in the context window if the caller sent it in `turns`.
 CONVERSATION_FIELDS = frozenset(
     {"history", "messages", "session_id", "conversation_id", "context"}
 )
 
-# What one replayed turn carries, and how much of the conversation may be
-# replayed. Bounded because every replayed turn enters the context window: an
-# unbounded transcript is a cost, and a long enough one pushes the current
-# question out of the window it is being asked about.
-#
-# `tool_calls` is what makes a replay structurally faithful. A tool result has a
-# place in the message sequence, and re-inserting one requires knowing the call
-# that produced it. A call carries its name and arguments; its payload is carried
-# only when it cannot be re-derived (a prediction score cannot), and is left out
-# when it can (a retrieval result is resolved again from the corpus, which is
-# what keeps clinical text out of the store).
 REPLAYED_TURN_FIELDS = frozenset({"question", "answer", "tool_calls", "citation_map"})
 REPLAYED_TOOL_CALL_FIELDS = frozenset({"name", "args", "payload"})
 MAX_REPLAYED_TURNS = 6
 MAX_REPLAYED_TOOL_CALLS = 5
 MAX_TURN_ANSWER_CHARS = 8000
 MAX_TOOL_NAME_CHARS = 64
-#: How many `{display: position}` pairs one replayed turn may carry. Bounded for the
-#: same reason every other replayed value is: a map larger than any answer's citation
-#: count is not a map this service produced.
 MAX_CITATION_MAP_ENTRIES = 200
 
 

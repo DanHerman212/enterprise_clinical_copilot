@@ -357,7 +357,7 @@ class StageLog:
         """Emit the one record for this execution."""
         if not kwargs.get("langfuse_trace_id"):
             kwargs["langfuse_trace_id"] = observability.current_trace_id()
-        return observability.record_execution(
+        record = observability.record_execution(
             trace=trace,
             question=question,
             stages=self.stages,
@@ -366,6 +366,14 @@ class StageLog:
             intent=self.intent,
             **kwargs,
         )
+        observability.record_turn_timing(
+            ttft_ms=record.get("ttft_ms"),
+            pre_llm_ms=record.get("pre_llm_ms"),
+            llm_ttft_ms=record.get("llm_ttft_ms"),
+            duration_ms=record.get("duration_ms"),
+            trace_id=str(record.get("langfuse_trace_id") or ""),
+        )
+        return record
 
 
 async def shutdown() -> None:

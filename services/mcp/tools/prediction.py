@@ -44,9 +44,9 @@ def _model_identity(pred: dict[str, Any], deployed_model_id: str) -> str:
 def _predict(hadm_id: int) -> dict[str, Any]:
     if not valid_hadm_id(hadm_id):
         return _error(hadm_id, "bad_request", "hadm_id must be a positive integer")
+    order = feature_order()
 
     try:
-        order = feature_order()
         row = _source().fetch(hadm_id)
     except KeyError:
         return _error(
@@ -54,10 +54,6 @@ def _predict(hadm_id: int) -> dict[str, Any]:
             f"No admission {hadm_id} in the feature source ({FEATURE_SOURCE}).",
         )
     except Exception as exc:
-        from google.auth import exceptions as auth_exceptions
-
-        if isinstance(exc, auth_exceptions.DefaultCredentialsError):
-            raise
         _LOG.error("predict: feature fetch failed for hadm %s", hadm_id, exc_info=exc)
         return _error(
             hadm_id, "feature_fetch_failed",

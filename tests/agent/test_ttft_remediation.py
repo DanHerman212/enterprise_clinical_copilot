@@ -461,3 +461,63 @@ def test_medication_narrative_filters_continued_drugs_from_not_continued_list():
     assert "not continued at discharge: Celebrex" not in text
     assert deterministic.COMPARATOR_BUDGET_S >= 25.0
 
+
+def test_meds_skips_prior_session_bloat_and_max_output_bind():
+    """`/meds` neither injects prior-turn `<session_evidence_state>` nor calls `.bind(max_output_tokens=...)`."""
+    captured_prompts: list[list[Any]] = []
+    bind_calls: list[dict[str, Any]] = []
+
+    class _MedsToolbox:
+        async def call(self, name, _args):
+            if name == "discharge_medications":
+                return {
+                    "hadm_id": 90000015,
+                    "returned": 1,
+                    "passages": [{
+                        "id": "MT-2788-DS_discharge_medications_1",
+                        "section": "discharge_medications",
+                        "text": "Discharge medications: Aspirin 81 mg daily.",
+                    }],
+                }
+            return {}
+
+    class _NoBindSpyLLM:
+        def bind(self, **kwargs):
+            bind_calls.append(kwargs)
+            return self
+
+        async def ainvoke(self, messages, config=None):
+            captured_prompts.append(messages)
+            return AIMessage(content='{"medications": [{"medication": "Aspirin", "dosage": "81 mg", "frequency": "daily", "context": "", "setting": "discharge"}]}')
+
+    replayed = [{
+        "name": "rag_search_sections",
+        "args": {"hadm_id": 90000015},
+        "response": {
+            "hadm_id": 90000015,
+            "returned": 1,
+            "passages": [{
+                "id": "MT-2788-DS_brief_hospital_course_1",
+                "section": "brief_hospital_course",
+                "text": "Prior turn long hospital course narrative that should not bloat /meds.",
+            }],
+        },
+    }]
+
+    with patch.object(deterministic, "_formatting_client", lambda *_a, **_kw: _NoBindSpyLLM()):
+        state = asyncio.run(deterministic.run_command(
+            _MedsToolbox(),
+            routing.command_for("meds"),
+            90000015,
+            question="/meds",
+            model="gemini-4-hydrogen",
+            replayed_calls=replayed,
+        ))
+
+    assert bind_calls == []
+    assert len(captured_prompts) == 1
+    human_prompt = captured_prompts[0][-1].content
+    assert "<session_evidence_state" not in human_prompt
+    assert "Aspirin 81 mg daily" in human_prompt
+    assert "Aspirin" in state["deterministic_answer"]
+

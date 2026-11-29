@@ -1281,8 +1281,6 @@ async def run_command(
             else ""
         )
         llm = _formatting_client(command, model)  # no bind_tools: cannot call anything
-        if command.wire == "meds" and callable(getattr(llm, "bind", None)):
-            llm = llm.bind(max_output_tokens=2048)
         config = {"callbacks": list(callbacks)} if callbacks else {}
         if trace_metadata:
             config["metadata"] = dict(trace_metadata)
@@ -1373,13 +1371,14 @@ async def run_command(
             instruction = formatting_for(command.wire)
             if command.wire == "meds":
                 instruction = meds_formatting_for(sections)
+            format_session_block = "" if command.wire == "meds" else prior_session_block
             format_messages = [
                 SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
                 HumanMessage(content=_formatter_input(
                     tool_messages, outpatient, question,
                     command_extras.get("comparators"),
                     context_block=context_block,
-                    session_block=(prior_session_block
+                    session_block=(format_session_block
                                    if command.wire != "literature" else ""),
                     patient_estimate=_patient_estimate(recorded),
                     fallback_literature=command_extras.get("fallback_literature"),

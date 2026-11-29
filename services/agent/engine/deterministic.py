@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from typing import Any, Callable
@@ -17,16 +16,14 @@ from services.agent.telemetry import stages
 from services.agent.postprocess import citations
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import evidence_state as session_evidence
-from shared.labels import cite_labels_from, humanize
+from shared.labels import cite_labels_from
 from services.agent.engine.model import text_of
 from services.agent.engine import comparators, gateway
 from services.agent.engine import model as model_gateway
 from services.agent.engine import model as model_turn
 from services.agent.engine import prompts
-from services.mcp import config as mcp_config
 from services.agent.telemetry.stages import emit as _emit
 from services.agent.engine.mcp_client import (
-    MCPToolbox,
     RecordedToolCall,
     _execute_tool_calls,
     _presented_call,
@@ -1301,7 +1298,11 @@ async def run_command(
             config=config,
             announce=_announce if streams and command.prose_is_model_output else None,
         )
-    text = response.text() if hasattr(response, "text") else str(response.content)
+    text = (
+        text_of(response.content)
+        if hasattr(response, "content")
+        else (response.text if isinstance(getattr(response, "text", None), str) else str(response))
+    )
 
     if command.wire == "labs":
         text = citations.strip_markers(text)

@@ -8,8 +8,6 @@ from collections.abc import Callable, Sequence
 
 from services.agent.routing import admission_context, encounter, routing
 from services.agent.postprocess import citations, followups
-from services.agent.engine import deterministic
-from services.agent.engine import model as model_turn
 from services.agent.engine import model as model_turn
 from services.agent.telemetry import observability
 from services.agent.presentation.a2ui import compose_presentation

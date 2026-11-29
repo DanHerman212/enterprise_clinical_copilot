@@ -135,7 +135,7 @@ steps:
           --set-env-vars "^@^PROJECT_ID=$PROJECT_ID@LOCATION=${_REGION}@MCP_TRANSPORT=http@MCP_URL=$${MCP_URL}@LANGFUSE_HOST=$${LANGFUSE_HOST}@CODE_REVISION=$SHORT_SHA" \
           --set-secrets "^@^LANGFUSE_PUBLIC_KEY=langfuse-project-public-key:latest@LANGFUSE_SECRET_KEY=langfuse-project-secret-key:latest" \
           --min-instances 0 --max-instances 3 --memory 1Gi \
-          --cpu 2 --concurrency 20 --timeout 120
+          --cpu 2 --cpu-boost --concurrency 20 --timeout 120
           # (F-11.1) These three were absent, so the live service carried the
           # Cloud Run defaults: concurrency 80 and a 300 s request timeout. With
           # max-instances 3 that is 240 concurrent turns admitted on three

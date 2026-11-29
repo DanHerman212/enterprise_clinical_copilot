@@ -86,7 +86,7 @@ steps:
         pip install --quiet --no-cache-dir -r evaluation/agent/requirements.txt
         pip install --quiet --no-cache-dir -r services/mcp/requirements.txt
         pip install --quiet --no-cache-dir -r services/agent/requirements.txt
-        pip install --quiet --no-cache-dir pytest==9.1.1 jsonschema==4.26.0 kfp==2.16.1 numpy==1.26.4
+        pip install --quiet --no-cache-dir pytest==9.1.1 jsonschema==4.26.0 kfp==2.16.1 numpy==1.26.4 openai==3.0.0
         python -m pytest tests -m "not live" -q
 
   - name: gcr.io/cloud-builders/docker

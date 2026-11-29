@@ -1,5 +1,6 @@
 """BigQuery feature source with bounded, thread-safe in-memory row caching."""
 
+import logging
 from collections import OrderedDict
 import os
 import threading
@@ -8,12 +9,13 @@ from typing import Any
 
 from google.cloud import bigquery
 
-from ...config import ENTITY_ID_COLUMN, PROJECT, TABLE
+from ...config import COHORT_TABLE, ENTITY_ID_COLUMN, PROJECT, TABLE
 from .base import FeatureRow
 from .manifest import feature_order
 from .profile import decode_profile
 
 _DEFAULT_CACHE_MAX_ENTRIES = 256
+_LOG = logging.getLogger(__name__)
 
 
 def _cache_ttl_seconds() -> float:
@@ -38,6 +40,10 @@ class BigQueryFeatureSource:
             self._cache_lock = threading.Lock()
         if not hasattr(self, "_row_cache"):
             self._row_cache: OrderedDict[int, tuple[float, dict[str, Any] | None]] = OrderedDict()
+        if not hasattr(self, "_warm_lock"):
+            self._warm_lock = threading.Lock()
+        if not hasattr(self, "_warm_until"):
+            self._warm_until = 0.0
 
     def _bq_client(self) -> bigquery.Client:
         self._init_cache_state()
@@ -51,6 +57,48 @@ class BigQueryFeatureSource:
         self._init_cache_state()
         with self._cache_lock:
             self._row_cache.clear()
+        with self._warm_lock:
+            self._warm_until = 0.0
+
+    def warm_cohort_cache(self) -> int:
+        """Bulk-load served cohort rows into memory in one BigQuery query."""
+        self._init_cache_state()
+        ttl = _cache_ttl_seconds()
+        if ttl <= 0 or self._table != TABLE:
+            return 0
+        now = time.monotonic()
+        with self._warm_lock:
+            if now < self._warm_until:
+                return 0
+            try:
+                query = (
+                    f"SELECT f.* FROM {self._table} AS f "
+                    f"INNER JOIN {COHORT_TABLE} AS c USING ({ENTITY_ID_COLUMN})"
+                )
+                rows = list(self._bq_client().query(query).result())
+            except Exception as exc:  # noqa: BLE001 — fall back cleanly to single-row reads
+                _LOG.debug("cohort cache warm skipped: %s", exc)
+                return 0
+            expires_at = time.monotonic() + ttl
+            loaded = 0
+            with self._cache_lock:
+                for row_obj in rows:
+                    raw = dict(row_obj.items())
+                    hid = raw.get(ENTITY_ID_COLUMN)
+                    if hid is None:
+                        continue
+                    try:
+                        hid_int = int(hid)
+                    except (TypeError, ValueError):
+                        continue
+                    self._row_cache[hid_int] = (expires_at, raw)
+                    self._row_cache.move_to_end(hid_int)
+                    loaded += 1
+                while len(self._row_cache) > max(_DEFAULT_CACHE_MAX_ENTRIES, loaded):
+                    self._row_cache.popitem(last=False)
+            self._warm_until = time.monotonic() + ttl
+            _LOG.info("cohort cache warmed with %d admission rows", loaded)
+            return loaded
 
     def _get_cached_row(self, hadm_id: int) -> tuple[bool, dict[str, Any] | None]:
         """Return (cache_hit, raw_row_or_none)."""
@@ -88,6 +136,19 @@ class BigQueryFeatureSource:
             if cached is None:
                 raise KeyError(f"No row found for {ENTITY_ID_COLUMN}={hadm_id}")
             return cached
+
+        self._init_cache_state()
+        if (
+            self._client is None
+            and self._table == TABLE
+            and time.monotonic() >= self._warm_until
+        ):
+            self.warm_cohort_cache()
+            hit, cached = self._get_cached_row(hadm_id)
+            if hit:
+                if cached is None:
+                    raise KeyError(f"No row found for {ENTITY_ID_COLUMN}={hadm_id}")
+                return cached
 
         query = f"SELECT * FROM {self._table} WHERE {ENTITY_ID_COLUMN} = @hid LIMIT 1"
         job_config = bigquery.QueryJobConfig(

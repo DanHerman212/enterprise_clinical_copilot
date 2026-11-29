@@ -546,6 +546,8 @@ def _google_client(
     if extra and "thinking_level" in extra:
         parameters.pop("reasoning_effort", None)
     parameters.update(extra or {})
+    if profile_.name.startswith("gemini-4") and safety_profile == SAFETY_SERVED:
+        parameters.setdefault("include_thoughts", True)
     return ChatGoogleGenerativeAI(**parameters)
 
 

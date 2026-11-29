@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
@@ -69,6 +70,22 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
 
 STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
+FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+_DECLINE_PREFIX_BUFFER_CHARS = 32
+
+
+def has_deliberation(chunk: Any) -> bool:
+    """Whether `chunk` carries model reasoning/thought content (stream liveness)."""
+    content = getattr(chunk, "content", None)
+    if not isinstance(content, list):
+        return False
+    for block in content:
+        if isinstance(block, dict) and (_is_deliberation(block) or block.get("thought") is True):
+            for key in ("thinking", "text", "reasoning", "reasoning_content", "thought"):
+                val = block.get(key)
+                if isinstance(val, str) and val:
+                    return True
+    return False
 
 
 async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
@@ -76,11 +93,36 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
     pieces: list[str] = []
     turn: AIMessageChunk | None = None
     seen_output = False
+    seen_thought = False
+    prefix_buf: list[str] = []
+    decided_streaming = False
+
+    def _flush_immediate(piece: str) -> None:
+        nonlocal decided_streaming
+        if decided_streaming:
+            emit(on_event, stages.answer_delta_event(piece))
+            return
+        prefix_buf.append(piece)
+        joined = "".join(prefix_buf)
+        lstrip = joined.lstrip()
+        if not lstrip:
+            return
+        if not lstrip.startswith(("{", "`")):
+            decided_streaming = True
+            emit(on_event, stages.answer_delta_event(joined))
+            prefix_buf.clear()
+        elif len(lstrip) >= _DECLINE_PREFIX_BUFFER_CHARS and "evidence_found" not in lstrip:
+            decided_streaming = True
+            emit(on_event, stages.answer_delta_event(joined))
+            prefix_buf.clear()
 
     for attempt in range(2):
         pieces = []
         turn = None
         seen_output = False
+        seen_thought = False
+        prefix_buf.clear()
+        decided_streaming = False
         try:
             stream = llm.astream(messages).__aiter__()
             try:
@@ -88,7 +130,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                     try:
                         timeout = (
                             STREAM_FIRST_TOKEN_TIMEOUT_S
-                            if not seen_output
+                            if not (seen_output or seen_thought)
                             else STREAM_CHUNK_TIMEOUT_S
                         )
                         chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
@@ -102,10 +144,12 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                         or bool(getattr(chunk, "tool_calls", None))
                     ):
                         seen_output = True
+                    elif has_deliberation(chunk):
+                        seen_thought = True
                     if piece:
                         pieces.append(piece)
                         if immediate:
-                            emit(on_event, stages.answer_delta_event(piece))
+                            _flush_immediate(piece)
             finally:
                 aclose = getattr(stream, "aclose", None)
                 if callable(aclose):
@@ -133,15 +177,17 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
             ):
                 logger.warning(
                     "streamed_turn stalled or failed (%s) before visible output (%s); "
-                    "falling back once to non-streaming ainvoke",
+                    "falling back once to bounded ainvoke",
                     kind,
                     exc,
                 )
-                reply = await llm.ainvoke(messages)
+                reply = await asyncio.wait_for(
+                    llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+                )
                 gateway.stamp(reply)
                 if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
                     piece = text_of(getattr(reply, "content", None))
-                    if piece:
+                    if piece and '"evidence_found"' not in piece:
                         emit(on_event, stages.answer_delta_event(piece))
                 return reply
             raise
@@ -150,14 +196,17 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
         raise RuntimeError("the model returned no chunks")
 
     gateway.stamp(turn)
-    if not has_tool_call(turn) and not immediate:
-        for piece in pieces:
-            emit(on_event, stages.answer_delta_event(piece))
+    if not has_tool_call(turn):
+        if immediate and prefix_buf:
+            leftover = "".join(prefix_buf)
+            if "evidence_found" not in leftover:
+                emit(on_event, stages.answer_delta_event(leftover))
+        elif not immediate:
+            for piece in pieces:
+                emit(on_event, stages.answer_delta_event(piece))
 
     return turn
 
-
-from typing import Any
 
 OK = "ok"
 TRUNCATED = "truncated"

@@ -50,6 +50,7 @@ from services.mcp.retrieval.sections import ADMISSION_DIAGNOSIS  # noqa: F401
 logger = logging.getLogger(__name__)
 
 COMPARATOR_BUDGET_S = 15.0
+COMPARATOR_POST_FORMAT_GRACE_S = 4.0
 
 def _deterministic_fallback_literature_prose(
     articles: list[dict[str, Any]] | None,
@@ -824,6 +825,7 @@ async def _retrying(
 
 STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
+FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 
 
 async def _formatting_turn(
@@ -843,6 +845,7 @@ async def _formatting_turn(
     while True:
         turn: Any = None
         seen_text = False
+        seen_thought = False
         try:
             stream = llm.astream(prompt, config=config).__aiter__()
             try:
@@ -850,7 +853,7 @@ async def _formatting_turn(
                     try:
                         timeout = (
                             STREAM_FIRST_TOKEN_TIMEOUT_S
-                            if not seen_text
+                            if not (seen_text or seen_thought)
                             else STREAM_CHUNK_TIMEOUT_S
                         )
                         chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
@@ -861,6 +864,8 @@ async def _formatting_turn(
                     if piece:
                         seen_text = True
                         announce(piece)
+                    elif model_turn.has_deliberation(chunk):
+                        seen_thought = True
             finally:
                 aclose = getattr(stream, "aclose", None)
                 if callable(aclose):
@@ -882,11 +887,16 @@ async def _formatting_turn(
             ) and callable(getattr(llm, "ainvoke", None)):
                 logger.warning(
                     "formatting stream stalled or hit transport error before visible text (%s); "
-                    "falling back once to non-streaming ainvoke",
+                    "falling back once to bounded ainvoke",
                     exc,
                 )
                 reply = await _retrying(
-                    lambda: llm.ainvoke(prompt, config=config), what="the formatting turn"
+                    lambda: asyncio.wait_for(
+                        llm.ainvoke(prompt, config=config),
+                        timeout=FALLBACK_AINVOKE_TIMEOUT_S,
+                    ),
+                    what="the formatting turn",
+                    attempts=2,
                 )
                 piece = text_of(getattr(reply, "content", None))
                 if piece:
@@ -1082,6 +1092,7 @@ async def run_command(
     trace_metadata: dict | None = None,
     extraction_llm: Any = None,
     admission_context: str = "",
+    context_task: Any = None,
     evidence_state: Any = None,
 ) -> dict[str, Any]:
     """Run one command to completion and return a state the pipeline understands."""
@@ -1089,11 +1100,9 @@ async def run_command(
     arguments = tool_arguments(command, hadm_id, topic)
     _emit(on_event, stages.planning_event(command.wire))
 
-    administrative = admission_block.administrative_values(admission_context)
-
     def project(name: str, payload: Any) -> Any:
         """What the MODEL reads for one command call: the same projection as free text."""
-        return _presented_for_model(name, payload, administrative)
+        return _presented_for_model(name, payload, admission_block.administrative_values(admission_context))
 
     calls = [{"name": command.tool, "args": arguments, "id": f"{command.wire}-1"}]
     supplementary = supplementary_arguments(command, hadm_id, topic)
@@ -1101,10 +1110,6 @@ async def run_command(
         {"name": name, "args": extra, "id": f"{command.wire}-{index}"}
         for index, (name, extra) in enumerate(supplementary, start=2)
     ]
-    outpatient = (
-        not encounter.states_inpatient_fields()
-        and any(spec.tool == "predict_readmission" for spec in command.supplementary)
-    )
     if evidence_state is None and hadm_id is not None:
         evidence_state = session_evidence.SessionEvidenceState.hydrate_from_calls(
             hadm_id, [_presented_call(call) for call in (replayed_calls or [])]
@@ -1119,13 +1124,34 @@ async def run_command(
         prior_session_block = evidence_state.render_for_prompt()
     replay_positions = evidence_state.position_count() if evidence_state is not None else 0
 
-    tool_messages, recorded = await _execute_tool_calls(
+    tools_coro = _execute_tool_calls(
         toolbox, calls, on_event, project=project,
         traced=True,
         order=None,
         cite_offset=(evidence_state.position_count() if evidence_state is not None
                      else 0),
         evidence_state=evidence_state,
+    )
+    if context_task is not None:
+        (tool_messages, recorded), (hydrated_context, enc_type) = await asyncio.gather(
+            tools_coro, context_task
+        )
+        encounter.set_current(enc_type)
+        if hydrated_context:
+            admission_context = hydrated_context
+        if evidence_state is not None:
+            admin_vals = admission_block.administrative_values(admission_context)
+            for call in recorded:
+                if call.get("name") == "predict_readmission" and isinstance(call.get("response"), dict):
+                    evidence_state.prediction = _presented_prediction(
+                        "predict_readmission", call["response"], admin_vals
+                    )
+    else:
+        tool_messages, recorded = await tools_coro
+
+    outpatient = (
+        not encounter.states_inpatient_fields()
+        and any(spec.tool == "predict_readmission" for spec in command.supplementary)
     )
 
     if command.wire == "summarize" and hadm_id is not None and not _passage_count(recorded):
@@ -1165,9 +1191,11 @@ async def run_command(
             "deterministic_answer": answer_text.outpatient_ehr_notice(),
             "zero_llm": True,
             "manifest_answered": True,
-            **
-            {"hadm_id": hadm_id, "evidence_state": _session_evidence(),
-             "replay_positions": replay_positions},
+            "hadm_id": hadm_id,
+            "evidence_state": _session_evidence(),
+            "replay_positions": replay_positions,
+            "admission_context": admission_context,
+            "is_outpatient": outpatient_record,
         }
 
 
@@ -1199,6 +1227,8 @@ async def run_command(
         else ""
     )
     llm = _formatting_client(command, model)  # no bind_tools: cannot call anything
+    if command.wire == "meds" and callable(getattr(llm, "bind", None)):
+        llm = llm.bind(max_output_tokens=2048)
     config = {"callbacks": list(callbacks)} if callbacks else {}
     if trace_metadata:
         config["metadata"] = dict(trace_metadata)
@@ -1240,8 +1270,18 @@ async def run_command(
         comp_task = asyncio.create_task(_run_comparators_bounded())
         try:
             response = await format_task
-            (comparators, target_payload, literature_recorded, passes, outcome,
-             fallback_literature) = await comp_task
+            try:
+                (comparators, target_payload, literature_recorded, passes, outcome,
+                 fallback_literature) = await asyncio.wait_for(
+                    comp_task, timeout=COMPARATOR_POST_FORMAT_GRACE_S
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "comparator step exceeded %.1fs post-format grace; serving chart-only /ehr",
+                    COMPARATOR_POST_FORMAT_GRACE_S,
+                )
+                comparators, target_payload, literature_recorded, passes = [], None, [], []
+                outcome, fallback_literature = routing.OUTCOME_EXTRACTION_DEGRADED, []
         finally:
             for pending in (format_task, comp_task):
                 if not pending.done():
@@ -1340,8 +1380,13 @@ async def run_command(
         "tool_calls": recorded,
         "replayed_tool_calls": replayed_calls or [],
         "command": command.wire,
-        **{"hadm_id": hadm_id, "evidence_state": _session_evidence(),
-           "replay_positions": replay_positions},
+        **{
+            "hadm_id": hadm_id,
+            "evidence_state": _session_evidence(),
+            "replay_positions": replay_positions,
+            "admission_context": admission_context,
+            "is_outpatient": outpatient_record,
+        },
         **command_extras,
     }
 

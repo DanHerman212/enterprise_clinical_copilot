@@ -419,8 +419,25 @@ async def _stream_frames(
             task.cancel()
 
 
+def _configure_logging() -> None:
+    """Ensure INFO telemetry logs emit in worker processes without disturbing pytest caplog."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(levelname)s %(asctime)s %(name)s %(message)s",
+        )
+    else:
+        if root.level == logging.NOTSET or root.level > logging.INFO:
+            root.setLevel(logging.INFO)
+    logging.getLogger("services.agent").setLevel(logging.INFO)
+
+
 @asynccontextmanager
 async def _lifespan(_app: Starlette):
+    _configure_logging()
     yield
     await turn.shutdown()
 
@@ -438,14 +455,11 @@ app = Starlette(
 if __name__ == "__main__":
     import uvicorn
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(levelname)s %(asctime)s %(name)s %(message)s",
-    )
+    _configure_logging()
 
     uvicorn.run(
         "services.agent.ingress.http:app",
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "8080")),
-        workers=int(os.environ.get("WEB_CONCURRENCY", "2")),
+        workers=int(os.environ.get("WEB_CONCURRENCY", "1")),
     )

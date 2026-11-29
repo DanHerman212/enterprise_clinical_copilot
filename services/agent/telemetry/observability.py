@@ -377,6 +377,9 @@ RECORD_FIELDS = (
     "tokens",
     "question_chars",
     "duration_ms",
+    "ttft_ms",
+    "pre_llm_ms",
+    "llm_ttft_ms",
     "stages",
     "tool_calls",
     "tool_errors",
@@ -387,6 +390,47 @@ RECORD_FIELDS = (
     "follow_ups",
     "intent",
 )
+
+
+def _stage_latencies(stages: list[dict]) -> tuple[int | None, int | None, int | None]:
+    """Extract (ttft_ms, pre_llm_ms, llm_ttft_ms) from recorded execution stages."""
+    ttft_ms = next(
+        (
+            int(s["ms"])
+            for s in stages
+            if isinstance(s, dict)
+            and s.get("stage") == "answer_delta"
+            and isinstance(s.get("ms"), (int, float))
+        ),
+        None,
+    )
+    pre_llm_ms = next(
+        (
+            int(s["ms"])
+            for s in stages
+            if isinstance(s, dict)
+            and s.get("stage") == "reviewing"
+            and isinstance(s.get("ms"), (int, float))
+        ),
+        None,
+    )
+    if pre_llm_ms is None:
+        pre_llm_ms = next(
+            (
+                int(s["ms"])
+                for s in stages
+                if isinstance(s, dict)
+                and s.get("stage") == "planning"
+                and isinstance(s.get("ms"), (int, float))
+            ),
+            None,
+        )
+    llm_ttft_ms = (
+        ttft_ms - pre_llm_ms
+        if ttft_ms is not None and pre_llm_ms is not None and ttft_ms >= pre_llm_ms
+        else None
+    )
+    return ttft_ms, pre_llm_ms, llm_ttft_ms
 
 
 def record_execution(
@@ -413,6 +457,8 @@ def record_execution(
     code_revision: str = CODE_REVISION,
 ) -> dict:
     """Log one execution as a single structured line, and return the record."""
+    stage_list = list(stages)
+    ttft_ms, pre_llm_ms, llm_ttft_ms = _stage_latencies(stage_list)
     record = {
         "event": "agent_execution",
         "trace": trace,
@@ -425,7 +471,10 @@ def record_execution(
         "tokens": tokens,
         "question_chars": len(question or ""),
         "duration_ms": duration_ms,
-        "stages": list(stages),
+        "ttft_ms": ttft_ms,
+        "pre_llm_ms": pre_llm_ms,
+        "llm_ttft_ms": llm_ttft_ms,
+        "stages": stage_list,
         "tool_calls": [name for name in tool_calls],
         "tool_errors": list(tool_errors),
         "guardrail_flags": sorted(guardrail_flags),

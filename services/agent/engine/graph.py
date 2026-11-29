@@ -90,6 +90,7 @@ class AgentState(TypedDict):
     follow_up_declared: bool
     risk_driver_question: bool
     hadm_id: int | None
+    admission_context: str
     evidence_state: Any
 
 
@@ -452,6 +453,12 @@ def _working_memory(state: AgentState, allowed: frozenset[str]) -> str:
                 routing.RESULT_NOUNS.get(name, name) for name in withdrawn
             ).lower(),
         ))
+    context = _context_block(
+        state.get("admission_context") or "",
+        state.get("hadm_id"),
+    ).strip()
+    if context:
+        parts.append(context)
     return "\n\n".join(parts)
 
 
@@ -548,8 +555,29 @@ def build_graph(
     llm = chat_model.bind_tools(freetext_tools)
     llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
 
+    def _ready_for_direct_answer(state: AgentState) -> bool:
+        """Whether tools can be unbound so the model streams prose live."""
+        if manifest_answers_question:
+            return True
+        if state.get("retrieval_demanded") or _unqueried_analytes(state):
+            return False
+        calls = state.get("tool_calls") or []
+        if not calls or wants_literature:
+            return False
+        return any(
+            c.get("name") in routing.FREETEXT_TOOLS
+            and not (isinstance(c.get("response"), dict) and c["response"].get("error"))
+            and (
+                c.get("name") != "rag_search_sections"
+                or bool((c.get("response") or {}).get("passages"))
+            )
+            for c in calls
+        )
+
     def bound_for(state: AgentState) -> Any:
         """The model, bound to what this turn may still call."""
+        if _ready_for_direct_answer(state):
+            return chat_model
         remaining = _still_bound(allowed, state)
         if remaining == allowed:
             return llm_retrieving if state["retrieval_demanded"] else llm
@@ -861,6 +889,7 @@ async def ask(
     admission_context: str = "",
     run_tag: str | None = None,
     intent: str | None = None,
+    context_task: Any = None,
 ) -> dict:
     """Run one question to completion. Returns the final state."""
     if routing.is_command(question_kind):
@@ -891,6 +920,7 @@ async def ask(
                 prose_stream=prose_stream,
                 trace_metadata=command_meta,
                 admission_context=admission_context,
+                context_task=context_task,
                 replayed_calls=replayed_calls,
                 evidence_state=replay_state.get("record"),
             )
@@ -1034,8 +1064,7 @@ async def ask(
         )
         graph_payload = {
             "messages": [
-                SystemMessage(
-                    content=system_prompt + _context_block(admission_context, hadm_id)),
+                SystemMessage(content=system_prompt),
                 *replayed,
                 HumanMessage(content=routing.strip_admission_suffix(question, hadm_id)),
             ],
@@ -1046,6 +1075,7 @@ async def ask(
             "retrieval_demanded": False,
             "wants_literature": wants_literature,
             "hadm_id": hadm_id,
+            "admission_context": admission_context,
             "evidence_state": session,
             "replay_positions": replayed_positions,
             "question": question,

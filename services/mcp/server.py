@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sys
+import threading
 
 from mcp.server import MCPServer
 from starlette.requests import Request
@@ -106,6 +107,17 @@ def main() -> None:
     if args.transport == "stdio":
         server.run("stdio")
     else:
+        if FEATURE_SOURCE == "bigquery":
+            def _warm_features() -> None:
+                try:
+                    source = tools.admission_profile._source()
+                    warm = getattr(source, "warm_cohort_cache", None)
+                    if callable(warm):
+                        warm()
+                except Exception:  # noqa: BLE001 — non-blocking startup warm
+                    pass
+
+            threading.Thread(target=_warm_features, name="bq-cohort-warm", daemon=True).start()
         print(f"Serving MCP over HTTP on {args.host}:{args.port}/mcp", file=sys.stderr)
         app = server.streamable_http_app(
             stateless_http=not args.stateful,

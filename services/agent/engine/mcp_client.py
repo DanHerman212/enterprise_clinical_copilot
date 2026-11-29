@@ -66,8 +66,16 @@ MCP_URL = os.environ.get("MCP_URL", "")
 EXTERNAL_TOOL = routing.EXTERNAL_TOOL
 
 _ORIGINAL_HTTPX2_CLIENT = httpx2.AsyncClient
+_ORIGINAL_STREAMABLE_HTTP_CLIENT = streamable_http_client
+_ORIGINAL_CLIENT_SESSION = ClientSession
 _POOL_LOCK = threading.Lock()
 _POOLED_HTTP_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx2.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+_POOLED_SESSIONS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, tuple[contextlib.AsyncExitStack, ClientSession]]
+] = weakref.WeakKeyDictionary()
+_SESSION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
 _TOOLS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -101,9 +109,11 @@ _JITTER_FRACTION = 0.25
 
 
 def clear_pool() -> None:
-    """Reset cached tool schemas and ID tokens (used across unit tests)."""
+    """Reset cached tool schemas, sessions, and ID tokens (used across unit tests)."""
     with _POOL_LOCK:
         _TOOLS_CACHE.clear()
+        _POOLED_SESSIONS.clear()
+        _SESSION_LOCKS.clear()
     with _TOKEN_LOCK:
         _token_cache.clear()
 
@@ -434,14 +444,38 @@ def _pooled_http_client(token: str) -> httpx2.AsyncClient | None:
     return client
 
 
-async def close_http_pools() -> None:
-    """Close any open pooled HTTP clients on application shutdown."""
+def _session_lock_for_loop(loop: asyncio.AbstractEventLoop) -> asyncio.Lock:
     with _POOL_LOCK:
+        lock = _SESSION_LOCKS.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            _SESSION_LOCKS[loop] = lock
+        return lock
+
+
+async def close_http_pools() -> None:
+    """Close any open pooled MCP sessions and HTTP clients on application shutdown."""
+    with _POOL_LOCK:
+        session_stacks = [
+            stack
+            for per_base in list(_POOLED_SESSIONS.values())
+            for stack, _session in list(per_base.values())
+        ]
+        _POOLED_SESSIONS.clear()
+        _SESSION_LOCKS.clear()
         clients = list(_POOLED_HTTP_CLIENTS.values())
         _POOLED_HTTP_CLIENTS.clear()
+    for stack in session_stacks:
+        try:
+            await stack.aclose()
+        except BaseException:  # noqa: BLE001 — ignore taskgroup teardown errors on shutdown
+            pass
     for client in clients:
         if not getattr(client, "is_closed", False):
             await client.aclose()
+
+
+_ORIGINAL_MCP_TOOLBOX = MCPToolbox
 
 
 @contextlib.asynccontextmanager
@@ -453,6 +487,12 @@ async def http_toolbox(url: str | None = None):
 
     token = await asyncio.to_thread(_cached_id_token, base)
     pooled_client = _pooled_http_client(token)
+    can_pool_session = (
+        pooled_client is not None
+        and streamable_http_client is _ORIGINAL_STREAMABLE_HTTP_CLIENT
+        and ClientSession is _ORIGINAL_CLIENT_SESSION
+        and MCPToolbox is _ORIGINAL_MCP_TOOLBOX
+    )
 
     async def _open_session(stack: contextlib.AsyncExitStack, client: Any) -> ClientSession:
         read, write = await stack.enter_async_context(
@@ -461,6 +501,63 @@ async def http_toolbox(url: str | None = None):
         session = await stack.enter_async_context(ClientSession(read, write))
         await session.initialize()
         return session
+
+    if can_pool_session:
+        loop = asyncio.get_running_loop()
+        lock = _session_lock_for_loop(loop)
+
+        async def _get_or_create_session() -> ClientSession:
+            async with lock:
+                per_base = _POOLED_SESSIONS.get(loop)
+                if per_base is not None and base in per_base:
+                    return per_base[base][1]
+                stack = contextlib.AsyncExitStack()
+                await stack.__aenter__()
+                try:
+                    session = await _open_session(stack, pooled_client)
+                except BaseException:
+                    try:
+                        await stack.aclose()
+                    except BaseException:  # noqa: BLE001
+                        pass
+                    raise
+                if loop not in _POOLED_SESSIONS:
+                    _POOLED_SESSIONS[loop] = {}
+                _POOLED_SESSIONS[loop][base] = (stack, session)
+                return session
+
+        async def _reconnect_pooled() -> ClientSession:
+            async with lock:
+                per_base = _POOLED_SESSIONS.get(loop)
+                old_entry = per_base.pop(base, None) if per_base is not None else None
+                if old_entry is not None:
+                    try:
+                        await old_entry[0].aclose()
+                    except BaseException:  # noqa: BLE001
+                        pass
+                fresh_token = await asyncio.to_thread(_cached_id_token, base)
+                pooled_client.headers["Authorization"] = f"Bearer {fresh_token}"
+                stack = contextlib.AsyncExitStack()
+                await stack.__aenter__()
+                try:
+                    session = await _open_session(stack, pooled_client)
+                except BaseException:
+                    try:
+                        await stack.aclose()
+                    except BaseException:  # noqa: BLE001
+                        pass
+                    raise
+                if loop not in _POOLED_SESSIONS:
+                    _POOLED_SESSIONS[loop] = {}
+                _POOLED_SESSIONS[loop][base] = (stack, session)
+                return session
+
+        session = await _get_or_create_session()
+        box = await MCPToolbox(
+            session, _reconnect=_reconnect_pooled, _cache_key=base
+        ).load()
+        yield box
+        return
 
     finished = False
     try:

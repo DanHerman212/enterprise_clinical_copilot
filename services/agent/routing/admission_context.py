@@ -211,6 +211,12 @@ def render(hadm_id: int, profile: dict[str, Any]) -> str:
     return "\n".join(lines) if len(lines) > 2 else ""
 
 
+async def hydrate_with_encounter(box: Any, hadm_id: int | None) -> tuple[str, Any]:
+    """Fetch and render the profile, returning `(rendered_block, encounter_classification)`."""
+    rendered = await hydrate(box, hadm_id)
+    return rendered, encounter.current()
+
+
 async def hydrate(box: Any, hadm_id: int | None) -> str:
     """Fetch and render the profile, and record the turn's encounter type."""
     encounter.set_current(None)

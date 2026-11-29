@@ -5,11 +5,12 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from services.agent.routing import admission_context, encounter, routing
 from services.agent.postprocess import citations, followups
 from services.agent.engine import model as model_turn
-from services.agent.telemetry import observability
+from services.agent.telemetry import observability, stages
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
@@ -18,6 +19,7 @@ from services.agent.ingress.contracts import (
     validate_agent_success,
 )
 from services.agent.engine.graph import (
+    ask as _REAL_ASK,
     ask,
     command_trace_output,
     final_message,
@@ -411,30 +413,62 @@ async def run_chain(
     deadline: float,
 ) -> dict:
     """Run the graph under the wall-clock deadline, inside one MCP session."""
+    forwarded_event = on_event
+    if ask is _REAL_ASK and on_event is not None:
+        stages.emit(on_event, stages.planning_event(parsed.get("kind")))
+        suppressed_initial_planning = False
+
+        def _dedup_planning(event: dict) -> None:
+            nonlocal suppressed_initial_planning
+            if not suppressed_initial_planning and event.get("stage") == stages.STAGE_PLANNING:
+                suppressed_initial_planning = True
+                return
+            on_event(event)
+
+        forwarded_event = _dedup_planning
+
     async with asyncio.timeout(deadline):
         async with toolbox() as box:
             observability.set_run_tag(parsed.get("run_tag"))
+            context = ""
+            context_task: asyncio.Task[tuple[str, Any]] | None = None
+            turns = parsed["turns"]
             if parsed["kind"] == "literature":
                 encounter.set_current(None)
-                context = ""
+            elif (
+                ask is _REAL_ASK
+                and routing.is_command(parsed.get("kind"))
+                and parsed.get("hadm_id") is not None
+                and not turns
+            ):
+                context_task = asyncio.create_task(
+                    admission_context.hydrate_with_encounter(box, parsed.get("hadm_id"))
+                )
             else:
                 context = await admission_context.hydrate(box, parsed.get("hadm_id"))
             options: dict = {
                 "question_kind": parsed["kind"],
                 "hadm_id": parsed["hadm_id"],
                 "topic": parsed["topic"],
-                "on_event": on_event,
-                "turns": parsed["turns"],
+                "on_event": forwarded_event,
+                "turns": turns,
                 "prose_stream": parsed["stream_prose"],
             }
             if parsed.get("intent"):
                 options["intent"] = parsed["intent"]
             if context:
                 options["admission_context"] = context
+            if context_task is not None:
+                options["context_task"] = context_task
 
-            state = await ask(box, parsed["question"], **options)
+            try:
+                state = await ask(box, parsed["question"], **options)
+            finally:
+                if context_task is not None and not context_task.done():
+                    context_task.cancel()
             if isinstance(state, dict):
-                if context:
+                if context and not state.get("admission_context"):
                     state["admission_context"] = context
-                state["is_outpatient"] = encounter.current_is_outpatient()
+                if "is_outpatient" not in state:
+                    state["is_outpatient"] = encounter.current_is_outpatient()
             return state

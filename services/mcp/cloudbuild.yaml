@@ -37,7 +37,7 @@ steps:
       - --service-account=mcp-server-sa@$PROJECT_ID.iam.gserviceaccount.com
       - --set-env-vars=^@^PROJECT_ID=$PROJECT_ID@LOCATION=${_REGION}@FEATURE_SOURCE=bigquery@CODE_REVISION=$SHORT_SHA
       - --set-secrets=^@^NCBI_EMAIL=ncbi-email:latest@NCBI_API_KEY=ncbi-api-key:latest
-      - --min-instances=0
+      - --min-instances=1
       - --max-instances=3
       - --memory=1Gi
       - --cpu-boost

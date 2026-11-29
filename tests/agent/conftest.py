@@ -53,20 +53,18 @@ os.environ.setdefault("PROJECT_ID", _project_id_from_repo_env() or "unit-test-pr
 
 @pytest.fixture(autouse=True)
 def _forget_cached_reads():
-    """The read cache is process-level, so one test's answer must not reach the next.
-
-    `admission_context.cached_read` holds a deterministic read of one admission for a few
-    minutes, and it only ever holds one made through a SERVED toolbox — a stub bypasses it
-    (`admission_context._served`). A test that builds a live-shaped toolbox is therefore
-    the case this exists for: without it, two tests naming one admission and one call
-    would share whichever answer ran first, and the second would pass on the first one's
-    data.
-    """
+    """Clear process-level agent and MCP read caches between tests."""
     from services.agent.routing import admission_context
+    from services.mcp.dependencies.features import clear_feature_cache
+    from services.mcp.tools import retrieval
 
     admission_context.clear_read_cache()
+    clear_feature_cache()
+    retrieval.clear_caches()
     yield
     admission_context.clear_read_cache()
+    clear_feature_cache()
+    retrieval.clear_caches()
 
 
 @pytest.fixture(scope="session")

@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 import pytest
 
 from services.agent import turn
-from services.agent.engine import deterministic, gateway, graph, mcp_client, model as model_turn
+from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn
 from services.agent.ingress import http
 from services.agent.routing import admission_context, routing
 from services.agent.telemetry import observability, stages
@@ -319,14 +319,14 @@ def test_stream_deliberation_chunk_extends_first_token_deadline_and_bounds_fallb
         asyncio.run(model_turn.streamed_turn(_HangingFallbackLLM(), [], lambda _e: None, immediate=True))
 
 
-def test_ehr_post_format_grace_does_not_hang_on_slow_comparators(monkeypatch):
-    """`/ehr` serves chart prose shortly after format_task even if comparators exceed grace."""
+def test_ehr_comparators_are_not_killed_after_fast_format_turn(monkeypatch):
+    """`/ehr` waits for `comp_task` cleanly instead of cutting comparators off early."""
 
     class _FastFormatModel:
         async def astream(self, _prompt, config=None):
             yield AIMessageChunk(content="**Hospital course & procedures.**\nStable stay ^[1].")
 
-    class _SlowToolbox:
+    class _ChartToolbox:
         async def call(self, name, _args):
             if name == "rag_search_sections":
                 return {
@@ -338,15 +338,15 @@ def test_ehr_post_format_grace_does_not_hang_on_slow_comparators(monkeypatch):
                 return {"probability": 0.15, "threshold": 0.11, "decision": 1, "top_factors": []}
             return {}
 
-    async def _slow_comp(*_a, **_kw):
-        await asyncio.sleep(1.0)
-        return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+    async def _verified_comp(*_a, **_kw):
+        await asyncio.sleep(0.05)
+        rows = [{"pmid": "39655937", "reported_rate": "12.4%", "rate_kind": "point", "cohort_summary": "Older adults"}]
+        return rows, {"condition": "Hip fracture"}, [], [], "verified", []
 
-    monkeypatch.setattr(deterministic, "COMPARATOR_POST_FORMAT_GRACE_S", 0.03)
-    monkeypatch.setattr(deterministic, "_readmission_comparators", _slow_comp)
+    monkeypatch.setattr(deterministic, "_readmission_comparators", _verified_comp)
     with patch.object(model_turn, "build_llm", lambda *_a, **_kw: _FastFormatModel()):
         state = asyncio.run(deterministic.run_command(
-            _SlowToolbox(),
+            _ChartToolbox(),
             routing.command_for("summarize"),
             90000015,
             question="/ehr",
@@ -354,5 +354,89 @@ def test_ehr_post_format_grace_does_not_hang_on_slow_comparators(monkeypatch):
             on_event=lambda _e: None,
             prose_stream=True,
         ))
-    assert state["comparator_outcome"] == routing.OUTCOME_EXTRACTION_DEGRADED
-    assert state["comparators"] == []
+    assert state["comparator_outcome"] == "verified"
+    assert len(state["comparators"]) == 1
+
+
+def test_thirty_day_rate_scopes_to_clause_for_multi_horizon_sentences():
+    """Multi-horizon abstracts do not reject a valid 30-day rate due to adjacent mortality figures."""
+    pmid_37120515 = (
+        "There were no significant differences between two models in In-hospital mortality "
+        "(1.0% vs. 2.1%; P = 0.273), 30-day readmission rate (7.8% vs. 11.5%; P = 0.352) "
+        "and 90-day mortality (2.9% vs. 3.1%; P = 0.782)."
+    )
+    assert comparators._thirty_day_rate(pmid_37120515) == "7.8"
+    assert comparators._thirty_day_rate(
+        "The 30-day and 90-day readmission rates were 8.4% and 14.2%, respectively."
+    ) == "8.4"
+    assert comparators._thirty_day_rate(
+        "At 30 days, readmission was 6.1%, whereas at 90 days it was 12.0%."
+    ) == "6.1"
+
+
+def test_ehr_starts_formatting_without_waiting_for_predict_readmission(monkeypatch):
+    """`/ehr` starts Hydrogen as soon as note passages arrive, merging risk in parallel."""
+    events_log: list[str] = []
+
+    class _ParallelToolbox:
+        async def call(self, name, _args):
+            if name == "rag_search_sections":
+                events_log.append("notes_done")
+                return {
+                    "hadm_id": 90000015,
+                    "returned": 1,
+                    "passages": [{"section": "brief_hospital_course", "text": "Stable stay.", "id": "p1"}],
+                }
+            if name == "predict_readmission":
+                await asyncio.sleep(0.08)
+                events_log.append("predict_done")
+                return {"probability": 0.24, "threshold": 0.11, "decision": 1, "top_factors": []}
+            return {}
+
+    class _RecordingFormatModel:
+        async def astream(self, _prompt, config=None):
+            events_log.append("format_started")
+            yield AIMessageChunk(content="**Hospital course & procedures.**\nStable stay ^[1].")
+
+    async def _no_comp(*_a, **_kw):
+        return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+
+    monkeypatch.setattr(deterministic, "_readmission_comparators", _no_comp)
+    with patch.object(model_turn, "build_llm", lambda *_a, **_kw: _RecordingFormatModel()):
+        state = asyncio.run(deterministic.run_command(
+            _ParallelToolbox(),
+            routing.command_for("summarize"),
+            90000015,
+            question="/ehr",
+            model="gemini-4-hydrogen",
+            on_event=lambda _e: None,
+            prose_stream=True,
+        ))
+
+    assert events_log.index("notes_done") < events_log.index("format_started")
+    assert events_log.index("format_started") < events_log.index("predict_done")
+    assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
+    assert "24.0%" in graph.final_text(state)
+
+
+def test_thought_headline_extractor_streams_clinical_headers_and_filters_prompt_meta():
+    """Clinical thought headlines emit as `reviewing` progress events; prompt meta is suppressed."""
+    events: list[dict] = []
+
+    class _ThoughtThenTextLLM:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Analyzing Prompt Instructions**\nChecking rules.\n"}])
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Synthesizing "}])
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "Patient Data**\nReviewing stay."}])
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Consolidating Medication Regimen**\nCoumadin 5mg."}])
+            yield AIMessageChunk(content="Visible prose answer.")
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Should Not Emit After Prose**"}])
+
+    reply = asyncio.run(model_turn.streamed_turn(
+        _ThoughtThenTextLLM(), [], events.append, immediate=True
+    ))
+    assert model_turn.text_of(reply.content) == "Visible prose answer."
+    review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
+    assert review_labels == ["Synthesizing Patient Data", "Consolidating Medication Regimen"]
+    assert events[-1] == {"stage": stages.STAGE_ANSWER_DELTA, "text": "Visible prose answer."}
+

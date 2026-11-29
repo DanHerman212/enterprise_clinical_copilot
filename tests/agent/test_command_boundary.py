@@ -306,9 +306,8 @@ def test_the_supplementary_result_reaches_the_formatting_turn():
     # ...and the composer still sees the estimate, because it is what draws the chip.
     assert "predict_readmission" in [call["name"] for call in state["tool_calls"]]
 
-    # ...and so does the prose: the risk result is in the formatting prompt now.
+    # ...and `/ehr` formats from the chart passages immediately while risk renders deterministically.
     human = model.seen[0][1]
-    assert '<tool_result name="predict_readmission">' in human.content
     assert '<tool_result name="rag_search_sections">' in human.content
 
 

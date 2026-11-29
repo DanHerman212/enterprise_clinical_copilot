@@ -49,8 +49,7 @@ from services.mcp.retrieval.sections import ADMISSION_DIAGNOSIS  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-COMPARATOR_BUDGET_S = 15.0
-COMPARATOR_POST_FORMAT_GRACE_S = 4.0
+COMPARATOR_BUDGET_S = 20.0
 
 def _deterministic_fallback_literature_prose(
     articles: list[dict[str, Any]] | None,
@@ -834,6 +833,7 @@ async def _formatting_turn(
     *,
     config: dict | None,
     announce: Callable[[str], None] | None = None,
+    on_thought: Callable[[str], None] | None = None,
 ) -> Any:
     """Run one formatting model turn, streaming deltas when `announce` is provided."""
     if announce is None:
@@ -846,6 +846,7 @@ async def _formatting_turn(
         turn: Any = None
         seen_text = False
         seen_thought = False
+        headlines = model_turn.ThoughtHeadlineExtractor()
         try:
             stream = llm.astream(prompt, config=config).__aiter__()
             try:
@@ -864,8 +865,13 @@ async def _formatting_turn(
                     if piece:
                         seen_text = True
                         announce(piece)
-                    elif model_turn.has_deliberation(chunk):
-                        seen_thought = True
+                    else:
+                        thought = model_turn.deliberation_text(chunk)
+                        if thought:
+                            seen_thought = True
+                            if on_thought is not None and not seen_text:
+                                for title in headlines.feed(thought):
+                                    on_thought(title)
             finally:
                 aclose = getattr(stream, "aclose", None)
                 if callable(aclose):
@@ -1124,181 +1130,110 @@ async def run_command(
         prior_session_block = evidence_state.render_for_prompt()
     replay_positions = evidence_state.position_count() if evidence_state is not None else 0
 
+    if command.wire == "summarize":
+        predict_calls = [c for c in calls if c["name"] == "predict_readmission"]
+        primary_calls = [c for c in calls if c["name"] != "predict_readmission"]
+    else:
+        predict_calls = []
+        primary_calls = calls
+
     tools_coro = _execute_tool_calls(
-        toolbox, calls, on_event, project=project,
+        toolbox, primary_calls, on_event, project=project,
         traced=True,
         order=None,
         cite_offset=(evidence_state.position_count() if evidence_state is not None
                      else 0),
         evidence_state=evidence_state,
     )
-    if context_task is not None:
-        (tool_messages, recorded), (hydrated_context, enc_type) = await asyncio.gather(
-            tools_coro, context_task
-        )
-        encounter.set_current(enc_type)
-        if hydrated_context:
-            admission_context = hydrated_context
-        if evidence_state is not None:
-            admin_vals = admission_block.administrative_values(admission_context)
-            for call in recorded:
-                if call.get("name") == "predict_readmission" and isinstance(call.get("response"), dict):
-                    evidence_state.prediction = _presented_prediction(
-                        "predict_readmission", call["response"], admin_vals
-                    )
-    else:
-        tool_messages, recorded = await tools_coro
+    prose_started = False
 
-    outpatient = (
-        not encounter.states_inpatient_fields()
-        and any(spec.tool == "predict_readmission" for spec in command.supplementary)
+    def _predict_event_sink(event: dict[str, Any]) -> None:
+        if not prose_started:
+            _emit(on_event, event)
+
+    predict_task = (
+        asyncio.create_task(_execute_tool_calls(
+            toolbox, predict_calls, _predict_event_sink, project=project,
+            traced=True, order=None, cite_offset=0, evidence_state=None,
+        ))
+        if predict_calls
+        else None
     )
 
-    if command.wire == "summarize" and hadm_id is not None and not _passage_count(recorded):
-        fallback = [{
-            "name": "rag_search",
-            "args": {"hadm_id": hadm_id, "query": EHR_RECORD_QUERY},
-            "id": f"{command.wire}-record",
-        }]
-        extra_messages, extra_recorded = await _execute_tool_calls(
-            toolbox, fallback, on_event, project=project, traced=True,
-            order=None,
-            cite_offset=(evidence_state.position_count()
-                         if evidence_state is not None else _passage_count(recorded)),
-            evidence_state=evidence_state,
-        )
-        tool_messages += extra_messages
-        recorded += extra_recorded
-
-    outpatient_record = (
-        hadm_id is not None and encounter.current_is_outpatient() is True
-    )
-
-    def _session_evidence() -> Any:
-        """This turn's evidence record, or `None` when there is no admission to scope it to."""
-        return evidence_state
-
-    if command.wire == "summarize" and outpatient_record:
-        return {
-            "messages": [
-                SystemMessage(content=SYSTEM_PROMPT),
-                HumanMessage(content=question),
-                *tool_messages,
-            ],
-            "tool_calls": recorded,
-            "replayed_tool_calls": replayed_calls or [],
-            "command": command.wire,
-            "deterministic_answer": answer_text.outpatient_ehr_notice(),
-            "zero_llm": True,
-            "manifest_answered": True,
-            "hadm_id": hadm_id,
-            "evidence_state": _session_evidence(),
-            "replay_positions": replay_positions,
-            "admission_context": admission_context,
-            "is_outpatient": outpatient_record,
-        }
-
-
-    async def _run_comparators_bounded() -> tuple[
-        list[dict], dict | None, list[RecordedToolCall], list[dict], str, list[dict]
-    ]:
-        try:
-            return await asyncio.wait_for(
-                _readmission_comparators(
-                    toolbox, model, list(recorded), None,
-                    extraction_llm=extraction_llm,
-                    evidence_state=evidence_state,
-                    admission_context=admission_context,
-                    callbacks=callbacks,
-                ),
-                timeout=COMPARATOR_BUDGET_S,
+    try:
+        if context_task is not None:
+            (tool_messages, recorded), (hydrated_context, enc_type) = await asyncio.gather(
+                tools_coro, context_task
             )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "comparator step exceeded its %.0fs budget; serving chart-only /ehr",
-                COMPARATOR_BUDGET_S,
-            )
-            return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+            encounter.set_current(enc_type)
+            if hydrated_context:
+                admission_context = hydrated_context
+        else:
+            tool_messages, recorded = await tools_coro
 
-    command_extras: dict[str, Any] = {}
-    context_block = (
-        _context_block(admission_context, hadm_id)
-        if command.wire == "summarize" and not outpatient_record
-        else ""
-    )
-    llm = _formatting_client(command, model)  # no bind_tools: cannot call anything
-    if command.wire == "meds" and callable(getattr(llm, "bind", None)):
-        llm = llm.bind(max_output_tokens=2048)
-    config = {"callbacks": list(callbacks)} if callbacks else {}
-    if trace_metadata:
-        config["metadata"] = dict(trace_metadata)
-    streams = bool(prose_stream and command.streams_prose and on_event is not None)
+        primary_msg_count = len(tool_messages)
+        primary_rec_count = len(recorded)
 
-    def _announce(piece: str) -> None:
-        _emit(on_event, stages.answer_delta_event(piece))
+        async def _merge_predict() -> None:
+            nonlocal tool_messages, recorded
+            if predict_task is None:
+                return
+            pred_msgs, pred_rec = await predict_task
+            tool_messages = [
+                *tool_messages[:primary_msg_count],
+                *pred_msgs,
+                *tool_messages[primary_msg_count:],
+            ]
+            recorded = [
+                *recorded[:primary_rec_count],
+                *pred_rec,
+                *recorded[primary_rec_count:],
+            ]
+            if evidence_state is not None:
+                admin_vals = admission_block.administrative_values(admission_context)
+                for call in pred_rec:
+                    if isinstance(call.get("response"), dict):
+                        evidence_state.ingest_tool_output(
+                            str(call.get("name") or ""),
+                            dict(call.get("args") or {}),
+                            _presented_for_model(
+                                str(call.get("name") or ""),
+                                call["response"],
+                                admin_vals,
+                            ),
+                        )
 
-    sections = _medication_sections(recorded)
-
-    if command.wire == "summarize" and not outpatient_record and command.prose:
-        command_extras["has_discharge_section"] = _has_discharge_section(recorded)
-        _emit(on_event, stages.reviewing_event(
-            cite_labels=cite_labels_from(evidence_state, recorded),
-        ))
-        instruction = prompts.ehr_formatting_for(
-            comparators=False,
-            literature=False,
-            has_discharge_section=command_extras["has_discharge_section"],
+        outpatient = (
+            not encounter.states_inpatient_fields()
+            and any(spec.tool == "predict_readmission" for spec in command.supplementary)
         )
-        format_messages = [
-            SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
-            HumanMessage(content=_formatter_input(
-                tool_messages, outpatient, question,
-                None,
-                context_block=context_block,
-                session_block=prior_session_block,
-                patient_estimate=_patient_estimate(recorded),
-                fallback_literature=None,
-                lab_flags="",
-            )),
-        ]
-        format_task = asyncio.create_task(_formatting_turn(
-            llm,
-            format_messages,
-            config=config,
-            announce=_announce if streams and command.prose_is_model_output else None,
-        ))
-        comp_task = asyncio.create_task(_run_comparators_bounded())
-        try:
-            response = await format_task
-            try:
-                (comparators, target_payload, literature_recorded, passes, outcome,
-                 fallback_literature) = await asyncio.wait_for(
-                    comp_task, timeout=COMPARATOR_POST_FORMAT_GRACE_S
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "comparator step exceeded %.1fs post-format grace; serving chart-only /ehr",
-                    COMPARATOR_POST_FORMAT_GRACE_S,
-                )
-                comparators, target_payload, literature_recorded, passes = [], None, [], []
-                outcome, fallback_literature = routing.OUTCOME_EXTRACTION_DEGRADED, []
-        finally:
-            for pending in (format_task, comp_task):
-                if not pending.done():
-                    pending.cancel()
 
-        recorded += literature_recorded
-        command_extras["comparators"] = comparators
-        command_extras["clinical_target"] = target_payload
-        command_extras["comparator_passes"] = passes
-        command_extras["fallback_literature"] = fallback_literature
-        command_extras["comparator_outcome"] = outcome
-    else:
-        _emit(on_event, stages.reviewing_event(
-            cite_labels=cite_labels_from(evidence_state, recorded),
-        ))
+        if command.wire == "summarize" and hadm_id is not None and not _passage_count(recorded):
+            fallback = [{
+                "name": "rag_search",
+                "args": {"hadm_id": hadm_id, "query": EHR_RECORD_QUERY},
+                "id": f"{command.wire}-record",
+            }]
+            extra_messages, extra_recorded = await _execute_tool_calls(
+                toolbox, fallback, on_event, project=project, traced=True,
+                order=None,
+                cite_offset=(evidence_state.position_count()
+                             if evidence_state is not None else _passage_count(recorded)),
+                evidence_state=evidence_state,
+            )
+            tool_messages += extra_messages
+            recorded += extra_recorded
 
-        if not command.prose:
+        outpatient_record = (
+            hadm_id is not None and encounter.current_is_outpatient() is True
+        )
+
+        def _session_evidence() -> Any:
+            """This turn's evidence record, or `None` when there is no admission to scope it to."""
+            return evidence_state
+
+        if command.wire == "summarize" and outpatient_record:
+            await _merge_predict()
             return {
                 "messages": [
                     SystemMessage(content=SYSTEM_PROMPT),
@@ -1308,36 +1243,160 @@ async def run_command(
                 "tool_calls": recorded,
                 "replayed_tool_calls": replayed_calls or [],
                 "command": command.wire,
-                "deterministic_answer": "",
-                "answer_in_surface": True,
-                **{"hadm_id": hadm_id, "evidence_state": _session_evidence(),
-                   "replay_positions": replay_positions},
-                **command_extras,
+                "deterministic_answer": answer_text.outpatient_ehr_notice(),
+                "zero_llm": True,
+                "manifest_answered": True,
+                "hadm_id": hadm_id,
+                "evidence_state": _session_evidence(),
+                "replay_positions": replay_positions,
+                "admission_context": admission_context,
+                "is_outpatient": outpatient_record,
             }
 
-        instruction = formatting_for(command.wire)
-        if command.wire == "meds":
-            instruction = meds_formatting_for(sections)
-        format_messages = [
-            SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
-            HumanMessage(content=_formatter_input(
-                tool_messages, outpatient, question,
-                command_extras.get("comparators"),
-                context_block=context_block,
-                session_block=(prior_session_block
-                               if command.wire != "literature" else ""),
-                patient_estimate=_patient_estimate(recorded),
-                fallback_literature=command_extras.get("fallback_literature"),
-                lab_flags=(lab_flag_annotation(recorded)
-                           if command.wire == "labs" else ""),
-            )),
-        ]
-        response = await _formatting_turn(
-            llm,
-            format_messages,
-            config=config,
-            announce=_announce if streams and command.prose_is_model_output else None,
+        async def _run_comparators_bounded() -> tuple[
+            list[dict], dict | None, list[RecordedToolCall], list[dict], str, list[dict]
+        ]:
+            try:
+                return await asyncio.wait_for(
+                    _readmission_comparators(
+                        toolbox, model, list(recorded), None,
+                        extraction_llm=extraction_llm,
+                        evidence_state=evidence_state,
+                        admission_context=admission_context,
+                        callbacks=callbacks,
+                    ),
+                    timeout=COMPARATOR_BUDGET_S,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "comparator step exceeded its %.0fs budget; serving chart-only /ehr",
+                    COMPARATOR_BUDGET_S,
+                )
+                return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+
+        command_extras: dict[str, Any] = {}
+        context_block = (
+            _context_block(admission_context, hadm_id)
+            if command.wire == "summarize" and not outpatient_record
+            else ""
         )
+        llm = _formatting_client(command, model)  # no bind_tools: cannot call anything
+        if command.wire == "meds" and callable(getattr(llm, "bind", None)):
+            llm = llm.bind(max_output_tokens=2048)
+        config = {"callbacks": list(callbacks)} if callbacks else {}
+        if trace_metadata:
+            config["metadata"] = dict(trace_metadata)
+        streams = bool(prose_stream and command.streams_prose and on_event is not None)
+
+        def _announce(piece: str) -> None:
+            nonlocal prose_started
+            prose_started = True
+            _emit(on_event, stages.answer_delta_event(piece))
+
+        def _announce_thought(title: str) -> None:
+            if not prose_started:
+                _emit(on_event, stages.reviewing_event(label=title))
+
+        sections = _medication_sections(recorded)
+
+        if command.wire == "summarize" and not outpatient_record and command.prose:
+            command_extras["has_discharge_section"] = _has_discharge_section(recorded)
+            _emit(on_event, stages.reviewing_event(
+                cite_labels=cite_labels_from(evidence_state, recorded),
+            ))
+            instruction = prompts.ehr_formatting_for(
+                comparators=False,
+                literature=False,
+                has_discharge_section=command_extras["has_discharge_section"],
+            )
+            format_messages = [
+                SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
+                HumanMessage(content=_formatter_input(
+                    tool_messages, outpatient, question,
+                    None,
+                    context_block=context_block,
+                    session_block=prior_session_block,
+                    patient_estimate=_patient_estimate(recorded),
+                    fallback_literature=None,
+                    lab_flags="",
+                )),
+            ]
+            format_task = asyncio.create_task(_formatting_turn(
+                llm,
+                format_messages,
+                config=config,
+                announce=_announce if streams and command.prose_is_model_output else None,
+                on_thought=_announce_thought if streams and command.prose_is_model_output and on_event is not None else None,
+            ))
+            comp_task = asyncio.create_task(_run_comparators_bounded())
+            try:
+                response = await format_task
+                (comparators, target_payload, literature_recorded, passes, outcome,
+                 fallback_literature) = await comp_task
+                await _merge_predict()
+            finally:
+                for pending in (format_task, comp_task):
+                    if not pending.done():
+                        pending.cancel()
+
+            recorded += literature_recorded
+            command_extras["comparators"] = comparators
+            command_extras["clinical_target"] = target_payload
+            command_extras["comparator_passes"] = passes
+            command_extras["fallback_literature"] = fallback_literature
+            command_extras["comparator_outcome"] = outcome
+        else:
+            await _merge_predict()
+            _emit(on_event, stages.reviewing_event(
+                cite_labels=cite_labels_from(evidence_state, recorded),
+            ))
+
+            if not command.prose:
+                return {
+                    "messages": [
+                        SystemMessage(content=SYSTEM_PROMPT),
+                        HumanMessage(content=question),
+                        *tool_messages,
+                    ],
+                    "tool_calls": recorded,
+                    "replayed_tool_calls": replayed_calls or [],
+                    "command": command.wire,
+                    "deterministic_answer": "",
+                    "answer_in_surface": True,
+                    **{"hadm_id": hadm_id, "evidence_state": _session_evidence(),
+                       "replay_positions": replay_positions,
+                       "admission_context": admission_context,
+                       "is_outpatient": outpatient_record},
+                    **command_extras,
+                }
+
+            instruction = formatting_for(command.wire)
+            if command.wire == "meds":
+                instruction = meds_formatting_for(sections)
+            format_messages = [
+                SystemMessage(content=f"{FORMATTER_PREAMBLE}\n\n{instruction}"),
+                HumanMessage(content=_formatter_input(
+                    tool_messages, outpatient, question,
+                    command_extras.get("comparators"),
+                    context_block=context_block,
+                    session_block=(prior_session_block
+                                   if command.wire != "literature" else ""),
+                    patient_estimate=_patient_estimate(recorded),
+                    fallback_literature=command_extras.get("fallback_literature"),
+                    lab_flags=(lab_flag_annotation(recorded)
+                               if command.wire == "labs" else ""),
+                )),
+            ]
+            response = await _formatting_turn(
+                llm,
+                format_messages,
+                config=config,
+                announce=_announce if streams and command.prose_is_model_output else None,
+                on_thought=_announce_thought if streams and command.prose_is_model_output and on_event is not None else None,
+            )
+    finally:
+        if predict_task is not None and not predict_task.done():
+            predict_task.cancel()
     text = (
         text_of(response.content)
         if hasattr(response, "content")

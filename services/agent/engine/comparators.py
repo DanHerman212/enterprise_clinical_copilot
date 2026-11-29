@@ -203,11 +203,49 @@ def _horizon_context(article: dict, sentence: str) -> str:
     return f"{local} {abstract}".strip()
 
 
+def _top_level_clauses(sentence: str) -> list[tuple[int, str]]:
+    """Split `sentence` on commas and semicolons outside parentheses."""
+    clauses: list[tuple[int, str]] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(sentence):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch in (",", ";") and depth == 0:
+            clauses.append((start, sentence[start:idx]))
+            start = idx + 1
+    clauses.append((start, sentence[start:]))
+    return clauses
+
+
 def _thirty_day_rate(sentence: str) -> str | None:
     """The percentage the sentence attaches to its 30-day horizon, when it states one."""
     marker = _THIRTY_DAY.search(sentence)
     if marker is None:
         return None
+    clauses = _top_level_clauses(sentence)
+    for index, (offset, clause) in enumerate(clauses):
+        local_marker = _THIRTY_DAY.search(clause)
+        if local_marker is None:
+            continue
+        clause_figs = [
+            (match.start(), match.group(1))
+            for match in _PERCENT_IN_TEXT.finditer(clause)
+        ]
+        if clause_figs:
+            return min(
+                clause_figs,
+                key=lambda entry: abs(entry[0] - local_marker.start()),
+            )[1]
+        if index + 1 < len(clauses):
+            _, next_clause = clauses[index + 1]
+            if not _OTHER_HORIZON.search(next_clause):
+                next_figs = _PERCENT_IN_TEXT.findall(next_clause)
+                if next_figs:
+                    return next_figs[0]
+        break
     figures = [(match.start(), match.group(1))
                for match in _PERCENT_IN_TEXT.finditer(sentence)]
     if not figures:

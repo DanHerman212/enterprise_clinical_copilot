@@ -3,6 +3,7 @@
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk
@@ -76,16 +77,66 @@ _DECLINE_PREFIX_BUFFER_CHARS = 32
 
 def has_deliberation(chunk: Any) -> bool:
     """Whether `chunk` carries model reasoning/thought content (stream liveness)."""
+    return bool(deliberation_text(chunk))
+
+
+def deliberation_text(chunk: Any) -> str:
+    """Extract concatenated model thought/reasoning text from a streamed chunk."""
     content = getattr(chunk, "content", None)
     if not isinstance(content, list):
-        return False
+        return ""
+    parts: list[str] = []
     for block in content:
         if isinstance(block, dict) and (_is_deliberation(block) or block.get("thought") is True):
             for key in ("thinking", "text", "reasoning", "reasoning_content", "thought"):
                 val = block.get(key)
                 if isinstance(val, str) and val:
-                    return True
-    return False
+                    parts.append(val)
+                    break
+    return "".join(parts)
+
+
+_HEADLINE_RE = re.compile(r"\*\*([^*]{4,60})\*\*")
+_META_HEADLINE_WORDS = frozenset({
+    "prompt", "instruction", "instructions", "guideline", "guidelines",
+    "constraint", "constraints", "formatting", "rule", "rules", "system",
+    "compliance", "adherence", "citation", "citations", "deliberation",
+})
+
+
+class ThoughtHeadlineExtractor:
+    """Incremental extractor surfacing clean clinical thought headlines during reasoning."""
+
+    def __init__(self) -> None:
+        self._buffer: str = ""
+        self._seen: set[str] = set()
+
+    def feed(self, fragment: str) -> list[str]:
+        if not fragment:
+            return []
+        self._buffer += fragment
+        emitted: list[str] = []
+        last_end = 0
+        for match in _HEADLINE_RE.finditer(self._buffer):
+            last_end = match.end()
+            title = " ".join(match.group(1).split()).strip(" .:-")
+            if not (4 <= len(title) <= 60):
+                continue
+            words = {w.lower().strip(".,:-()") for w in title.split()}
+            if words & _META_HEADLINE_WORDS:
+                continue
+            key = title.lower()
+            if key in self._seen:
+                continue
+            self._seen.add(key)
+            emitted.append(title)
+        if last_end:
+            self._buffer = self._buffer[last_end:]
+        elif len(self._buffer) > 256:
+            # Keep only a tail that could hold an unclosed `**heading`
+            idx = self._buffer.rfind("**")
+            self._buffer = self._buffer[idx:] if idx != -1 else self._buffer[-64:]
+        return emitted
 
 
 async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
@@ -123,6 +174,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
         seen_thought = False
         prefix_buf.clear()
         decided_streaming = False
+        headlines = ThoughtHeadlineExtractor()
         try:
             stream = llm.astream(messages).__aiter__()
             try:
@@ -144,8 +196,13 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                         or bool(getattr(chunk, "tool_calls", None))
                     ):
                         seen_output = True
-                    elif has_deliberation(chunk):
-                        seen_thought = True
+                    else:
+                        thought = deliberation_text(chunk)
+                        if thought:
+                            seen_thought = True
+                            if on_event is not None and not seen_output:
+                                for title in headlines.feed(thought):
+                                    emit(on_event, stages.reviewing_event(label=title))
                     if piece:
                         pieces.append(piece)
                         if immediate:

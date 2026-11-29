@@ -366,50 +366,6 @@ def test_free_text_streamed_turn_does_not_fall_back_after_first_chunk():
     ]
 
 
-def test_meds_command_runs_preflight_followups_in_parallel():
-    """`/meds` invokes the active preflight follow-up proposer in parallel with formatting."""
-    from services.agent.engine import deterministic
-
-    called = 0
-
-    async def _proposer(snapshot):
-        nonlocal called
-        called += 1
-        assert snapshot["command"] == "meds"
-        return '{"follow_ups": [{"domain": "medication_safety", "question": "What?", "evidence_quote": "abc"}]}'
-
-    box = _RecordingToolbox({"returned": 0, "passages": []})
-    llm = _RecordingModel(('{"medications": []}',))
-    with patch.object(model_gateway, "build_llm", lambda name, **_kw: llm):
-        with deterministic.with_followup_proposer(_proposer):
-            state = asyncio.run(run_command(
-                box, routing.command_for("meds"), 90000015,
-                question="/meds", model="test-model", prose_stream=True,
-            ))
-
-    assert called == 1
-    assert "preflight_followups_raw" in state
-
-
-def test_collect_preflight_followups_bounds_slow_task() -> None:
-    """Slow background follow-up generation is cancelled promptly after grace_s."""
-    from services.agent.engine import deterministic
-
-    async def _run() -> tuple[str, bool]:
-        async def _slow() -> str:
-            await asyncio.sleep(5.0)
-            return '{"suggestions": []}'
-
-        task = asyncio.create_task(_slow())
-        raw = await deterministic.collect_preflight_followups(task, grace_s=0.05)
-        await asyncio.sleep(0)
-        return raw, task.cancelled()
-
-    raw, was_cancelled = asyncio.run(_run())
-    assert raw == ""
-    assert was_cancelled is True
-
-
 # --- the swap, decided here ----------------------------------------------------
 
 def test_a_settled_verdict_names_the_swap_the_client_owes():

@@ -262,7 +262,7 @@ def test_deterministic_fallback_literature_prose_formats_cited_records():
     assert deterministic._deterministic_fallback_literature_prose([]) == ""
 
 
-def test_ehr_runs_formatting_comparators_and_followups_concurrently():
+def test_ehr_runs_formatting_and_comparators_concurrently():
     class _FakeToolbox:
         async def call(self, name, args):
             if name == "rag_search_sections":
@@ -280,13 +280,10 @@ def test_ehr_runs_formatting_comparators_and_followups_concurrently():
 
     from langchain_core.messages import AIMessageChunk
 
-    started = {"format": False, "comp": False, "followup": False}
+    started = {"format": False, "comp": False}
     both_entered = asyncio.Event()
-    all_entered = asyncio.Event()
 
     def _maybe_set():
-        if started["format"] and started["comp"] and started["followup"]:
-            all_entered.set()
         if started["format"] and started["comp"]:
             both_entered.set()
 
@@ -294,7 +291,7 @@ def test_ehr_runs_formatting_comparators_and_followups_concurrently():
         async def astream(self, messages, **kwargs):
             started["format"] = True
             _maybe_set()
-            await asyncio.wait_for(all_entered.wait(), timeout=2.0)
+            await asyncio.wait_for(both_entered.wait(), timeout=2.0)
             yield AIMessageChunk(
                 content="**Presentation & diagnosis.** Admitted after right TKA ^[1]."
             )
@@ -305,16 +302,8 @@ def test_ehr_runs_formatting_comparators_and_followups_concurrently():
     async def _concurrent_comparators(*args, **kwargs):
         started["comp"] = True
         _maybe_set()
-        await asyncio.wait_for(all_entered.wait(), timeout=2.0)
+        await asyncio.wait_for(both_entered.wait(), timeout=2.0)
         return [], None, [], [], "no_cohorts", []
-
-    async def _concurrent_followup(snapshot):
-        assert snapshot["command"] == "summarize"
-        assert len(snapshot["tool_calls"]) == 2
-        started["followup"] = True
-        _maybe_set()
-        await asyncio.wait_for(all_entered.wait(), timeout=2.0)
-        return '{"follow_ups": [{"domain": "medications", "question": "What anticoagulation monitoring is planned?"}]}'
 
     events: list[dict] = []
     from services.agent.engine import model as model_gateway
@@ -322,14 +311,12 @@ def test_ehr_runs_formatting_comparators_and_followups_concurrently():
 
     cmd = routing.command_for("summarize")
     with patch.object(deterministic, "_readmission_comparators", _concurrent_comparators), \
-         patch.object(model_gateway, "build_llm", lambda *a, **kw: _ConcurrentLLM()), \
-         deterministic.with_followup_proposer(_concurrent_followup):
+         patch.object(model_gateway, "build_llm", lambda *a, **kw: _ConcurrentLLM()):
         state = asyncio.run(deterministic.run_command(
             _FakeToolbox(), cmd, 90000015,
             question="/ehr", model="test",
             on_event=events.append, prose_stream=True,
         ))
 
-    assert all_entered.is_set()
-    assert "What anticoagulation monitoring is planned?" in state.get("preflight_followups_raw", "")
+    assert both_entered.is_set()
     assert "**Readmission risk & trajectory.**" in graph.final_text(state)

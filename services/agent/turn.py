@@ -26,7 +26,8 @@ from collections.abc import Callable, Sequence
 
 from services.agent.routing import admission_context, encounter, routing
 from services.agent.postprocess import citations, followups
-from services.agent.engine import deterministic, prompts
+from services.agent.engine import deterministic
+from services.agent.engine import model as model_turn
 from services.agent.engine import model as model_turn
 from services.agent.telemetry import observability
 from services.agent.presentation.a2ui import compose_presentation
@@ -46,7 +47,6 @@ from services.agent.engine.graph import (
 from services.agent.postprocess.guardrail import guard_answer
 from services.agent.engine.mcp_client import MCP_TRANSPORT, MCP_URL, close_http_pools, toolbox
 from services.agent.engine.model import finish_reason
-from services.mcp import config as mcp_config
 
 logger = logging.getLogger(__name__)
 chain = observability
@@ -245,22 +245,6 @@ def _signal_tags(signals: dict) -> list[str]:
     if signals["meds_dropped_count"] > 0:
         tags.append("meds:dropped")
     return tags
-
-
-async def _propose_followups(signal_packet: str) -> str:
-    """Generate bespoke readmission-risk follow-up JSON on the fast helper or override arm."""
-    if observability.MODEL_ID == mcp_config.GEMINI_MODEL:
-        return await model_turn.propose_followups(
-            prompts.FOLLOWUP_SYNTHESIS_PROMPT,
-            signal_packet,
-            model=mcp_config.HELPER_MODEL,
-            call_profile=model_turn.CALL_PROFILE_MINIMAL,
-        )
-    return await model_turn.propose_followups(
-        prompts.FOLLOWUP_SYNTHESIS_PROMPT,
-        signal_packet,
-        model=observability.MODEL_ID,
-    )
 
 
 async def compose_success(
@@ -533,15 +517,8 @@ async def compose_success(
     # Only when the caller asked for it. The two derived fields below the payload are
     # free and always present, so the shape of a payload does not depend on this flag —
     # only whether the list has anything in it.
-    preflight_raw = str(state.get("preflight_followups_raw") or "").strip()
-    async def _preflight_proposer(_packet: str) -> str:
-        return preflight_raw
-    # Never run a blocking serial LLM follow-up call after the clinical answer has streamed;
-    # use the concurrent preflight result when it arrived in time, otherwise fall back cleanly.
-    followup_proposer = _preflight_proposer if preflight_raw else None
-
     follow_ups = (
-        await followups.suggest_async(
+        followups.suggest(
             question,
             presentation["answer"],
             model=observability.MODEL_ID,
@@ -549,11 +526,7 @@ async def compose_success(
             literature=bool(presentation.get("literature")),
             state=state,
             outpatient=effective_outpatient,
-            # Every question already asked in this thread, so a chip the reader has
-            # just clicked is consumed rather than offered back.
             asked=asked,
-            admission_context=str(state.get("admission_context") or ""),
-            proposer=followup_proposer,
         )
         if want_follow_ups
         else []
@@ -860,8 +833,7 @@ async def run_chain(
             if context:
                 options["admission_context"] = context
 
-            with deterministic.with_followup_proposer(None):
-                state = await ask(box, parsed["question"], **options)
+            state = await ask(box, parsed["question"], **options)
             if isinstance(state, dict):
                 if context:
                     state["admission_context"] = context

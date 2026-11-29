@@ -91,6 +91,7 @@ AGENT_MODULES = frozenset({
     '__init__.py',
     'turn.py',
     'engine/__init__.py',
+    'engine/comparators.py',
     'engine/deterministic.py',
     'engine/gateway.py',
     'engine/graph.py',

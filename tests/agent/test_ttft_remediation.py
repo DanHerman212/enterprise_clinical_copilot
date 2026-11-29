@@ -521,3 +521,42 @@ def test_meds_skips_prior_session_bloat_and_max_output_bind():
     assert "Aspirin 81 mg daily" in human_prompt
     assert "Aspirin" in state["deterministic_answer"]
 
+
+def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(monkeypatch):
+    """`predict_one` enforces `PREDICT_TIMEOUT_SECONDS` and clears the channel on DeadlineExceeded."""
+    from services.mcp.dependencies import model_endpoint
+
+    timeouts_seen: list[float | None] = []
+    cleared = {"count": 0}
+
+    class _Response:
+        predictions = [{"probability": 0.19}]
+        deployed_model_id = "dep-model-1"
+
+    class _TimeoutAwareEndpoint:
+        def predict(self, instances, timeout=None):
+            timeouts_seen.append(timeout)
+            if len(timeouts_seen) == 1:
+                raise model_endpoint.google_exceptions.DeadlineExceeded("504 RPC hung")
+            return _Response()
+
+    def _endpoint():
+        return _TimeoutAwareEndpoint()
+
+    _endpoint.cache_clear = lambda: cleared.__setitem__("count", cleared["count"] + 1)
+    monkeypatch.setattr(model_endpoint, "endpoint", _endpoint)
+    monkeypatch.setattr(model_endpoint.time, "sleep", lambda _s: None)
+
+    pred, served = model_endpoint.predict_one({"x": 1.0})
+    assert pred["probability"] == 0.19
+    assert served == "dep-model-1"
+    assert timeouts_seen == [model_endpoint.PREDICT_TIMEOUT_SECONDS, model_endpoint.PREDICT_TIMEOUT_SECONDS]
+    assert model_endpoint.PREDICT_TIMEOUT_SECONDS == 8.0
+    assert cleared["count"] == 1
+
+
+def test_stream_first_token_timeout_hardened():
+    """Stream first-token guard is 30s so Vertex queue stalls don't prematurely restart."""
+    assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
+

@@ -1,6 +1,7 @@
 """Thread-safe cached Vertex endpoint lookup and retry wrapper."""
 
 from functools import lru_cache
+import inspect
 import threading
 import time
 from typing import Any
@@ -8,6 +9,8 @@ from typing import Any
 from google.api_core import exceptions as google_exceptions
 
 from ..config import ENDPOINT_NAME, LOCATION, PROJECT
+
+PREDICT_TIMEOUT_SECONDS = 8.0
 
 TRANSIENT_PREDICT_ERRORS: tuple[type[BaseException], ...] = (
     google_exceptions.ServiceUnavailable,
@@ -46,6 +49,20 @@ def _reset_endpoint() -> None:
 endpoint.cache_clear = _reset_endpoint
 
 
+def _predict_call(ep: Any, instance: dict[str, float | None]) -> Any:
+    """Call `ep.predict` with a bounded RPC timeout when the signature accepts it."""
+    try:
+        params = inspect.signature(ep.predict).parameters
+    except (TypeError, ValueError):
+        return ep.predict(instances=[instance])
+    accepts_timeout = "timeout" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    if accepts_timeout:
+        return ep.predict(instances=[instance], timeout=PREDICT_TIMEOUT_SECONDS)
+    return ep.predict(instances=[instance])
+
+
 def predict_one(instance: dict[str, float | None]) -> tuple[dict[str, Any], str]:
     """Run one named-feature prediction and return (prediction, deployed_model_id)."""
     last: BaseException | None = None
@@ -54,7 +71,7 @@ def predict_one(instance: dict[str, float | None]) -> tuple[dict[str, Any], str]
             time.sleep(pause)
             endpoint.cache_clear()
         try:
-            response = endpoint().predict(instances=[instance])
+            response = _predict_call(endpoint(), instance)
         except TRANSIENT_PREDICT_ERRORS as exc:
             last = exc
             continue

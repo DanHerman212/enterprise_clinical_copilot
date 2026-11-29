@@ -822,7 +822,7 @@ async def _retrying(
         call, what=what, attempts=attempts, pause_fn=_pause_before_retry
     )
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 30.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 

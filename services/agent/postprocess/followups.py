@@ -1,44 +1,4 @@
-"""The follow-up chips offered beneath an answer: a deterministic, zero-LLM engine.
-
-Why this is no longer a model call. It used to be, and the questions it produced were
-unbounded by construction: three per turn chosen by a model from the answer text alone,
-with no guarantee the record could answer any of them and no way to predict what a turn
-would offer. A suite that exercises the chips then measures the model's imagination
-rather than the product's, and a clinician who clicks one can land on a question the
-chart cannot answer. A chip is a control, so what it asks has to be a property of the
-record.
-
-How this works instead, in three steps and no network calls:
-
-1. **Signals.** Read the chart facts already in memory for this turn — the tool payloads
-   in `state["tool_calls"]` and `state["replayed_tool_calls"]`, plus `command_payload`
-   for a medication extraction. Nothing is re-fetched: the audit of 2026-10-23 measured
-   that every command leaves enough here for its own templates, and a store lookup on
-   this path would put a network call inside a flourish that must never fail a turn.
-2. **Phenotypes.** Each template declares the signal it needs, in priority order (P1…P9
-   below, plus the literature chip). Nine numbered families, eleven template strings:
-   P2 has two wordings and P7/P8 are two numbers over one block. A template whose
-   signal is absent does not fire.
-3. **Slots.** The slot values — a drug name, a lab analyte and value, a driver label —
-   come from the verified payload, never composed. A template whose slot cannot be
-   filled from the record is dropped rather than emitted with a guess, because a chip
-   naming a drug the patient was not on is the worst thing this module could produce.
-
-Two invariants are contractual rather than stylistic:
-
-* **Turn-2 routability.** Every chip is answered by the free-text loop on the next turn,
-  which binds `search_literature` on any literature cue (`routing.asks_for_literature`).
-  A chart chip carrying the word "evidence" or "studies" would swap a chart answer for a
-  literature list, so every patient-chart chip is vetoed by that same predicate before
-  it is returned. No chip needs a cue test to unlock its tool: the chip is generated from
-  a tool result that is in the transcript by the time it is clicked, the console declares
-  `intent="follow_up"`, and a declared follow-up binds neither `predict_readmission` nor
-  `search_literature` (`graph._freetext_allowed`) because the replay already holds what
-  they would return.
-* **Answerability.** A chip is offered only when the data behind it is in the record.
-  Medication chips are suppressed on a record with no discharge medications rather than
-  asking about drugs that are not there.
-"""
+"""The follow-up chips offered beneath an answer: a deterministic, zero-LLM engine."""
 
 from __future__ import annotations
 
@@ -54,19 +14,10 @@ from shared.labels import driver_question, humanize
 
 logger = logging.getLogger(__name__)
 
-#: How many questions a turn offers. Three is the documented contract; the selector
-#: stops at the third distinct template rather than ranking all eleven.
 FOLLOW_UP_COUNT = 3
 
-#: A follow-up is one line in a row of clickable rows, so the cap is a length rather
-#: than a sentence count: past roughly this point a row stops reading as a control and
-#: starts reading as a paragraph. A chip over the cap is dropped, never truncated.
 _MAX_QUESTION_CHARS = 200
 
-#: Drug classes, brand names included. Promoted from
-#: `evaluation/inventory/dev_fact_sheet.py`, where the generic-only version reported
-#: anticoagulant absent on a note that says "Coumadin" and "Lovenox" — the false
-#: negative this table exists to prevent.
 DRUG_CLASSES: dict[str, re.Pattern[str]] = {
     "anticoagulant": re.compile(
         r"warfarin|coumadin|jantoven|apixaban|eliquis|rivaroxaban|xarelto|dabigatran"
@@ -82,56 +33,34 @@ DRUG_CLASSES: dict[str, re.Pattern[str]] = {
     "taper": re.compile(r"taper|weaning|wean|then decrease|decrease to|reduce to", re.I),
 }
 
-#: The drug a taper belongs to. In this cohort's notes the cue is followed by the drug
-#: ("then decrease to oxycodone SR 10 mg"), so the capture is what follows the cue, and
-#: the extended-release suffixes are part of the name a clinician would write.
 _TAPER_TARGET = re.compile(
     r"(?:then\s+decrease\s+to|taper(?:ing)?(?:\s+to)?|wean(?:ing)?(?:\s+to)?"
     r"|reduce\s+to|decrease\s+to)\s+"
     r"([A-Za-z][A-Za-z0-9\-]{2,}(?:\s+(?:SR|ER|XL|CR|XR|HCT))?)",
     re.I)
 
-#: Restrictions, warning signs and return precautions. Presence is the whole test: the
-#: chip asks about whatever the record documents, so no slot is filled from it.
 _PRECAUTION_CUES = re.compile(
     r"return\s+(?:for|to|if)|repeat\s+\w+|stent|fever|groin|wound|drain|shower"
     r"|lifting|clear\s+liquids|restriction|call\s+(?:in|the|us|if)|warning\s+signs"
     r"|no\s+driving|do\s+not\s+drive|signs\s+of\s+infection",
     re.I)
 
-#: Follow-up arrangements: a provider, a clinic, an appointment or an interval.
 _FOLLOW_UP_CUES = re.compile(
     r"follow[\s-]?up|clinic|appointment|urology|primary\s+care"
     r"|\bdr\.?\s+[A-Za-z]|in\s+(?:one|two|three|four|\d+)\s+(?:to\s+\w+\s+)?weeks?",
     re.I)
 
-#: The sections that describe the DISCHARGE plan. A medication or an appointment named
-#: anywhere else describes the stay, and a chip that asks "at discharge" about one of
-#: those is a question the record cannot answer. Measured on the dev cohort
-#: (2026-10-23): `90000105`'s hospital course documents DVT prophylaxis with "subcu
-#: heparin", which produced a heparin dosing chip on a record discharged on no
-#: medications; `90000106`'s course documents "Dr. X saw him in consultation", which
-#: produced an outpatient follow-up chip.
 _PLAN_SECTIONS = frozenset({"discharge_medications", "discharge_instructions",
                             "discharge_disposition", "medications_on_transfer",
                             "followup_instructions"})
 
-#: Anything that makes "monitoring" a documented fact rather than a guess.
 _MONITORING_CUES = re.compile(
     r"\binr\b|monday\s+and\s+thursday|sliding\s+scale|monitor|every\s+\w+day",
     re.I)
 
 
-# --------------------------------------------------------------------------- signals
-
-
 def _responses(state: dict[str, Any], *names: str) -> list[dict[str, Any]]:
-    """Every response a named tool returned this turn, including replayed ones.
-
-    `replayed_tool_calls` is included deliberately: on a follow-up turn the chart calls
-    that matter may belong to the turn before, and a chip about "these medications" is
-    answerable because that call is in the conversation.
-    """
+    """Every response a named tool returned this turn, including replayed ones."""
     wanted = set(names)
     out: list[dict[str, Any]] = []
     for key in ("tool_calls", "replayed_tool_calls"):
@@ -165,12 +94,7 @@ def _chart_text(state: dict[str, Any]) -> str:
 
 
 def _plan_text(state: dict[str, Any]) -> str:
-    """The passages that describe the discharge plan, and only those.
-
-    Two ways a passage qualifies: its section is one of `_PLAN_SECTIONS`, or a
-    `discharge_medications` call returned it — that tool reads the discharge medication
-    section whatever the section name on its chunks happens to be.
-    """
+    """The passages that describe the discharge plan, and only those."""
     plan: list[str] = []
     for passage in _passages(state):
         if str(passage.get("section") or "") in _PLAN_SECTIONS:
@@ -190,14 +114,7 @@ def _sections(state: dict[str, Any]) -> dict[str, str]:
 
 
 def _medication_rows(state: dict[str, Any]) -> list[str]:
-    """The verified DRUG names an extraction produced, in the order it produced them.
-
-    Equipment and supplies are excluded here and nowhere else: a chip asking for the
-    dosing and taper schedule of "Home oxygen" is a question with no answer, and the row
-    itself is still verified, counted and reported by `/meds`. The vocabulary is
-    `shared/labels.py`'s, so this module and the narrative cannot disagree about which
-    numbered line is a prescription.
-    """
+    """The verified DRUG names an extraction produced, in the order it produced them."""
     payload = state.get("command_payload")
     if not isinstance(payload, dict):
         return []
@@ -211,11 +128,7 @@ def _medication_rows(state: dict[str, Any]) -> list[str]:
 
 
 def _medications_absent(state: dict[str, Any]) -> bool:
-    """Whether the medication section came back empty on a `/meds` turn.
-
-    Read off `command_payload["returned_passages"]`, which the command sets from the
-    tool's own count, so this is the extraction's answer and not a re-parse of prose.
-    """
+    """Whether the medication section came back empty on a `/meds` turn."""
     payload = state.get("command_payload")
     if not isinstance(payload, dict):
         return False
@@ -235,16 +148,7 @@ def _discharge_point(trend: dict[str, Any]) -> dict[str, Any]:
 
 
 def _point_excursion(point: dict[str, Any], low: Any, high: Any) -> float:
-    """How far outside its reference range one reading sits, in range-widths.
-
-    A plain distance would rank a wide reference interval above a narrow one however
-    abnormal the reading is, so the distance is divided by the interval's own width.
-
-    The interval is passed in rather than read from the point: the tool puts
-    `reference_low`/`reference_high` on the analyte, and a point carries only the day,
-    the value and the flag. Two callers below read a different point of the same trend
-    against the same interval.
-    """
+    """How far outside its reference range one reading sits, in range-widths."""
     value = point.get("value") if isinstance(point, dict) else None
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return 0.0
@@ -261,25 +165,13 @@ def _point_excursion(point: dict[str, Any], low: Any, high: Any) -> float:
 
 
 def _excursion(trend: dict[str, Any]) -> float:
-    """How far outside its reference range the DISCHARGE value sits, in range-widths.
-
-    The one reading that makes the chip's own wording true: `_LAB_ABNORMAL` says
-    "the abnormal discharge {label}", so the analyte it names has to be abnormal at
-    discharge, whatever it did earlier in the stay.
-    """
+    """How far outside its reference range the DISCHARGE value sits, in range-widths."""
     return _point_excursion(_discharge_point(trend), trend.get("reference_low"),
                             trend.get("reference_high"))
 
 
 def _max_series_excursion(trend: dict[str, Any]) -> float:
-    """The worst excursion anywhere in the stay, in range-widths.
-
-    Which value a reader means by "the worst lab" is not always the discharge one. An
-    analyte that peaked at twice its upper bound and settled by discharge is the more
-    clinically notable series, and the chip that asks about it is the one worth offering
-    first — the key's notion of the interesting analyte is the series' extreme, not its
-    last point.
-    """
+    """The worst excursion anywhere in the stay, in range-widths."""
     low, high = trend.get("reference_low"), trend.get("reference_high")
     series = trend.get("series") or []
     return max(
@@ -289,12 +181,7 @@ def _max_series_excursion(trend: dict[str, Any]) -> float:
 
 
 def _has_critical_flag(trend: dict[str, Any]) -> bool:
-    """Whether any reading in the stay reached a critical bound.
-
-    First in the ranking because a critical reading is a different order of fact from a
-    high one: it outranks every excursion however wide, and a panel that contains one
-    should be asked about through it.
-    """
+    """Whether any reading in the stay reached a critical bound."""
     return any(
         str(point.get("flag") or "") in _CRITICAL_FLAGS
         for point in trend.get("series") or [] if isinstance(point, dict)
@@ -319,12 +206,7 @@ def _risk(state: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _increasing_driver(risk: dict[str, Any]) -> str:
-    """The highest-ranked factor the model says pushes risk up, as a human label.
-
-    Read straight off the served payload: the first `increases` entry, with no
-    cross-reference to the patient's own row. The chip offers a question about what the
-    model WEIGHED, which is what the estimate says and what the payload holds.
-    """
+    """The highest-ranked factor the model says pushes risk up, as a human label."""
     for factor in risk.get("top_factors") or []:
         if not isinstance(factor, dict):
             continue
@@ -337,10 +219,7 @@ def _increasing_driver(risk: dict[str, Any]) -> str:
 
 
 def _decreasing_driver(risk: dict[str, Any]) -> str:
-    """The highest-ranked factor the model says pushes risk DOWN, as a human label.
-
-    The other half of `_increasing_driver`, read the same way.
-    """
+    """The highest-ranked factor the model says pushes risk DOWN, as a human label."""
     for factor in risk.get("top_factors") or []:
         if not isinstance(factor, dict):
             continue
@@ -352,8 +231,6 @@ def _decreasing_driver(risk: dict[str, Any]) -> str:
     return ""
 
 
-# --------------------------------------------------------------------------- templates
-
 _MED_TAPER = "What is the dosing and taper schedule for {drug} at discharge?"
 _MED_ANTICOAG_MONITORED = "What is the discharge dosing and monitoring plan for {drug}?"
 _MED_ANTICOAG = "What is the discharge dosing plan for {drug}?"
@@ -363,24 +240,7 @@ _CARE_FOLLOW_UP = ("What outpatient follow-up appointments or clinic visits are 
                    "scheduled after discharge?")
 _MED_REGIMEN = "What are the discharge dosing instructions for {first} and {second}?"
 
-#: The risk chip is not a template: the question is composed by `shared.labels`
-#: (`driver_question`) so that the chip under an answer and the bar inside the risk card ask
-#: the same thing of the same evidence. Two wordings produced two shapes of answer, and only
-#: one of them asked something the record can answer (2026-11-20).
-#:
-#: There is one question for both directions. The old pair named a direction, which the
-#: model has to assert about a factor it may only be able to describe; and the protective
-#: twin existed only because the increasing form claimed one.
 
-#: The last resort: questions anchored to what the record demonstrably contains, offered
-#: only when every template above produced nothing.
-#:
-#: `/ehr` can end up with no chip at all: its note overview is the command's own answer,
-#: so the note template is skipped for it by design, and the record's medication plan may
-#: not be among the sections it returned. When nothing is
-#: left, `follow_ups=True` returns an empty list and the item is lost as
-#: unscored. An affordance row is a promise that something is worth asking next; a record
-#: with a hospital course or a medication list always has that.
 _COURSE_TREATMENT = ("What does the hospital course record about how this admission was "
                      "treated?")
 _MED_SINGLE_DOSING = "What are the discharge dosing instructions for {drug}?"
@@ -394,23 +254,13 @@ _NOTE_OVERVIEW = ("What were the primary diagnosis and hospital course documente
                   "the clinical note?")
 _LITERATURE = "What else does the published literature report on {topic}?"
 
-#: The prefixes the lab templates are recognised by; used by the outpatient filter,
-#: which keeps lab chips and nothing else on a record with no note text.
 _LAB_PREFIXES = ("How does the abnormal discharge ", "What were the discharge values ")
 
-#: The two flags the tool reserves for a value past a critical bound, as opposed to past
-#: the reference interval. `services/mcp/contracts.py` owns the vocabulary; this module
-#: reads the same two strings.
 _CRITICAL_FLAGS = frozenset({"critical_low", "critical_high"})
 
 
 def _filled(template: str, **slots: str) -> str:
-    """The template with its slots, or "" when any slot is empty.
-
-    The empty return is the point: an unfilled slot means the record does not carry the
-    fact the question would ask about, and a chip asking about a fact the record does
-    not hold is the failure this module exists to remove.
-    """
+    """The template with its slots, or "" when any slot is empty."""
     for name, value in slots.items():
         if not str(value or "").strip():
             logger.info("follow-up template dropped: slot %r is empty", name)
@@ -419,12 +269,7 @@ def _filled(template: str, **slots: str) -> str:
 
 
 def _taper_drug(text: str, rows: list[str]) -> str:
-    """The drug a taper belongs to, or "".
-
-    Two ways in, both from the record: the cue immediately followed by a drug name, or
-    a verified row whose name sits near a taper cue. Nothing is inferred from the drug
-    class table alone, because a taper is a fact about this note's wording.
-    """
+    """The drug a taper belongs to, or ""."""
     match = _TAPER_TARGET.search(text)
     if match:
         return match.group(1).strip()
@@ -444,11 +289,7 @@ def _first_class_drug(text: str, drug_class: str) -> str:
 
 
 def _second_drug(rows: list[str], text: str) -> tuple[str, str]:
-    """Two verified drugs to name in a regimen question, or ("", "").
-
-    Verified rows first — they survived the source-text check — then distinct drug
-    classes, which at least proves the note names two drugs.
-    """
+    """Two verified drugs to name in a regimen question, or ("", "")."""
     if len(rows) >= 2:
         return rows[0], rows[1]
     named: list[str] = []
@@ -462,18 +303,7 @@ def _second_drug(rows: list[str], text: str) -> tuple[str, str]:
 
 
 def _rank_abnormal(trends: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The analytes abnormal at discharge, worst first.
-
-    Three keys, in this order: whether the stay touched a critical bound at all, how far
-    the worst reading of the stay went outside the interval, and then how far the discharge
-    value did. The filter stays on the discharge value so the chip built from the first
-    entry can call it an abnormal DISCHARGE value without lying; the remaining two keys
-    decide which discharge abnormality is the most interesting.
-
-    Ordering by the discharge value alone put a marginally low count ahead of a series that
-    had peaked far outside its interval and corrected — the second is what a clinician
-    would ask about, and it is the one the record's own extreme makes notable.
-    """
+    """The analytes abnormal at discharge, worst first."""
     abnormal = [t for t in trends if _excursion(t) > 0]
     return sorted(
         abnormal,
@@ -482,12 +312,6 @@ def _rank_abnormal(trends: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
-# ----------------------------------------------------------------------------- engine
-
-
-#: How the BFF expands a typed `/pubmed <topic>` into a sentence before it reaches the
-#: service. The wording is the caller's, not the clinician's, so it must never appear in a
-#: question the clinician is offered back.
 _LITERATURE_WRAPPER = re.compile(
     r"^\s*(?:/pubmed|pubmed|search\s+pubmed|search\s+the\s+literature)\b"
     r"(?:\s+for\s+(?:recent\s+|peer-reviewed\s+)?(?:literature|evidence|articles)?)?"
@@ -495,40 +319,11 @@ _LITERATURE_WRAPPER = re.compile(
     re.IGNORECASE,
 )
 
-#: The admission the request is scoped to, which is a contract field rather than part of
-#: the subject. `graph._asked_about` strips the same suffix from the question it quotes
-#: back to the model; this is the chip's half of that rule.
 _ADMISSION_SUFFIX = re.compile(r"\s*\bFor\s+admission\s+\d+\s*\.?\s*$", re.IGNORECASE)
 
 
 def _literature_topic(state: dict[str, Any], question: str) -> str:
-    """What the literature search was ABOUT, as the clinician would say it.
-
-    The `search_literature` call is the authority when it is in the turn: its `query`
-    argument is what was actually searched, before any of this layer's own bookkeeping.
-    That is the whole point — a chip is a question the reader can click, and the tool
-    already holds the words for it.
-
-    The question is the fallback, and it arrives WRAPPED. The console expands a typed
-    `/pubmed hyperglycemia` into "Search PubMed for recent literature on hyperglycemia.
-    For admission 90000067.", so slotting the question into the chip produced "What else
-    does the published literature report on Search PubMed for recent literature on
-    hyperglycemia. For admission 90000067?" (reported from the live turn, 2026-10-26).
-    Both wrappers are stripped: the command's own sentence, and the admission the request
-    is scoped to.
-
-    A declared follow-up holds no search of its own — it answers from the one already in
-    its transcript — so the call is read through `citations.literature_calls`, which looks
-    at this turn and then at the replay. Without that, the topic came from the whole
-    question and the chip repeated it verbatim: "What else does the published literature
-    report on What else does the published literature report on bladder cancer?" (found
-    on 2026-10-30 while repairing the same turn).
-
-    The LAST search's query, not the first: a model that refines its query three times
-    searched three different things, and the question worth asking next follows from the
-    records the answer rests on (2026-10-30, again — the first and last queries of that
-    turn described different searches).
-    """
+    """What the literature search was ABOUT, as the clinician would say it."""
     for call in reversed(literature_calls(
             state.get("tool_calls"), state.get("replayed_tool_calls"))):
         query = str((call.get("args") or {}).get("query") or "").strip()
@@ -536,8 +331,6 @@ def _literature_topic(state: dict[str, Any], question: str) -> str:
             return query.strip(" ?.")[:120]
     cleaned = _ADMISSION_SUFFIX.sub("", str(question or "")).strip()
     cleaned = _LITERATURE_WRAPPER.sub("", cleaned).strip()
-    # One wrapper can sit inside another ("Search PubMed for recent literature on ...");
-    # strip until nothing changes rather than guessing at the nesting.
     while True:
         again = _LITERATURE_WRAPPER.sub("", cleaned).strip()
         if again == cleaned:
@@ -559,17 +352,12 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
     chips: list[str] = []
 
     if literature or scope == "literature":
-        # A literature turn has no chart signals by construction; the only honest next
-        # question is about the published evidence itself, and only when the search
-        # actually returned something. `None` means "no articles", which is a turn with
-        # nothing to follow up on — never a reason to fall back to the chart.
         topic = _literature_topic(state, question)
         chip = _filled(_LITERATURE, topic=topic)
         return [chip] if chip else []
 
     medications_available = bool(plan) and not meds_absent
 
-    # P1 — a taper is the most specific medication fact a note carries.
     taper_present = bool(medications_available
                          and DRUG_CLASSES["taper"].search(plan))
     if taper_present:
@@ -577,7 +365,6 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
         if chip:
             chips.append(chip)
 
-    # P2 — anticoagulation, with the monitoring half only where it is documented.
     anticoag = _first_class_drug(plan, "anticoagulant") if medications_available else ""
     if anticoag:
         template = (_MED_ANTICOAG_MONITORED if _MONITORING_CUES.search(plan)
@@ -586,20 +373,12 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
         if chip:
             chips.append(chip)
 
-    # P3 — what to watch for, and what the patient may not do. From the plan, like the
-    # rules above: "stent" appears in `90000108`'s history as a stent PLACED during the
-    # admission, and a chip asking about post-discharge restrictions on the strength of
-    # that would ask about instructions the record does not contain.
     if plan and _PRECAUTION_CUES.search(plan):
         chips.append(_CARE_RED_FLAGS)
 
-    # P4 — who is seeing this patient next. From the plan only: a consultant who saw the
-    # patient during the stay is not an outpatient appointment.
     if plan and _FOLLOW_UP_CUES.search(plan):
         chips.append(_CARE_FOLLOW_UP)
 
-    # P5 — dosing for two named drugs, unless the taper and anticoagulant chips already
-    # ask it; a third question repeating the first two would waste the row.
     if medications_available and not (anticoag and taper_present):
         first, second = _second_drug(rows, plan)
         if first and second:
@@ -607,15 +386,11 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
             if chip:
                 chips.append(chip)
 
-    # P6 — why the model's own ranking puts this patient where it does. The upward driver
-    # is preferred; the protective one is offered when the payload names no upward driver
-    # at all, because the attribution is still true of this record.
     if risk:
         chip = driver_question(_increasing_driver(risk) or _decreasing_driver(risk))
         if chip:
             chips.append(chip)
 
-    # P7 / P8 — the abnormal discharge value, or the normal panel it belongs to.
     abnormal = _rank_abnormal(labs)
     if abnormal:
         worst = abnormal[0]
@@ -631,22 +406,15 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
             if chip:
                 chips.append(chip)
 
-    # P9 — the note, but only when the turn was not already the note overview.
     if state.get("command") != "summarize" and any(
             name in sections for name in
             ("discharge_diagnosis", "brief_hospital_course",
              "history_of_present_illness")):
         chips.append(_NOTE_OVERVIEW)
 
-    # An outpatient record whose note came back empty has no chart to drill into: the
-    # notice already said so, and a medication chip would be the fabrication it warns
-    # against. Lab chips survive because those results really are there.
     if outpatient and not text:
         chips = [chip for chip in chips if chip.startswith(_LAB_PREFIXES)]
     elif not chips:
-        # Last resort, and the reason the row is never empty on a record that has
-        # something to ask about: every template above is conditional on a specific
-        # signal, and `/ehr` skips the note one because the note was its own answer.
         chips.extend(_record_anchors(state, text=text, rows=rows, labs=labs))
     return chips
 
@@ -654,14 +422,7 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
 def _record_anchors(state: dict[str, Any], *, text: str,
                     rows: Sequence[dict[str, Any]],
                     labs: Sequence[dict[str, Any]]) -> list[str]:
-    """Questions the record can answer, for a turn that produced no specific chip.
-
-    Deliberately few, and each tied to evidence this turn already retrieved: a course
-    question only where a hospital course or diagnosis is in the transcript, a dosing
-    question only for a drug the note names, a panel question only where a panel exists.
-    An anchor offered without its evidence is an affordance the record cannot honour, one
-    layer down from a chip whose question has no answer.
-    """
+    """Questions the record can answer, for a turn that produced no specific chip."""
     anchors: list[str] = []
     sections = _sections(state)
     if any(name in sections for name in ("brief_hospital_course", "discharge_diagnosis",
@@ -679,36 +440,19 @@ def _record_anchors(state: dict[str, Any], *, text: str,
 
 
 def _routable(chip: str, scope: str | None, literature: bool = False) -> bool:
-    """Whether the free-text loop can answer this chip on the next turn.
-
-    The literature predicate is the load-bearing one: it is the same test the loop uses
-    to decide whether to bind `search_literature`, so a chart chip that trips it would
-    be answered from PubMed instead of the record. A literature turn's own chip is exempt
-    — that is the surface it came from.
-    """
+    """Whether the free-text loop can answer this chip on the next turn."""
     if literature or scope == "literature":
         return True
     return not routing.asks_for_literature(chip)
 
 
 def _fingerprint(text: str) -> str:
-    """A question reduced to what it asks, for comparison with what was asked.
-
-    Case, punctuation and whitespace carry no meaning here: a chip the user clicked and
-    the question the client replays are the same question even when one has a trailing
-    question mark and the other does not.
-    """
+    """A question reduced to what it asks, for comparison with what was asked."""
     return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text or "").casefold()).split())
 
 
 def _view(state: dict[str, Any], *, replayed: bool) -> dict[str, Any]:
-    """This turn's state, optionally with the earlier turns' tool calls.
-
-    The two are read separately because they answer different questions. This turn's
-    calls say what the answer just established; the replayed ones say what the
-    conversation already covered, and a chip is only worth offering about the latter
-    once the former is exhausted.
-    """
+    """This turn's state, optionally with the earlier turns' tool calls."""
     return {
         "tool_calls": state.get("tool_calls") or [],
         "replayed_tool_calls": (state.get("replayed_tool_calls") or []) if replayed else [],
@@ -729,12 +473,7 @@ def _literature_articles(state: dict[str, Any]) -> int:
 
 def _fit(chips: list[str], *, asked: set[str], scope: str | None,
          taken: list[str], literature: bool = False) -> list[str]:
-    """The chips that can be offered, on top of the ones already taken.
-
-    Four filters, in the order that makes a rejection explainable: an identical chip
-    once, a question the thread has already asked never, the row cap, and the
-    literature veto. `asked` is fingerprinted so a click and its replayed text match.
-    """
+    """The chips that can be offered, on top of the ones already taken."""
     kept = list(taken)
     seen = {_fingerprint(chip) for chip in taken}
     for chip in _distinct(chips):
@@ -780,33 +519,7 @@ def suggest(
     asked: Sequence[str] = (),
     literature: bool = False,
 ) -> list[str]:
-    """Up to `FOLLOW_UP_COUNT` chips for this turn, chosen from the record.
-
-    Synchronous and deterministic: no model, no I/O, no clock. `model` is accepted and
-    unused so the call site keeps the signature it had when this was a model call, and
-    so a later reader can see the removal was deliberate rather than an oversight.
-
-    An empty answer yields no chips. That is what keeps `/risk` — which answers in a
-    widget and carries no prose — from offering follow-ups on a turn whose answer text
-    does not exist.
-
-    `asked` is every question already put to the service in this thread, this turn's
-    included. A chip that matches one of them is not offered: clicking the taper chip
-    used to re-render the taper chip, so the row repeated itself instead of advancing
-    (measured in the production UI, `agent-00173-9pv`, 2026-10-23).
-
-    A literature turn is answered from this turn's own search or not at all. It is never
-    filled from the chart: a PubMed turn that found nothing is a turn with no follow-up,
-    and reusing the replayed `/ehr` calls made it offer the chart chips it had just
-    replaced.
-
-    `literature` is that turn, declared by the caller from the search the turn actually
-    ran (Phase F.1, 2026-10-26). It used to be inferred from `scope == "literature"`,
-    which nothing ever passed: the payload's scope values are `patient_chart` and
-    `general_evidence`, so the literature branch never ran, and a `/pubmed` turn whose
-    tool calls included the readmission estimate offered the chart's own risk-driver chip
-    under an answer about published evidence.
-    """
+    """Up to `FOLLOW_UP_COUNT` chips for this turn, chosen from the record."""
     if not str(answer or "").strip():
         return []
 
@@ -816,19 +529,12 @@ def suggest(
 
     if on_literature:
         if not _literature_articles(state):
-            # Nothing was found, so there is nothing to ask next about the evidence.
             return []
-        # The replayed calls are in this view only so the chip can name the topic the
-        # search was actually about. Nothing else reads them: the literature branch
-        # returns before any chart signal is consulted, so a replayed `/ehr` call cannot
-        # put a chart chip under an answer about published evidence.
         return _fit(_candidates(state=_view(state, replayed=True), scope=scope,
                                 question=question, outpatient=outpatient,
                                 literature=on_literature),
                     asked=asks, scope=scope, taken=[], literature=on_literature)
 
-    # This turn first: what the answer just established is the most useful thing to ask
-    # about next. The earlier turns are the fallback, not the starting point.
     chips = _fit(_candidates(state=_view(state, replayed=False), scope=scope,
                              question=question, outpatient=outpatient),
                  asked=asks, scope=scope, taken=[])

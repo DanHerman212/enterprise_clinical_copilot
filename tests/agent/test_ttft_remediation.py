@@ -674,17 +674,18 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
     )
     assert span.metadata_calls == [{
         "ttft_ms": 2450,
+        "ttft_s": 2.45,
         "pre_llm_ms": 650,
         "llm_ttft_ms": 1800,
         "duration_ms": 4100,
     }]
     assert span.score_calls == [{
-        "name": "ttft_ms",
-        "value": 2450.0,
+        "name": "ttft_s",
+        "value": 2.45,
         "data_type": "NUMERIC",
     }]
 
-    # Non-streaming or timed-out turn (ttft_ms=None) stamps metadata without scoring ttft_ms
+    # Non-streaming or timed-out turn (ttft_ms=None) stamps metadata without scoring ttft_s
     no_ttft_span = _FakeSpan()
     observability.record_turn_timing(
         ttft_ms=None,
@@ -696,6 +697,7 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
     )
     assert no_ttft_span.metadata_calls == [{
         "ttft_ms": None,
+        "ttft_s": None,
         "pre_llm_ms": 700,
         "llm_ttft_ms": None,
         "duration_ms": 5200,

@@ -157,12 +157,14 @@ def record_turn_timing(
     trace_id: str = "",
     span=None,
 ) -> None:
-    """Stamp turn timing metadata on the root span and a numeric `ttft_ms` score on the trace."""
+    """Stamp turn timing metadata on the root span and a numeric `ttft_s` score on the trace."""
+    ttft_s = round(ttft_ms / 1000.0, 2) if ttft_ms is not None else None
     span = span or current_turn_span()
     if span is not None:
         try:
             span.update(metadata={
                 "ttft_ms": ttft_ms,
+                "ttft_s": ttft_s,
                 "pre_llm_ms": pre_llm_ms,
                 "llm_ttft_ms": llm_ttft_ms,
                 "duration_ms": duration_ms,
@@ -170,24 +172,24 @@ def record_turn_timing(
         except Exception:  # noqa: BLE001 — rule 1
             logger.warning("could not record turn timing metadata", exc_info=True)
 
-    if ttft_ms is None:
+    if ttft_s is None:
         return
 
     try:
         score_trace = getattr(span, "score_trace", None) if span is not None else None
         if callable(score_trace):
-            score_trace(name="ttft_ms", value=float(ttft_ms), data_type="NUMERIC")
+            score_trace(name="ttft_s", value=ttft_s, data_type="NUMERIC")
         elif configured() and trace_id:
             import langfuse
 
             langfuse.get_client().create_score(
                 trace_id=trace_id,
-                name="ttft_ms",
-                value=float(ttft_ms),
+                name="ttft_s",
+                value=ttft_s,
                 data_type="NUMERIC",
             )
     except Exception:  # noqa: BLE001 — rule 1
-        logger.warning("could not record ttft_ms score on langfuse trace", exc_info=True)
+        logger.warning("could not record ttft_s score on langfuse trace", exc_info=True)
 
 
 def record_turn_tools(tool_calls: list[dict] | None, *, replayed: int = 0,

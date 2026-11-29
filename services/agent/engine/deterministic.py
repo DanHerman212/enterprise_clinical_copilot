@@ -49,7 +49,7 @@ from services.mcp.retrieval.sections import ADMISSION_DIAGNOSIS  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-COMPARATOR_BUDGET_S = 20.0
+COMPARATOR_BUDGET_S = 25.0
 
 def _deterministic_fallback_literature_prose(
     articles: list[dict[str, Any]] | None,

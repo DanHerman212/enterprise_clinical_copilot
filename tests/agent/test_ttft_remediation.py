@@ -14,6 +14,7 @@ import pytest
 from services.agent import turn
 from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn
 from services.agent.ingress import http
+from services.agent.postprocess import answer as answer_text
 from services.agent.routing import admission_context, routing
 from services.agent.telemetry import observability, stages
 from services.mcp.dependencies.features import bigquery_source
@@ -439,4 +440,24 @@ def test_thought_headline_extractor_streams_clinical_headers_and_filters_prompt_
     review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
     assert review_labels == ["Synthesizing Patient Data", "Consolidating Medication Regimen"]
     assert events[-1] == {"stage": stages.STAGE_ANSWER_DELTA, "text": "Visible prose answer."}
+
+
+def test_medication_narrative_filters_continued_drugs_from_not_continued_list():
+    """Dedicated `/meds` omits drugs continued at discharge from the not-continued tail."""
+    rows = [
+        {"medication": "Celebrex", "setting": "discharge"},
+        {"medication": "Toprol-XL", "setting": "discharge"},
+        {"medication": "Coumadin", "setting": "discharge"},
+        {"medication": "Celebrex", "setting": "inpatient"},
+        {"medication": "Toprol XL", "setting": "inpatient"},
+        {"medication": "Lovenox", "setting": "inpatient"},
+        {"medication": "niacin", "setting": "inpatient"},
+    ]
+    text = answer_text.medication_narrative(
+        rows, 2, sections=("discharge_medications", "discharge_instructions")
+    )
+    assert "3 discharge medications, as recorded in the discharge note: Celebrex, Toprol-XL, Coumadin" in text
+    assert "Listed and not continued at discharge: Lovenox, niacin" in text
+    assert "not continued at discharge: Celebrex" not in text
+    assert deterministic.COMPARATOR_BUDGET_S >= 25.0
 

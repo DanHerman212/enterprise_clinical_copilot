@@ -67,6 +67,11 @@ def _normalise(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().lower()
 
 
+def _med_key(value: str) -> str:
+    """Canonical drug key ignoring hyphens/punctuation so Toprol-XL matches Toprol XL."""
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
 _FIRST_TURN_POSITION = 1
 
 
@@ -140,7 +145,11 @@ def medication_narrative(verified: list[dict[str, str]], returned_passages: int,
     """What the narrative says for a medications command."""
     discharge_rows, inpatient_rows = _split_by_setting(verified)
     names = _distinct_medications(discharge_rows)
-    inpatient_names = _distinct_medications(inpatient_rows)
+    discharge_keys = {_med_key(name) for name in names}
+    inpatient_names = [
+        name for name in _distinct_medications(inpatient_rows)
+        if _med_key(name) not in discharge_keys
+    ]
     source = _cite_suffix(cite if cite is not None else
                           (_FIRST_TURN_POSITION if returned_passages else None))
     dedicated = "discharge_medications" in sections
@@ -151,11 +160,6 @@ def medication_narrative(verified: list[dict[str, str]], returned_passages: int,
     where = ", ".join(section.replace("_", " ") for section in sections) or (
         "material that was retrieved")
     if narrative_fallback:
-        discharge_keys = {_normalise(name) for name in names}
-        inpatient_names = [
-            name for name in inpatient_names
-            if _normalise(name) not in discharge_keys
-        ]
         if not names and not inpatient_names:
             if returned_passages == 0:
                 return ("No specific discharge medication information is available for "

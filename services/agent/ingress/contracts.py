@@ -11,34 +11,9 @@ from services.agent.routing.routing import UnknownChip, compose_question, own_wo
 
 
 class AgentRequest(TypedDict):
-    """What a validated request resolves to.
-
-    `kind` is the command the caller sent, or None for free text, and it selects
-    the path: a command runs deterministically, free text goes to the reasoning
-    loop. `hadm_id` travels beside it because a command passes the admission to
-    its tool as an argument, and re-reading it back out of the composed question
-    would turn a validated value into parsed text.
-
-    `topic` is the same argument-fed value for the one command that needs the
-    caller's own words: it is the search string the literature tool is called
-    with, and it travels here for the same reason the admission does.
-
-    `stream_prose` is the caller asking to be shown a command's prose as it is
-    written, rather than only in the settled answer. It is a capability, not a
-    setting: it defaults off, only a command whose prose is pre-validated honours
-    it, and a caller that does not ask receives the frames it always received.
-
-    `follow_ups` is the caller asking for the next questions to be proposed beneath
-    the answer. Off by default for the same reason, and for a sharper one: it costs a
-    model call on every turn, and the evaluation loop asks a thousand questions that no
-    reader will ever see a follow-up row under.
-    """
+    """What a validated request resolves to."""
 
     question: str
-    #: The question in the caller's own words, before the admission was appended.
-    #: `question` is what the model is asked; this is what the reader asked, and it
-    #: is what the follow-up selector compares a chip against. Two different readers,
-    #: two different strings, both of them honest.
     own_words: str
     kind: str | None
     hadm_id: int | None
@@ -109,24 +84,7 @@ MAX_CITATION_MAP_ENTRIES = 200
 
 
 def _parse_citation_map(value: Any, turn_index: int) -> dict[str, int]:
-    """The numbering a replayed answer's markers were written in.
-
-    The served page numbers a turn's citations `1..K` in the order they are used, while
-    the evidence array the conversation is numbered against keeps its own cumulative
-    positions. The two are different schemes for one glyph, and the model on a later turn
-    is told to copy the `cite` of the unit it means — so a prior answer sent back with its
-    page numbers intact handed it two incompatible answers to "what is 2"
-    (`dev_t4_02` turn 3, 2026-11-05).
-
-    Optional, and defaulted rather than required: a caller that stores a turn from before
-    this field existed replays exactly as it did, with the answer's numeric markers
-    stripped instead (`citations.restore_global_markers`).
-
-    Strict in the same way as the rest of the contract: an entry whose value is not a
-    whole number addresses no position, so the map is refused rather than trimmed. A
-    partially understood map is one where every marker after the bad entry silently
-    resolves to the wrong passage.
-    """
+    """The numbering a replayed answer's markers were written in."""
     if value is None:
         return {}
     if not isinstance(value, dict):
@@ -155,14 +113,7 @@ def _parse_citation_map(value: Any, turn_index: int) -> dict[str, int]:
 
 
 def _parse_tool_calls(value: Any, turn_index: int) -> list[dict[str, Any]]:
-    """Validate the tool calls a replayed turn says it made.
-
-    Strict for the same reason the rest of the contract is: a field the chain
-    cannot place in the message sequence is refused rather than carried, because
-    a carried field is one the model never sees while the caller believes it was
-    sent. Whether a name is a tool the server actually has is not decided here —
-    that is answered by the call itself, and by a refusal at replay time.
-    """
+    """Validate the tool calls a replayed turn says it made."""
     if value is None:
         return []
     if not isinstance(value, list):
@@ -221,14 +172,7 @@ def _parse_tool_calls(value: Any, turn_index: int) -> list[dict[str, Any]]:
 
 
 def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
-    """Validate the earlier turns a caller wants this question considered with.
-
-    Strict on purpose, and strict in the same way the rest of the contract is:
-    a turn is a question and an answer and nothing else, each a bounded string,
-    and the list is capped. A field the chain does not know how to replay is
-    refused rather than carried, because a carried field is one the model never
-    sees while the caller believes it was sent.
-    """
+    """Validate the earlier turns a caller wants this question considered with."""
     if value is None:
         return []
     if not isinstance(value, list):
@@ -271,14 +215,6 @@ def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
                 f"{max_question_chars} character limit.",
                 413,
             )
-        # A turn whose command answered with a widget and no prose carries an empty
-        # `answer` legiti­mately: `/risk` renders the score and the driver bars and
-        # states no sentence, by design. Requiring non-empty text made every such turn
-        # unreplayable, so a follow-up about a risk score was refused with 400 before
-        # the model ever saw it — a conversation that cannot continue past the command
-        # a user most often wants to ask about. The turn's evidence travels in
-        # `tool_calls`, where a prediction payload is kept precisely so the score
-        # behind the answer can be replayed rather than re-billed.
         if not isinstance(answer, str):
             raise AgentRequestError(
                 "invalid_request",
@@ -302,12 +238,7 @@ def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
 
 
 def _unsupported_field_error(unknown: list[str]) -> AgentRequestError:
-    """Refuse fields outside the contract, naming them.
-
-    A conversation field gets its own wording because the refusal is the design
-    decision made visible at the boundary: the product is single-turn, and
-    conversation state belongs to the memory layer.
-    """
+    """Refuse fields outside the contract, naming them."""
     named = ", ".join(f"'{name}'" for name in unknown)
     if CONVERSATION_FIELDS.intersection(unknown):
         return AgentRequestError(
@@ -326,13 +257,7 @@ def _unsupported_field_error(unknown: list[str]) -> AgentRequestError:
 
 
 def _leading_command(question: str) -> tuple[str, str] | None:
-    """(chip, remainder) when a question opens with a known slash command.
-
-    Matched against the command table's own slash forms, so the vocabulary this
-    accepts cannot drift from the one the composer's menu renders. An unknown slash
-    token is left alone: a slash is also a ratio, a path and a date separator, and
-    claiming those would be a worse failure than the one this prevents.
-    """
+    """(chip, remainder) when a question opens with a known slash command."""
     match = re.match(r"^\s*/([A-Za-z]+)\s*(.*)$", question, re.S)
     if not match:
         return None
@@ -344,47 +269,7 @@ def _leading_command(question: str) -> tuple[str, str] | None:
 
 
 def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
-    """Validate JSON-decoded input and return the agent request contract.
-
-    Four shapes, each of which the caller used to resolve itself before
-    composing the question on its side:
-
-        {"question": "..."}                  free text
-        {"question": "...", "hadm_id": 123}  free text about one patient
-        {"chip": "meds", "hadm_id": 123}      a starter chip
-        {"chip": "literature", "hadm_id": 123,
-         "question": "dual antiplatelet therapy"}
-                                             a command that needs a topic
-
-    The wording is composed here (`questions.compose_question`) rather than by the
-    caller, so half the prompt no longer lives in another repository. The result
-    still carries exactly one field — the question the model is asked — so
-    everything downstream, including the response contract, is unchanged.
-
-    The field set is closed: anything outside those three is refused with
-    `unsupported_field` rather than ignored, and a field implying conversation
-    state says why. There is no conversation state to send, and the contract is
-    where that stops being implicit.
-
-    The result carries more fields than it used to: `kind`, the command the
-    question came from, or None for free text; `hadm_id`, the validated
-    admission; and `topic`, the caller's own words for a command that takes them.
-    Both of the latter are tool arguments rather than question text, which is why
-    they travel as values instead of being read back out of the composed string.
-    The question the model is asked is still a single string, so no downstream
-    consumer changed.
-
-    Text beside a command is the command's own input when the command takes one,
-    and a refusal when it does not. The contract decides that, not the route and
-    not the browser, because the vocabulary is the agent's (`routing.py`) and two
-    layers deciding it is how the two ends up disagreeing.
-
-    `turns` carries the earlier turns of the conversation the caller is having,
-    when there is one: the caller owns that state, this service holds none, and
-    the chain replays what it is given as messages rather than as text. An empty
-    list and an absent field mean the same thing, which is that this question
-    stands alone.
-    """
+    """Validate JSON-decoded input and return the agent request contract."""
     if not isinstance(body, dict):
         raise AgentRequestError(
             "invalid_request",
@@ -398,8 +283,6 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
 
     hadm_id = body.get("hadm_id")
     if hadm_id is not None:
-        # bool is an int in Python: without the explicit check, hadm_id=True
-        # would compose a question about admission 1.
         if not isinstance(hadm_id, int) or isinstance(hadm_id, bool) or hadm_id <= 0:
             raise AgentRequestError(
                 "invalid_request", "'hadm_id' must be a positive integer", 400
@@ -422,38 +305,17 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
                 400,
             )
 
-    # A slash command typed into the question is the same intent as a chip, and it is
-    # resolved HERE, before anything downstream can route it probabilistically. The
-    # command vocabulary is closed and lives in one table, so this is a lookup rather
-    # than an inference: `/pubmed X` is the literature command with the topic X, not a
-    # sentence that happens to contain the word "pubmed".
-    #
-    # The client sends the chip for a command picked from the menu; this covers the
-    # command typed by hand, which is the path that reached the tool-choosing model and
-    # had the word "risk" decide the route (observed live 2026-10-13, where the request
-    # called no tool at all and answered with a routing sentence about /risk).
     if chip is None and isinstance(question, str):
         typed_command = _leading_command(question)
         if typed_command is not None:
             chip, question = typed_command
 
-    # Checked as a bool rather than for truthiness, for the same reason `hadm_id`
-    # rejects True: the string "false" is truthy, and a caller that sent it would
-    # stream prose while its own payload reads as off (UX Phase 2).
     stream_prose = body.get("stream_prose", False)
     if not isinstance(stream_prose, bool):
         raise AgentRequestError(
             "invalid_request", "'stream_prose' must be a boolean", 400
         )
 
-    # What produced this turn, when the caller is a batch run rather than a person.
-    # The evaluation harness sends its run label here and the agent puts it on the
-    # trace, so an evaluation's answers can be found and scored by tag instead of by
-    # guessing at a time window — which is what had to happen before this existed, and
-    # it meant "delete this run's traces" could not be answered without risking a
-    # production turn. Constrained because it becomes a telemetry tag: no spaces, no
-    # separators that a tag query would split on, and bounded so one request cannot
-    # write an unbounded label.
     run_tag = body.get("run_tag")
     if run_tag is not None:
         if not isinstance(run_tag, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", run_tag):
@@ -464,33 +326,17 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
                 400,
             )
 
-    # Asked for rather than assumed, and type-checked the same way. The caller that
-    # wants this is the one drawing a row of clickable questions under the answer; the
-    # evaluation loop is not, and should not pay a model call per question for a row it
-    # never renders.
     follow_ups = body.get("follow_ups", False)
     if not isinstance(follow_ups, bool):
         raise AgentRequestError(
             "invalid_request", "'follow_ups' must be a boolean", 400
         )
 
-    # A command that takes the caller's own words is the one case where text
-    # arriving beside a command is the command's own input rather than a second
-    # intention. For every other command it is two intentions, and the request can
-    # only be answered as one of them. This used to be resolved the quiet way —
-    # the command won and the question was dropped — which served a repeat of the
-    # previous answer to a clinician who had asked something new. Refusing is the
-    # honest answer, and it keeps the deterministic boundary a boundary rather
-    # than a preference (UX Phase 1).
     topic: str | None = None
     if chip is not None and routing.is_command(chip):
         command = routing.command_for(chip)
         typed = question.strip() if isinstance(question, str) else ""
         if command.topic_arg is not None:
-            # No defensible default exists, and inventing one would mean reading
-            # the patient's chart to fill it in — the implicit retrieval step
-            # this phase removes. The refusal carries the prompt the clinician
-            # needs, composed beside the command it names.
             if not typed:
                 raise AgentRequestError(
                     "topic_required", routing.MissingTopic(command).message, 400
@@ -514,8 +360,6 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
             chip=chip, question=question, hadm_id=hadm_id, topic=topic
         )
     except UnknownChip as exc:
-        # Raised before UnknownChip's parent ValueError: it is the more specific
-        # answer and the caller can act on it.
         raise AgentRequestError("unknown_chip", str(exc), 400) from exc
     except ValueError as exc:
         raise AgentRequestError(
@@ -540,26 +384,15 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
         "stream_prose": stream_prose,
         "follow_ups": follow_ups,
     }
-    # Only when one was declared, for the same reason as `run_tag`: a field that is
-    # always present but usually None makes "did a control send this?" a question about
-    # a value rather than about a key. Absent means the request is ordinary.
     if intent is not None:
         parsed["intent"] = intent
-    # Only when one was sent. A person's turn carries no run label, and a field that is
-    # always present but usually None makes "is this an evaluation turn?" a question
-    # about a value instead of about a key.
     if run_tag is not None:
         parsed["run_tag"] = run_tag
     return parsed
 
 
 def _draws_the_answer(payload: dict) -> bool:
-    """Whether the payload carries a surface capable of drawing the answer alone.
-
-    Combined by every caller with "and there is no prose", because either half on its
-    own says the opposite of what it looks like: a surface WITH prose is an ordinary
-    answer, and no surface with no prose is a failed turn that must still be refused.
-    """
+    """Whether the payload carries a surface capable of drawing the answer alone."""
     surface = payload.get("a2ui")
     return isinstance(surface, dict) and bool(surface.get("messages"))
 
@@ -572,12 +405,6 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
     required_strings = ("question", "answer", "model", "mcp_transport")
     if any(not isinstance(payload.get(field), str) for field in required_strings):
         raise AgentResponseError("Agent produced an invalid response field.")
-    # An empty answer is legitimate for exactly one shape: a payload whose answer is
-    # drawn by its own surface. `/risk` returns the widget and no prose, because the
-    # widget prints the score, the band and the threshold (UX ruling 2026-10-13), and
-    # the command's formatting turn was the only LLM call in its path. The rule stays
-    # narrow on purpose: with no surface, an empty answer means nothing carries the
-    # answer at all, which is still a bug.
     surface_only = _draws_the_answer(payload)
     if not payload["answer"].strip() and not surface_only:
         raise AgentResponseError("Agent produced an empty answer.")
@@ -603,9 +430,6 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
         if not isinstance(call.get("derivable"), bool):
             raise AgentResponseError("Agent produced malformed tool calls.")
 
-    # Published literature travels beside the note citations and is validated for
-    # the same reason they are: the browser renders it directly, so a malformed
-    # record is a broken card rather than a bad number somewhere downstream.
     literature = payload.get("literature")
     if literature is not None:
         if not isinstance(literature, dict):
@@ -625,17 +449,9 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
         if "degraded" in literature and not isinstance(literature["degraded"], bool):
             raise AgentResponseError("Agent produced malformed literature.")
 
-    # The revision is what makes a stored turn explainable after a deploy. An
-    # empty string is legitimate (a local run with no revision), a missing field
-    # is not: it would leave the store unable to say which code answered.
     if not isinstance(payload.get("code_revision"), str):
         raise AgentResponseError("Agent produced no code revision.")
 
-    # The same rule as the revision, with the same legitimacy for an empty
-    # string: tracing is a sink, so a run with Langfuse unconfigured has no trace
-    # to point at and says so by sending an empty id. What is not legitimate is
-    # the field being absent or of another type — a caller stores this value, and
-    # a caller that has to guess the type of a pointer guesses wrong.
     if not isinstance(payload.get("langfuse_trace_id"), str):
         raise AgentResponseError("Agent produced no langfuse trace id.")
 
@@ -652,20 +468,12 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
             raise AgentResponseError("Agent produced malformed sources.")
         if any(not isinstance(source.get(k), str) for k in ("section", "text")):
             raise AgentResponseError("Agent produced malformed sources.")
-        # Two kinds travel in this one array, numbered together because a marker
-        # addresses the array. A note passage was retrieved by a query and says which;
-        # a published cohort registered from the comparison table was not searched for
-        # at all, so it carries the identifier and the link a reader can open instead.
         if source.get("kind") == "Literature":
             if any(not isinstance(source.get(k), str) for k in ("pmid", "url")):
                 raise AgentResponseError("Agent produced malformed sources.")
         elif not isinstance(source.get("query"), str):
             raise AgentResponseError("Agent produced malformed sources.")
 
-    # The workflow this turn went through, for a caller that never streamed and for a
-    # turn read back from the store. Optional because the two services deploy from
-    # separate triggers: an agent revision that lands first still answers, and a turn
-    # recorded before the field existed reads as a turn with no steps to show.
     steps = payload.get("steps")
     if steps is not None and (
         not isinstance(steps, list) or not all(isinstance(step, str) for step in steps)
@@ -673,33 +481,6 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
         raise AgentResponseError("Agent produced malformed workflow steps.")
 
     return payload
-
-
-# ===========================================================================
-# Consolidated from `served_admissions.py` (Phase 7).
-#
-# The admissions this deployment is authorised to answer for.
-#
-# Provenance: the 87 rows of `readmission.hybrid_features` that resolve to a served
-# record — 82 inpatient admissions plus 5 outpatient progress notes. The two
-# unscoreable orphans (`90000039`, `90000107`) are deliberately absent: they are in the
-# authorization boundary with neither a note nor a feature row, so nothing can be served
-# for them at all.
-#
-# This is a literal rather than a live BigQuery read for one reason: it is used to refuse
-# a request *before* any work is done, and a refusal that depends on a network call is a
-# refusal that fails open when the network does. It is generated from the same census the
-# evaluation builds, and `tests/agent/test_eval_contract.py` asserts this set is exactly
-# the set `evaluation/agent/results/cases_82.json` + `cases_outpatient.json` describe, so
-# drift between the served cohort and this list is caught locally rather than discovered
-# by a patient who is told they do not exist.
-#
-# Regenerate after the cohort changes:
-#
-#     python -c "import json,pathlib; r=pathlib.Path('evaluation/agent/results'); \
-# ids=set(); [ids.update(p['hadm_id'] for p in json.loads((r/f).read_text())['patients']) \
-# for f in ('cases_82.json','cases_outpatient.json')]; print(sorted(ids))"
-# ===========================================================================
 
 
 SERVED_HADM_IDS: frozenset[int] = frozenset({
@@ -718,13 +499,6 @@ SERVED_HADM_IDS: frozenset[int] = frozenset({
 
 
 def is_served(hadm_id: object) -> bool:
-    """Whether this admission may be answered for.
-
-    Non-integers are not served. A caller that sends `hadm_id` as a string gets the
-    same refusal as one who sends an unknown id, because both are asking about a
-    record this deployment cannot open — and the contract already normalises the type
-    upstream, so reaching here with a non-int means something is wrong rather than
-    merely unfamiliar.
-    """
+    """Whether this admission may be answered for."""
     return isinstance(hadm_id, int) and not isinstance(hadm_id, bool) \
         and hadm_id in SERVED_HADM_IDS

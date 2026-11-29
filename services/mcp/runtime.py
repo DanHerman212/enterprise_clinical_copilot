@@ -38,12 +38,7 @@ def requires_cloud_run_auth(env: Mapping[str, str] | None = None) -> bool:
 
 
 class Timeouts(NamedTuple):
-    """The bounded operations, shortest first.
-
-    Named rather than positional because these are three numbers of the same kind
-    and their ordering is the property that matters: an operation that may outlast
-    the one wrapping it can never be seen failing before its caller gives up.
-    """
+    """The bounded operations, shortest first."""
 
     model: float
     tool: float
@@ -51,13 +46,7 @@ class Timeouts(NamedTuple):
 
 
 def timeout_chain(env: Mapping[str, str] | None = None) -> Timeouts:
-    """One model call, one tool call, one question — and the order they nest in.
-
-    The ordering is enforced here rather than documented, because a documented
-    ordering is one nobody checks. Read once at startup, so a bad combination
-    stops the service from serving instead of surfacing later as a stalled
-    request.
-    """
+    """One model call, one tool call, one question — and the order they nest in."""
     values = os.environ if env is None else env
     try:
         model = float(values.get("MODEL_TIMEOUT_SECONDS", "30"))

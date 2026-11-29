@@ -40,8 +40,6 @@ _TRANSIENT_HTTP_ERRORS: tuple[type[BaseException], ...] = (
     httpx.ReadTimeout,
 )
 
-# Per-event-loop pooled httpx client so FastAPI/Uvicorn reuses connections while tests
-# using asyncio.run() per test never touch a closed loop's transport.
 _LOOP_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
     weakref.WeakKeyDictionary()
 )
@@ -334,7 +332,6 @@ _SAMPLE_SIZE = re.compile(
 )
 _SPACED_THOUSANDS = re.compile(r"(?<=\d)\s(?=\d{3}(?!\d))")
 
-# Exclude eponyms ("Child-Pugh") and pediatric exclusion criteria before matching pediatric cohorts.
 _PED_TERM = r"(?:aged\s*)?(?:under\s+18|<\s*18(?:\s*years)?|pediatric|paediatric|children|infants|adolescents)"
 _NON_PEDIATRIC_CHILD_PHRASES = re.compile(
     r"\bchild[\s-]+pugh\b"

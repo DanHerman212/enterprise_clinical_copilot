@@ -1,14 +1,4 @@
-"""Transport-agnostic MCP server.
-
-    python -m services.mcp.server --transport stdio          # local / Claude Desktop
-    python -m services.mcp.server --transport http --port 8080   # Cloud Run
-
-The transport is a flag, not a fork in the code: the same server object serves
-both, so the local path and the deployed path cannot drift apart.
-
-NOTE: under stdio the transport *is* stdout. Anything printed to stdout
-corrupts the JSON-RPC stream, so diagnostics must go to stderr.
-"""
+"""Transport-agnostic MCP server."""
 
 import argparse
 import logging
@@ -25,31 +15,12 @@ from .config import FEATURE_SOURCE
 from .runtime import requires_cloud_run_auth
 from . import tools
 
-# Query parameters whose values must never appear in a log line.
 _REDACTED_QUERY_KEYS = ("api_key", "email")
 _REDACTION = re.compile(r"\b(" + "|".join(_REDACTED_QUERY_KEYS) + r")=[^&\s\"]+")
 
 
 class _RedactRequestSecrets(logging.Filter):
-    """Strip credentials out of httpx's request logs.
-
-    httpx logs every request at INFO — `HTTP Request: GET <url> "<proto>" <code>` —
-    and the URL is where the credential lives: NCBI's E-utilities takes its API key as
-    a query parameter and accepts nothing else. So on every literature search the key,
-    and the contact address that was made a secret rather than committed, were written
-    to Cloud Logging, where they sit for the retention period and are readable by
-    anything holding log access. Found in the log of the first live search,
-    2026-10-08 — which is the argument for reading the logs of a new integration rather
-    than only checking that it returned 200.
-
-    Redacted on the way to the log rather than suppressing the log. The request line
-    earns its keep: it is what showed both NCBI calls answering 200, and a filter keeps
-    that while removing the secret. Silencing httpx would also have "fixed" it, and
-    would have cost the evidence.
-
-    Attached at import rather than in `main`, so it holds for both transports and for
-    any other path that starts this module.
-    """
+    """Strip credentials out of httpx's request logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
@@ -84,22 +55,13 @@ server = MCPServer(
         "features, and the values the model was scored on are reproduced exactly."
     ),
 )
-# Registered from the package's declared list, not from a second copy of it. The seven
-# names used to be written here as well, so adding a tool meant editing `tools/__init__`
-# and this block, and forgetting the second edit produced a tool that existed, was
-# importable, and was never served — the failure mode a boundary test cannot see.
 for _name in tools.__all__:
     server.add_tool(getattr(tools, _name))
 
 
 @server.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> JSONResponse:
-    """Liveness only — deliberately shallow.
-
-    A deep check would call Vertex and BigQuery, turning every probe into
-    billed API calls on a service that scales to zero. If the process is up,
-    the tool's own structured errors report dependency failures per request.
-    """
+    """Liveness only — deliberately shallow."""
     return JSONResponse({
         "status": "ok",
         "project": PROJECT,
@@ -109,7 +71,6 @@ async def health(request: Request) -> JSONResponse:
     })
 
 
-# Defense-in-depth (ECC-25): both HTTP services use the same auth decision.
 _REQUIRE_AUTH_HEADER = requires_cloud_run_auth()
 
 
@@ -134,7 +95,6 @@ def _require_auth_header(app):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Readmission MCP server")
     parser.add_argument("--transport", choices=["stdio", "http"], default="stdio")
-    # Cloud Run injects PORT and expects the container to honour it.
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8080)),
                         help="HTTP transport only")
     parser.add_argument("--host", default="0.0.0.0",
@@ -147,10 +107,6 @@ def main() -> None:
         server.run("stdio")
     else:
         print(f"Serving MCP over HTTP on {args.host}:{args.port}/mcp", file=sys.stderr)
-        # Stateless by default. Streamable-HTTP sessions live in the memory of
-        # one instance; behind a Cloud Run load balancer a follow-up request
-        # can land on a different instance and fail to find its session. This
-        # tool holds no per-session state, so there is nothing to lose.
         app = server.streamable_http_app(
             stateless_http=not args.stateful,
             host=args.host,

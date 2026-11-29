@@ -1,8 +1,4 @@
-"""Patient-scoped clinical note retrieval tools (`rag_search`, `rag_search_sections`, `discharge_medications`).
-
-All note access enforces server-side `hadm_id` isolation and verifies `hadm_id`
-on resolved BigQuery rows before serving passages.
-"""
+"""Patient-scoped clinical note retrieval tools (`rag_search`, `rag_search_sections`, `discharge_medications`)."""
 
 from __future__ import annotations
 

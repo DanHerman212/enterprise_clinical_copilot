@@ -1,9 +1,4 @@
-"""Shared request validation for the MCP tools (ECC-28).
-
-One definition of a valid admission id, applied by every tool entry point, so
-a malformed hadm_id gets a clean ``bad_request`` everywhere instead of an
-opaque BigQuery binding error in whichever tool forgot to check.
-"""
+"""Shared request validation for the MCP tools (ECC-28)."""
 
 from typing import Any
 

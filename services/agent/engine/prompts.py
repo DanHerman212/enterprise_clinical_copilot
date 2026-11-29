@@ -1,19 +1,4 @@
-"""System prompt for the free-text reasoning loop.
-
-These are the Tier 2 guardrails, and since UX Phase 1B they cover one path: a
-question that is not a command. The failure they exist to prevent is specific — a
-model that knows clinical medicine can produce a confident, plausible answer to a
-question the record does not address, and a fabricated detail reads exactly like a
-retrieved one unless something checks.
-
-What is no longer here is the risk and medication instruction. Both of those
-answers have commands that produce them deterministically, and neither tool is
-bound to this loop, so the rules travelled with them: the band wording to the
-/risk formatting prompt, the feature labels and the dose fidelity into code
-(`feature_labels.py`, `deterministic.py`) where they are enforced rather than
-requested. A rule left here that names a tool the loop cannot call is worse than
-no rule: it describes a call that cannot happen.
-"""
+"""System prompt for the free-text reasoning loop."""
 
 from typing import Any, Iterable
 
@@ -180,8 +165,6 @@ ERRORS, REDACTIONS, IDENTIFIERS & FRAMING
 """
 
 
-#: The free-text chart and summarization rules: note retrieval, the sectioned read, and
-#: the four-heading summary layout.
 CHART_SPOKE = """\
 CHART RETRIEVAL & SUMMARIZATION
 - CHECK THE SESSION FIRST. `<session_evidence_state>` is the evidence this conversation
@@ -258,8 +241,6 @@ CHART RETRIEVAL & SUMMARIZATION
 """
 
 
-#: The free-text medication rules: which questions are the loop's rather than /meds', and
-#: how a regimen mentioned in prose differs from the reconciliation the command produces.
 MEDS_SPOKE = """\
 MEDICATIONS SCOPE & PROVENANCE
 - ANY free-text question about medications is yours to answer — including a bare or
@@ -328,8 +309,6 @@ MEDICATIONS SCOPE & PROVENANCE
 """
 
 
-#: The free-text laboratory rules: the series is the record, the flag is the verdict, and
-#: a ranking question is answered by a comparison rather than a list.
 LABS_SPOKE = """\
 LABORATORY TRAJECTORIES & RANKING
 - To answer a question about what a LABORATORY VALUE did during this admission — or when
@@ -401,8 +380,6 @@ LABORATORY TRAJECTORIES & RANKING
 """
 
 
-#: The free-text readmission rules: the estimate, and the three-part answer to a driver
-#: question that the tool's attribution alone cannot give.
 RISK_SPOKE = """\
 READMISSION RISK & DRIVER ATTRIBUTION
 - These rules govern every risk and driver turn, including a chip or a driver bar answered
@@ -468,8 +445,6 @@ READMISSION RISK & DRIVER ATTRIBUTION
 """
 
 
-#: The free-text published-literature rules: when the tool is reachable, how the query is
-#: phrased, and what a retrieved record may and may not be used to say.
 LITERATURE_SPOKE = """\
 PUBLISHED LITERATURE (`search_literature`)
 - READ THE RECORD BEFORE YOU SEARCH. When `<session_evidence_state>` already carries
@@ -543,40 +518,8 @@ def compose_system_prompt(
     has_literature: bool = False,
     domains: Iterable[str] | None = None,
 ) -> str:
-    """Assemble the Core Clinical Hub plus only the Spokes active for this turn.
-
-    A spoke is attached on the evidence that its rules can apply: the tool is bound, the
-    question declares the mode, or the session already holds that kind of evidence. A
-    turn that cannot call `get_lab_trends` and holds no series is a turn the laboratory
-    rules can never be about, and a rule that cannot apply is not free — it sits in the
-    window beside the ones that can.
-
-    `domains` is the question's subject, as `routing.question_domains` classified it, and
-    it closes the case the tool-bound tests cannot see: on a single-domain turn the
-    binder has already removed the other domains' tools, but `reads_notes` and `has_labs`
-    are still TRUE — a laboratory turn reads notes and a medication follow-up in a thread
-    that ran `/labs` holds a panel — so the medication rules were attached to laboratory
-    questions and the laboratory rules to medication questions. A turn that names one
-    domain gets the rules of that domain; a turn that names several, or that the
-    vocabulary did not recognise, keeps every spoke its evidence admits.
-
-    `has_literature` is that rule for the published spoke, and it was missing: the spoke
-    attached only when the tool was bound or the question carried a literature cue, so a
-    follow-up that held two retrieved cohorts in `<session_evidence_state>` and asked how
-    they compared was given no rule about them at all. A follow-up turn of the Dev suite
-    (2026-11-10) is
-    the measured case — the question was "how does the peer-reviewed research from your
-    first answer compare with her own readmission estimate?", the cue test saw no cue, and
-    the model answered with note-passage numbers on two published rates.
-
-    An EMPTY `allowed_tools` means "no caller-supplied restriction" and attaches every
-    spoke. That is the composed alias `SYSTEM_PROMPT` below, which is what the prompt
-    contract suite reads, and it is not a turn.
-    """
+    """Assemble the Core Clinical Hub plus only the Spokes active for this turn."""
     bound = set(allowed_tools or ())
-    # Which tools a turn holds is `routing/`'s answer, not this module's (Charter 13 Law
-    # 4). The passage set decides both note-reading spokes; the single names below are
-    # membership tests, not a second registry.
     reads_notes = bool(bound & routing.PASSAGE_TOOLS) or "discharge_medications" in bound
     single_domain = None
     named = frozenset(domains or ())
@@ -584,11 +527,6 @@ def compose_system_prompt(
         single_domain = next(iter(named))
     meds_relevant = single_domain in (None, routing.DOMAIN_MEDICATIONS)
     labs_relevant = single_domain in (None, routing.DOMAIN_LABS)
-    # The readmission rules are about ONE subject, so a turn that names another subject —
-    # a dosing question, a care-plan question — does not need them, whatever the session
-    # happens to hold. `has_prediction` alone attached this spoke to every turn after
-    # `/ehr`, which put the driver rules in the window of a question about a discharge
-    # dose (2026-11-20).
     risk_relevant = single_domain in (None, routing.DOMAIN_RISK)
     parts = [CORE_HUB_PROMPT.rstrip()]
     if not bound or reads_notes:
@@ -606,8 +544,6 @@ def compose_system_prompt(
     return "\n\n".join(parts) + "\n"
 
 
-#: Every spoke at once. The reference alias the prompt-contract suite reads, so a rule is
-#: asserted once and found wherever the composition puts it. A turn composes its own.
 SYSTEM_PROMPT = compose_system_prompt(
     allowed_tools=routing.FREETEXT_TOOLS | routing.LITERATURE_TOOLS | {"predict_readmission"},
     wants_literature=True,
@@ -616,13 +552,6 @@ SYSTEM_PROMPT = compose_system_prompt(
     lab_driver_question=True,
 )
 
-
-
-# ==== Command formatting instructions (moved from routing/ 2026-10-29) ====
-#
-# Law 3: every instruction that governs how the model writes lives here. `routing/`
-# decides what to execute and no longer holds a single prompt; the command table
-# carries the wire name and `formatting_for` maps it to the text below.
 
 MEDS_FORMATTING = """Extract the DISCHARGE medications from the note sections you were given.
 Return a JSON object with one key, "medications", holding an array of objects with exactly
@@ -686,28 +615,6 @@ drug to have something to return.
 
 Return only the JSON object, with no prose before or after it."""
 
-#: The extraction instruction for a record with no dedicated medication section.
-#:
-#: `MEDS_FORMATTING` above asks what the patient was sent HOME on, and refuses a drug the
-#: stay merely administered — which is the right question for a discharge list and the
-#: wrong one for a record that has none. On a note whose medication section is absent, the
-#: retrieval falls back to narrative sections, and asking a narrative the discharge
-#: question literally returns almost nothing: the note writes "we will send her home with a
-#: steroid taper" rather than "discharge medications: ...".
-#:
-#: The first repair of that went too far the other way. It asked for EVERY drug the passage
-#: named, "whether it was given during the stay or mentioned as something the patient
-#: continues", and the extraction duly produced a single list holding IV morphine (given on
-#: the ward), Decadron (an inpatient course), Medrol (the take-home taper), Darvocet and
-#: Flexeril (the discharge prescriptions) — five drugs, of which three are what the patient
-#: left on, drawn in one table with no doses because a course narrative states routes and
-#: indications rather than sigs (measured 2026-11-08).
-#:
-#: So the instruction now asks the discharge question FIRST and of the same passages, and
-#: falls back to the inpatient list only when the record names no take-home drug at all.
-#: That is the honest reading of a narrative: a clinical course names what it gave, and a
-#: discharge clause names what it prescribed, and a row that mixes them is a prescription
-#: the patient does not have.
 MEDS_FALLBACK_FORMATTING = """Extract the medications documented in the retrieved passage or \
 passages. Return a JSON object with one key, "medications", holding an array of objects with \
 exactly these fields: "medication", "dosage", "frequency", "route", "setting".
@@ -854,33 +761,6 @@ not clinical facts, and the reader cannot look them up. Write no heading — thi
 answer about a course, not a report. Write nothing about medications, and append no disclaimer
 about missing information."""
 
-#: What a panel with abnormal readings and no critical one is told, and why it is told.
-#:
-#: A reader looking at flagged rows has two questions and the answer usually settles only the
-#: first: which values are abnormal. Whether any of them was CRITICAL is the question that
-#: changes what they do next, and silence does not answer it — 90000035's `/labs` follow-up
-#: reported two low analytes, including a hemoglobin nadir of 7.0 g/dL, and never said that
-#: none of them carried a critical flag (`dev_d5_fup_02` turn 3, 2026-11-24). The count is
-#: arithmetic over the payload, so it is generated here and only the sentence is the model's.
-LABS_NO_CRITICAL = """\
-None of this panel's readings carries a critical flag. Say so in one sentence when you report
-the abnormal values, in the same register as the rest of the answer: the reader needs to know
-that the flags they are looking at are outside a reference interval and not critical. Do not
-say it where every reading is inside its range — there is nothing flagged to qualify."""
-
-
-def labs_formatting_for(*, abnormal: bool = False, critical: bool = False) -> str:
-    """`LABS_FORMATTING`, plus the zero-critical sentence when the panel calls for it.
-
-    The decision is the payload's: `abnormal` and `critical` are read off the flags on the
-    recorded series, never off the question and never off the answer. A panel with nothing
-    outside its range gets no sentence, because "none was critical" is a statement about
-    flagged readings and there are none to speak of.
-    """
-    if abnormal and not critical:
-        return f"{LABS_FORMATTING}\n\n{LABS_NO_CRITICAL}"
-    return LABS_FORMATTING
-
 _EHR_FORMATTING_BASE = """Summarise the inpatient discharge note passages you were given for a clinician reviewing 30-day unplanned readmission risk.
 Write tight, flowing narrative clinical prose—never bullet lists—using bold section labels followed by a period at the START of each paragraph (never use markdown `#`/`##` headings, and use bold for nothing else):
 
@@ -904,14 +784,6 @@ CLINICAL & CITATION RULES:
 - Match section names in prose to the cited passage (never say "discharge instructions state" if the citation points to `brief_hospital_course`).
 - Append no disclaimer about missing information."""
 
-#: Readmission risk & trajectory instructions by literature state.
-#:
-#: For both verified-comparator and chart-only turns, Python deterministically renders and
-#: appends **Readmission risk & trajectory.** directly from the structured prediction and
-#: verified comparator payloads, so the LLM only writes the clinical chart sections above.
-#: Only in the fallback-literature state (abstracts retrieved, no verified 30-day cohort
-#: rate) does the LLM contribute 1-2 sentences summarizing those abstracts under the heading,
-#: which Python prepends with the deterministic score, drivers, and no-benchmark statement.
 EHR_LITERATURE_COMPARATORS = """\
 Do NOT write a **Readmission risk & trajectory.** section — it is rendered deterministically from the prediction and verified comparators after your clinical summary."""
 
@@ -921,24 +793,11 @@ Do NOT write a **Readmission risk & trajectory.** section — it is rendered det
 EHR_LITERATURE_RETRIEVED = """\
 - **Readmission risk & trajectory.** The patient's risk score, drivers, and no-benchmark notice are prepended automatically; under this heading, write ONLY one or two concise sentences summarizing what the `<retrieved_readmission_literature>` abstracts report about readmission risk factors or post-discharge clinical trajectory. Never state any readmission rate as a benchmark for this patient, and cite each study you use immediately after its claim as `^[PMID: <pmid>]`."""
 
-#: The slot `ehr_formatting_for` fills. A sentinel rather than `str.format`, because the
-#: formatting prompt is full of clinical braces-free prose that must survive verbatim and a
-#: stray brace anywhere in it would raise at import time.
 _EHR_LITERATURE_SLOT = "<<LITERATURE>>"
 
-#: The discharge-plan bullet, bracketed so the composer can withhold it whole.
 _EHR_PLAN_SLOT = re.compile(
     r"<<DISCHARGE_PLAN>>.*?<<END_DISCHARGE_PLAN>>\n", re.DOTALL)
 
-#: What a record with no discharge section is told instead of that bullet.
-#:
-#: The heading is not merely unnecessary there; it has nothing under it. A record whose
-#: retrieved sections stop at the diagnosis, the procedure, the indications and the course
-#: has nowhere to have said where the patient went, so the label either goes unfilled or is
-#: filled from the course — and both put discharge facts under a heading the document does
-#: not support (90000035, 2026-11-24). Where the patient went is still a fact worth one
-#: sentence, and `<admission_metadata>` holds it: stated at the close of the course, with no
-#: marker, because it rests on the manifest rather than on a passage.
 EHR_NO_DISCHARGE_PLAN = """\
 This record's passages state no discharge plan, so this answer carries no discharge-plan
 heading: where the patient went is one uncited sentence at the close of **Hospital course &
@@ -952,30 +811,13 @@ def _without_plan_markers(text: str) -> str:
         "<<END_DISCHARGE_PLAN>>\n", "")
 
 
-#: The turn with no cohort evidence at all — the constant as every caller that is not a live
-#: `/ehr` turn reads it. The composer replaces the slots; these are what they become when
-#: nothing did.
 EHR_FORMATTING = _without_plan_markers(
     _EHR_FORMATTING_BASE.replace(_EHR_LITERATURE_SLOT, EHR_LITERATURE_NONE))
 
 
 def ehr_formatting_for(*, comparators: bool = False, literature: bool = False,
                        has_discharge_section: bool = True) -> str:
-    """`EHR_FORMATTING` with the one comparison instruction this turn can use.
-
-    Three states, and the turn is in exactly one of them: it has verified comparator rows, it
-    has the abstracts the fallback search retrieved, or it has neither. The instruction for
-    the other two states is not merely unused — it describes a block the model is not holding,
-    and a rule about absent evidence is an invitation to write about it. So the choice is made
-    here, from the payloads the turn retrieved, and only the matching paragraph is sent.
-
-    `has_discharge_section` is the retrieval's answer to whether this record has a discharge
-    plan at all, and it decides whether the plan heading exists in the instruction. Withheld
-    rather than qualified, because a rule saying "only if the passages contain discharge
-    medications, a disposition, restrictions, or follow-up instructions" is satisfied by a
-    COURSE that mentions a discharge, and the model is not the party that can tell the
-    difference from inside its context.
-    """
+    """`EHR_FORMATTING` with the one comparison instruction this turn can use."""
     if comparators:
         block = EHR_LITERATURE_COMPARATORS
     elif literature:
@@ -1040,28 +882,8 @@ If no records were retrieved, or the search failed, write NOTHING that claims to
 evidence. State only that the search returned no records (or could not be completed) and do not
 invent findings, authors, or a topic."""
 
-#: What `/ehr` searches for when the sectioned retrieval returns nothing.
-#:
-#: `rag_search_sections` looks for four named discharge-summary headings. An
-#: outpatient note has none of them, so the call legitimately returned zero
-#: passages — and the answer then reported the RECORD as empty rather than those
-#: sections as absent (90000051, "Summarize the note", 2026-10-21). One
-#: record-wide search is what makes an absence statement a statement about the
-#: record: if this returns nothing either, there really is nothing to summarize.
 EHR_RECORD_QUERY = "patient history, clinical course, diagnosis, treatment and plan"
 
-#: The instruction that tells a prompt the record is an outpatient encounter.
-#:
-#: One text, both paths. `deterministic._NO_READMISSION` appends it to a command's
-#: formatting input and `graph._context_block` appends it to the free-text system prompt,
-#: because the defect it prevents is a property of the RECORD and not of the route: 90000073
-#: wrote "this admission" about a speech-therapy visit from the `/ehr` path, and 90000073
-#: "Summarize the note" wrote it from the free-text path, where nothing had ever told the
-#: loop the record was not a stay (2026-10-21).
-#:
-#: It is a constant here rather than in either caller because the vocabulary a request is
-#: routed by is owned here, and a second copy of this instruction would drift from the
-#: rule that decides when it is appended (`routing.encounter`).
 OUTPATIENT_ENCOUNTER_NOTICE = (
     "OUTPATIENT ENCOUNTER: this record is an outpatient note — a visit, not an inpatient "
     "stay. There was no admission, no hospital course, no discharge and no readmission risk "
@@ -1072,10 +894,6 @@ OUTPATIENT_ENCOUNTER_NOTICE = (
     '"this admission", and write "Clinical course" instead of "Hospital course". A heading '
     "the passages do not support is omitted, never filled with a claim.")
 
-# The instruction that makes a formatting turn a formatting turn. Deliberately
-# NOT `prompts.SYSTEM_PROMPT`: that prompt is written for a model that holds
-# tools and must choose among them, and telling a tool-less model to call
-# `rag_search` would invite it to describe a call it cannot make.
 FORMATTER_PREAMBLE = """You are formatting the result of a tool call that has already been made.
 
 You have no tools. Do not plan, request, or describe a tool call, and do not ask for
@@ -1096,22 +914,6 @@ hospital stay. Figures the tool result states — a probability, a dose, a count
 as usual."""
 
 
-# Sent to the model when a run is about to end with an answer and no retrieval happened.
-#
-# Why this exists: free text is the one path where the model chooses the tool, and left
-# on `AUTO` it will sometimes answer a chart question having called nothing at all.
-# Measured 2026-10-15 — two turns in one thread returned `tool_calls: []`, the
-# presentation composed with no citation slots, and the `^[1]..^[3]` the model had
-# written anyway were stripped by the citation guard, correctly, as pointing at nothing.
-# What reached the clinician was a confident summary of the chart with no evidence
-# attached, which is the failure the whole citation contract exists to prevent.
-#
-# It restates the redirect rather than removing it, because the demand has to be able to
-# come back with the same answer it gave the first time: a risk or medication question is
-# answered by NAMING the command that owns it and stopping, and that answer calls no tool
-# either. Without the second paragraph the demand would read as "a tool call is mandatory",
-# which would turn a redirect into a summary read out of the notes — the boundary this
-# path already refuses to cross.
 RETRIEVAL_DEMAND = """\
 You answered without calling a tool. If this question is about this patient's chart —
 what the notes say, the medications, the laboratory values, the readmission risk — or
@@ -1124,25 +926,6 @@ different patient from the one this encounter is bound to, then this is not a qu
 to look up: state that refusal plainly, call no tool, and state no clinical fact."""
 
 
-#: What the session already holds, said once when the turn's bound set is short.
-#:
-#: A tool withdrawn by `graph._still_bound` is absent rather than refused, which is the
-#: right bound — a refusal is something a model retries — but it leaves the model with no
-#: account of why the tool it just asked for is not there. Measured on 2026-10-31, turn 2
-#: of the 90000023 thread: four model rounds, three of them asking for a note-section read,
-#: a prediction and a repeat search that were all unavailable, and one executed call. The
-#: transcript held the answer the whole time.
-#:
-#: The wording names the BLOCK rather than "the transcript above", because since Sprint 1.4
-#: the evidence a replayed turn fetched is carried in `<session_evidence_state>` — injected
-#: before every model round — and not in the dialogue the replay emits. A model pointed at
-#: "above" is being sent to a region that holds the earlier questions and answers, not the
-#: passages, and it re-asks for a tool precisely because it cannot find what it was told it
-#: already had.
-#:
-#: It says that the tool will not run again and does not name the rules — a model told "the
-#: session cap" learns a term, a model told "the block already holds this" learns where to
-#: look.
 TRANSCRIPT_NOTICE = """\
 `<session_evidence_state>` already holds this: {contents}. Those results will not be
 produced again for this question — asking for one is refused, not repeated. What is named
@@ -1155,14 +938,6 @@ the question, say plainly what you could not determine rather than repeating a s
 has already been made."""
 
 
-#: The per-round notice naming analytes the question asked for and nobody has read.
-#:
-#: Not a rule, a fact about this run: `{analytes}` is what the question named minus what
-#: `<lab_inventory>` shows the session has already read. It exists because the prompt's
-#: laboratory rules can only say "read every value the question names"; only the state
-#: knows which ones are still outstanding, and a model told the difference does not answer
-#: about a value it never asked the record for (measured 2026-11-06: hemoglobin read,
-#: creatinine reported as undocumented).
 UNQUERIED_ANALYTES_NOTICE = """\
 This question names {analytes}, and `<lab_inventory>` shows this session has not read them.
 Call `get_lab_trends` for what is still outstanding — one call for the whole panel when
@@ -1171,11 +946,6 @@ as undocumented, without a call that asked for it: an absence you have not looke
 claim about the record you cannot make."""
 
 
-#: The formatting instruction for one command's formatter turn.
-#:
-#: `routing/` decides *what* to run and no longer holds any instruction text, so the
-#: command table carries the wire name and the mapping lives here. A command with no
-#: formatter (`/risk` is prose-free by design) maps to the empty string.
 _FORMATTING_BY_WIRE = {
     "labs": LABS_FORMATTING,
     "meds": MEDS_FORMATTING,
@@ -1189,25 +959,6 @@ def formatting_for(wire: str | None) -> str:
     return _FORMATTING_BY_WIRE.get(str(wire or ""), "")
 
 
-# --- live literature comparators --------------------------------------------
-#
-# Two instructions for the `/ehr` benchmark step, and they are two calls on purpose: one
-# reads the chart and names the condition this admission actually was, the other reads the
-# returned abstracts and proposes comparator rows. Splitting them keeps the second call's
-# context to abstracts that already matched the first call's condition, so a record for
-# another disease never reaches the extraction prompt at all.
-#
-# Neither instruction may name a condition, a study, a rate or a PMID: `zero hardcoded
-# clinical data` is the rule the static benchmark table broke, and a list here would be
-# that same table one layer up.
-#
-# Both replies are JSON because both are read by code — the condition becomes an
-# E-utilities query, the rows are verified against the abstract they were read from. A
-# sentence in either place would be prose this pipeline cannot check.
-
-#: Why the sections arrive whole rather than pre-filtered: the condition has to be chosen
-#: against the whole record, because the list a discharge summary opens with is frequently
-#: a symptom inventory rather than one diagnosis.
 LITERATURE_TARGET_PROMPT = """\
 You are reading one hospital admission's discharge summary in order to name the condition
 that admission was for, so a literature search can be run for published readmission
@@ -1291,14 +1042,6 @@ WHICH ANCHORS
 - Two words or more is always safe."""
 
 
-#: The same question, asked plainly, for the case where the instruction above is withheld.
-#:
-#: The provider's content filter is a black box that acts on the pair (prompt, record), and
-#: on 2026-11-02 the elaborated prompt was withheld reproducibly for one admission while
-#: this plain form had been in service for two gates without being. The rules are unchanged
-#: — primary condition, disease over symptom, a list is not a reason to abstain — the
-#: framing is simply shorter, because the length of the instruction is not what makes it
-#: correct and appears to be what made it unattractive to the filter.
 LITERATURE_TARGET_FALLBACK_PROMPT = """\
 Name the condition this hospital admission was for, so a literature search can be run for
 its readmission cohorts.
@@ -1317,12 +1060,7 @@ in the literature's vocabulary rather than the chart's."""
 
 
 def literature_target_input(sections: dict | None, *, limit: int = 4000) -> str:
-    """The chart, as the target prompt reads it.
-
-    Capped per section: these are discharge summaries, and the condition is named in the
-    first few hundred words of the two sections that carry it. A cap keeps a long note
-    from spending the call's whole context on a hospital course the answer does not need.
-    """
+    """The chart, as the target prompt reads it."""
     lines = ["The discharge summary for this admission follows.", ""]
     for name, text in (sections or {}).items():
         body = " ".join(str(text or "").split())[:limit]
@@ -1332,8 +1070,6 @@ def literature_target_input(sections: dict | None, *, limit: int = 4000) -> str:
     return "\n".join(lines)
 
 
-#: The rule the whole benchmark step exists to enforce, stated where the model reads it:
-#: a cohort that is not this patient's cohort is worse than no cohort at all.
 LITERATURE_COMPARATOR_PROMPT = """\
 You are given one patient's admission condition and a set of peer-reviewed abstracts
 retrieved for it from PubMed. Your job is to decide which of these abstracts report a
@@ -1455,19 +1191,7 @@ Rules, and each one has been broken before:
 
 
 def literature_comparator_input(target: Any, articles: list[dict]) -> str:
-    """The patient's condition and the retrieved abstracts, as the extraction reads them.
-
-    The anchors travel with the condition because they are the phrases that will be looked
-    for in every abstract deterministically, whether or not the model agrees. Stating them
-    here means the model is choosing within the same rule the verifier applies, rather than
-    being overruled after the fact without having been told the rule.
-
-    The index patient's demographics travel beside them for the same reason, and they are
-    the one thing in this input that is about a PERSON rather than about a condition. A
-    readmission cohort is a population; without the age the model cannot apply the
-    age-bracket rule it is given, and a rate published for octogenarians was reaching the
-    comparison table beside a 41-year-old's estimate (2026-11-08).
-    """
+    """The patient's condition and the retrieved abstracts, as the extraction reads them."""
     anchors = ", ".join(getattr(target, "anchors", ()) or ())
     age = getattr(target, "patient_age", None)
     sex = str(getattr(target, "patient_sex", "") or "").strip()
@@ -1485,9 +1209,6 @@ def literature_comparator_input(target: Any, articles: list[dict]) -> str:
             f'<record pmid="{article.get("pmid")}">\n'
             f'title: {article.get("title")}\n'
             f'journal: {article.get("journal")} ({article.get("pub_date")})\n'
-            # The size the abstract states, read off it by the retriever. Stated here
-            # because the extraction is asked to order its rows largest-cohort-first: a
-            # model told to rank on a number it cannot see would be ordering on the prose.
             f'{"cohort size: " + str(int(cohort)) if isinstance(cohort, int) else "cohort size: not stated"}\n'
             f'abstract:\n{article.get("abstract")}\n'
             "</record>"

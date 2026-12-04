@@ -855,3 +855,131 @@ def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
     assert deltas == [state["deterministic_answer"]]
     assert "Aspirin" in state["deterministic_answer"]
 
+
+def test_streamed_turn_fails_over_to_fallback_factory_on_429(monkeypatch):
+    """Pre-output 429 RESOURCE_EXHAUSTED on helper fails over once to primary model."""
+    monkeypatch.setattr(model_turn, "HELPER_FIRST_TOKEN_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.2)
+    calls: list[str] = []
+
+    class _RateLimitedHelperLLM:
+        async def astream(self, _messages, config=None):
+            calls.append("helper:astream")
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+            yield  # pragma: no cover
+
+        async def ainvoke(self, _messages, config=None):
+            calls.append("helper:ainvoke")
+            raise AssertionError("helper ainvoke should not run when fallback factory exists")
+
+    class _FallbackPrimaryLLM:
+        async def astream(self, _messages, config=None):
+            calls.append("primary:astream")
+            yield AIMessageChunk(content="Fallback clinical answer.")
+
+    events: list[dict[str, Any]] = []
+    reply = asyncio.run(model_turn.streamed_turn(
+        _RateLimitedHelperLLM(),
+        [HumanMessage(content="Summarize")],
+        events.append,
+        immediate=True,
+        fallback_llm_factory=_FallbackPrimaryLLM,
+    ))
+
+    assert model_turn.text_of(reply.content) == "Fallback clinical answer."
+    assert calls == ["helper:astream", "primary:astream"]
+    assert [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == [
+        "Fallback clinical answer."
+    ]
+
+
+def test_streamed_turn_fails_over_to_fallback_factory_on_timeout(monkeypatch):
+    """Pre-output first-token timeout on helper fails over cleanly to primary model."""
+    monkeypatch.setattr(model_turn, "HELPER_FIRST_TOKEN_TIMEOUT_S", 0.03)
+    calls: list[str] = []
+
+    class _StalledHelperLLM:
+        async def astream(self, _messages, config=None):
+            calls.append("helper:astream")
+            await asyncio.sleep(0.3)
+            yield AIMessageChunk(content="late")  # pragma: no cover
+
+    class _FallbackPrimaryLLM:
+        async def astream(self, _messages, config=None):
+            calls.append("primary:astream")
+            yield AIMessageChunk(content="Recovered after helper timeout.")
+
+    events: list[dict[str, Any]] = []
+    reply = asyncio.run(model_turn.streamed_turn(
+        _StalledHelperLLM(),
+        [HumanMessage(content="Summarize")],
+        events.append,
+        immediate=True,
+        fallback_llm_factory=_FallbackPrimaryLLM,
+    ))
+
+    assert model_turn.text_of(reply.content) == "Recovered after helper timeout."
+    assert calls == ["helper:astream", "primary:astream"]
+
+
+def test_streamed_turn_does_not_fail_over_after_visible_output():
+    """Never switch models mid-stream after tokens have already been emitted."""
+    fallback_built = False
+
+    def _fallback():
+        nonlocal fallback_built
+        fallback_built = True
+        raise AssertionError("fallback must not be built after visible output")
+
+    class _MidStreamRateLimitLLM:
+        async def astream(self, _messages, config=None):
+            yield AIMessageChunk(content="First sentence. ")
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    events: list[dict[str, Any]] = []
+    with pytest.raises(RuntimeError, match="429 RESOURCE_EXHAUSTED"):
+        asyncio.run(model_turn.streamed_turn(
+            _MidStreamRateLimitLLM(),
+            [HumanMessage(content="Summarize")],
+            events.append,
+            immediate=True,
+            fallback_llm_factory=_fallback,
+        ))
+
+    assert not fallback_built
+    assert [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == [
+        "First sentence. "
+    ]
+
+
+def test_ainvoke_with_retry_fails_over_on_429_and_timeout():
+    """`ainvoke_with_retry` fails over to `fallback_llm_factory` on 429 and timeout."""
+
+    class _RateLimitedLLM:
+        async def ainvoke(self, _messages, config=None):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    class _SlowLLM:
+        async def ainvoke(self, _messages, config=None):
+            await asyncio.sleep(0.2)
+            return AIMessage(content="too late")
+
+    class _HealthyPrimaryLLM:
+        async def ainvoke(self, _messages, config=None):
+            return AIMessage(content="primary response")
+
+    reply_429 = asyncio.run(model_turn.ainvoke_with_retry(
+        _RateLimitedLLM(),
+        [HumanMessage(content="meds")],
+        fallback_llm_factory=_HealthyPrimaryLLM,
+    ))
+    assert model_turn.text_of(reply_429.content) == "primary response"
+
+    reply_timeout = asyncio.run(model_turn.ainvoke_with_retry(
+        _SlowLLM(),
+        [HumanMessage(content="meds")],
+        timeout_s=0.02,
+        fallback_llm_factory=_HealthyPrimaryLLM,
+    ))
+    assert model_turn.text_of(reply_timeout.content) == "primary response"
+

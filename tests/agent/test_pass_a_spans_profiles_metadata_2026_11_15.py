@@ -672,8 +672,8 @@ def test_gemini_35_flash_helper_profile_uses_minimal_thinking():
     assert client.thinking_budget is None
 
 
-def test_the_ehr_helper_steps_route_default_pin_to_fast_helper_model(monkeypatch):
-    """On `GEMINI_MODEL`, `/ehr` helper steps use `HELPER_MODEL` at `CALL_PROFILE_MINIMAL`."""
+def test_the_ehr_helper_steps_route_default_pin_to_primary_model(monkeypatch):
+    """On `GEMINI_MODEL`, background `/ehr` PubMed extraction runs on the primary model (`CALL_PROFILE_LOW`)."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -687,8 +687,8 @@ def test_the_ehr_helper_steps_route_default_pin_to_fast_helper_model(monkeypatch
     deterministic._ehr_helper_llm(gateway.GEMINI_MODEL)
 
     assert seen == {
-        "model": gateway.HELPER_MODEL,
-        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+        "model": gateway.GEMINI_MODEL,
+        "call_profile": gateway.CALL_PROFILE_LOW,
     }
 
 

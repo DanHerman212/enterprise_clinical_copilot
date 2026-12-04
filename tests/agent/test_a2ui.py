@@ -77,6 +77,10 @@ class TestMessageEnvelope:
         assert create["catalogId"] == CATALOG_ID
         assert create["surfaceId"] == SURFACE_ID
 
+    def test_catalog_id_matches_frontend_wire_contract(self):
+        """Pin the exact A2UI catalog URI expected by danielmherman's frontend."""
+        assert CATALOG_ID == "https://example.com/catalogs/readmission-risk-v1.json"
+
     def test_component_is_a_string_not_a_nested_object(self):
         """The v0.8 shape `{component: {Text: {...}}}` renders an empty box."""
         for component in _by_id(compose_risk_canvas(GOOD_PAYLOAD, GOOD_RAG)).values():

@@ -17,7 +17,7 @@ from services.agent.engine.tool_executor import (
 from services.agent.postprocess import answer as answer_text, citations, evidence_state as session_evidence
 from services.agent.routing import admission_context as admission_block, encounter, routing
 from services.agent.routing.routing import Command, supplementary_arguments, tool_arguments
-from services.agent.telemetry import stages
+from services.agent.telemetry import observability, stages
 from shared.labels import cite_labels_from
 
 logger = logging.getLogger(__name__)
@@ -420,7 +420,8 @@ def _ehr_helper_llm(model: str) -> Any:
     """The client for background `/ehr` PubMed target and comparator extraction."""
     if extraction_llm_factory is not _DEFAULT_EXTRACTION_FACTORY:
         return extraction_llm_factory(model)
-    return model_turn.build_extraction_llm(model, call_profile=gateway.CALL_PROFILE_EXTRACTION)
+    target = gateway.FAST_COMMAND_MODEL if model == gateway.GEMINI_MODEL else model
+    return model_turn.build_extraction_llm(target, call_profile=gateway.CALL_PROFILE_EXTRACTION)
 
 
 async def _readmission_comparators(
@@ -609,16 +610,33 @@ async def _invoke_formatter(run: _CommandRun, llm: Any, messages: list[Any], con
         return await model_turn.ainvoke_with_retry(llm, messages, config=cfg, timeout_s=model_turn.FALLBACK_AINVOKE_TIMEOUT_S, on_retry=None, max_attempts=2)
 
 
+def _stamp_comparator_span(span: Any, metadata: dict[str, Any]) -> None:
+    if span is not None and callable(getattr(span, "update", None)):
+        try:
+            span.update(metadata=metadata)
+        except Exception:  # noqa: BLE001 — telemetry never fails clinical execution
+            pass
+
+
 async def _comparators_bounded(run: _CommandRun) -> tuple[list[dict], dict | None, list[RecordedToolCall], list[dict], str, list[dict]]:
-    try:
-        return await asyncio.wait_for(
-            _readmission_comparators(run.toolbox, run.model, list(run.recorded), None, extraction_llm=run.extraction_llm,
-                                     evidence_state=run.evidence_state, admission_context=run.admission_context, callbacks=run.callbacks),
-            timeout=COMPARATOR_BUDGET_S,
-        )
-    except asyncio.TimeoutError:
-        logger.warning("comparator step exceeded its %.0fs budget; serving chart-only /ehr", COMPARATOR_BUDGET_S)
-        return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
+    target_model = gateway.FAST_COMMAND_MODEL if run.model == gateway.GEMINI_MODEL else run.model
+    with observability.observation("comparators.pipeline") as span:
+        _stamp_comparator_span(span, {
+            "hadm_id": run.hadm_id, "model": target_model, "budget_s": COMPARATOR_BUDGET_S,
+        })
+        try:
+            result = await asyncio.wait_for(
+                _readmission_comparators(run.toolbox, run.model, list(run.recorded), None, extraction_llm=run.extraction_llm,
+                                         evidence_state=run.evidence_state, admission_context=run.admission_context, callbacks=run.callbacks),
+                timeout=COMPARATOR_BUDGET_S,
+            )
+            rows, _payload, _calls, _passes, outcome, _fallback = result
+            _stamp_comparator_span(span, {"outcome": outcome, "rows": len(rows), "timed_out": False})
+            return result
+        except asyncio.TimeoutError:
+            _stamp_comparator_span(span, {"outcome": routing.OUTCOME_EXTRACTION_DEGRADED, "rows": 0, "timed_out": True})
+            logger.warning("comparator step exceeded its %.0fs budget; serving chart-only /ehr", COMPARATOR_BUDGET_S)
+            return [], None, [], [], routing.OUTCOME_EXTRACTION_DEGRADED, []
 
 
 async def _run_summarize_branch(run: _CommandRun, llm: Any, config: dict[str, Any], outpatient: bool, predict_task: Any) -> tuple[Any, dict[str, Any]]:

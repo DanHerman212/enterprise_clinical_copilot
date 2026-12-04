@@ -73,13 +73,14 @@ def test_the_published_rate_table_is_what_the_code_says():
 
 
 def test_helper_flash_model_has_valid_pricing_rate():
-    """The pinned helper model has a valid rate so telemetry traces never report unattributed."""
-    rate = pricing.rate_for("gemini-3.5-flash")
-    assert rate.model_id == "gemini-3.5-flash"
-    assert pricing.known("gemini-3.5-flash") is True
-    assert pricing.cost_usd("gemini-3.5-flash", {
-        "input": 1000, "cached": 0, "cache_write": 0, "output": 200, "thinking": 0,
-    }) > 0.0
+    """The pinned helper and fast command models have valid rates so telemetry traces never report unattributed."""
+    for model_id in ("gemini-3.5-flash", "gemini-2.5-flash"):
+        rate = pricing.rate_for(model_id)
+        assert rate.model_id == model_id
+        assert pricing.known(model_id) is True
+        assert pricing.cost_usd(model_id, {
+            "input": 1000, "cached": 0, "cache_write": 0, "output": 200, "thinking": 0,
+        }) > 0.0
 
 
 class TestNoDoubleCounting:

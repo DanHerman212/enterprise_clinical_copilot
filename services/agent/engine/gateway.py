@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 GEMINI_LOCATION = "global"
 GEMINI_MODEL = "gemini-4-hydrogen"
 HELPER_MODEL = "gemini-3.5-flash"
+FAST_COMMAND_LOCATION = "us-east1"
+FAST_COMMAND_MODEL = "gemini-2.5-flash"
 AGENT_MODEL = (os.environ.get("AGENT_MODEL") or "").strip() or GEMINI_MODEL
 GEMINI_MAX_OUTPUT_TOKENS = 16384
 GEMINI_REASONING_EFFORT = "medium"
@@ -93,6 +95,7 @@ DEFAULT_PROFILE_NAME = GEMINI_MODEL
 CALL_PROFILE_DEFAULT = "default"
 CALL_PROFILE_LOW = "low"
 CALL_PROFILE_MINIMAL = "minimal"
+CALL_PROFILE_ZERO = "zero"
 CALL_PROFILE_EXTRACTION = "extraction"
 THINKING_LOW = "low"
 THINKING_MINIMAL = "minimal"
@@ -268,6 +271,18 @@ def _build_registry(
         call=flash_per_call,
         json_mode="mime",
     )
+    table["gemini-2.5-flash"] = ModelProfile(
+        name="gemini-2.5-flash",
+        family=GOOGLE,
+        wire_model="gemini-2.5-flash",
+        location=FAST_COMMAND_LOCATION,
+        construction={
+            EFFORT_SERVED: {"thinking_budget": 0},
+            EFFORT_EXTRACTION: {"thinking_budget": 0},
+        },
+        call={EFFORT_EXTRACTION: {"thinking_budget": 0}},
+        json_mode="mime",
+    )
     return table
 
 
@@ -394,6 +409,7 @@ CALL_PROFILES: dict[str, CallProfile] = {
     CALL_PROFILE_DEFAULT: CallProfile(name=CALL_PROFILE_DEFAULT),
     CALL_PROFILE_LOW: CallProfile(name=CALL_PROFILE_LOW, thinking_level=THINKING_LOW),
     CALL_PROFILE_MINIMAL: CallProfile(name=CALL_PROFILE_MINIMAL, thinking_level=THINKING_MINIMAL),
+    CALL_PROFILE_ZERO: CallProfile(name=CALL_PROFILE_ZERO, thinking_budget=0),
     CALL_PROFILE_EXTRACTION: CallProfile(
         name=CALL_PROFILE_EXTRACTION, effort=EFFORT_EXTRACTION, json_mode=True
     ),
@@ -410,6 +426,8 @@ def resolved_thinking_level(name: str | None) -> str | None:
     chosen = call_profile(name)
     if chosen.thinking_level:
         return chosen.thinking_level
+    if chosen.thinking_budget == 0:
+        return "off"
     effort = str(GEMINI_REASONING_EFFORT or "").strip()
     return effort or None
 

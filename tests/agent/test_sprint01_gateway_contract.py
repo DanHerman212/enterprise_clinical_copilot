@@ -35,8 +35,9 @@ FLASH_CANDIDATE = "gemini-3.8-flash"
 HYDROGEN_CANDIDATE = "gemini-4-hydrogen"
 PRO_CANDIDATE = "gemini-3.1-pro"
 
-#: The evaluated Google Gemini models plus the pinned fast structured-JSON helper model (`HELPER_FLASH`).
+#: The evaluated Google Gemini models plus fast zero-thinking command/helper Flash profiles.
 HELPER_FLASH = "gemini-3.5-flash"
+FAST_COMMAND_FLASH = "gemini-2.5-flash"
 ALL_GOOGLE = (PIN, FLASH_CANDIDATE, PRO_CANDIDATE)
 
 
@@ -50,7 +51,7 @@ def _turn(text="", **metadata):
 
 
 def test_every_planned_model_has_a_profile():
-    assert set(gateway.PROFILES) == set(ALL_GOOGLE) | {HELPER_FLASH}
+    assert set(gateway.PROFILES) == set(ALL_GOOGLE) | {HELPER_FLASH, FAST_COMMAND_FLASH}
 
 
 def test_a_canonical_id_and_its_wire_id_are_both_recorded():

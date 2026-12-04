@@ -317,9 +317,10 @@ def test_building_a_gemini_3_client_warns_at_no_profile():
 
 
 def test_the_route_decides_the_profile_and_the_trace_records_the_same_one():
-    """All slash commands and free-text route metadata resolve cleanly to the low profile."""
-    for kind in ("summarize", "meds", "labs", "literature"):
-        assert graph._call_profile_for(kind) == gateway.CALL_PROFILE_LOW
+    """Fast slash commands use zero-thinking on the default pin; literature and free-text use low."""
+    for kind in ("summarize", "meds", "labs"):
+        assert graph._call_profile_for(kind) == gateway.CALL_PROFILE_ZERO
+    assert graph._call_profile_for("literature") == gateway.CALL_PROFILE_LOW
     assert graph._call_profile_for(None) == gateway.CALL_PROFILE_LOW
 
 
@@ -601,9 +602,9 @@ def test_the_metadata_carries_the_profile_the_level_and_the_bound_set():
 def test_the_route_level_metadata_names_the_profile_from_the_route_alone():
     """`turn.py` calls `turn_scope` before any question shape is known."""
     _, command_meta = graph.turn_scope("summarize", 90000001)
-    assert command_meta["model"] == gateway.GEMINI_MODEL
-    assert command_meta["llm_profile"] == "low"
-    assert command_meta["thinking_level"] == "low"
+    assert command_meta["model"] == gateway.FAST_COMMAND_MODEL
+    assert command_meta["llm_profile"] == "zero"
+    assert command_meta["thinking_level"] == "off"
     assert command_meta["allowed_tools"] == []
     # `/pubmed` declares its subject, so the one predicate that is a fact about the
     # route is answered here rather than left absent.
@@ -672,7 +673,7 @@ def test_gemini_35_flash_helper_profile_uses_minimal_thinking():
 
 
 def test_the_ehr_helper_steps_route_default_pin_to_primary_model(monkeypatch):
-    """On `GEMINI_MODEL`, background `/ehr` PubMed extraction runs on the primary model (`CALL_PROFILE_EXTRACTION`)."""
+    """On `GEMINI_MODEL`, background `/ehr` PubMed extraction runs on `FAST_COMMAND_MODEL` (`CALL_PROFILE_EXTRACTION`)."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -686,13 +687,13 @@ def test_the_ehr_helper_steps_route_default_pin_to_primary_model(monkeypatch):
     deterministic._ehr_helper_llm(gateway.GEMINI_MODEL)
 
     assert seen == {
-        "model": gateway.GEMINI_MODEL,
+        "model": gateway.FAST_COMMAND_MODEL,
         "call_profile": gateway.CALL_PROFILE_EXTRACTION,
     }
 
 
 def test_meds_command_routes_default_pin_to_primary_hydrogen(monkeypatch):
-    """On `GEMINI_MODEL`, `/meds` extraction uses `GEMINI_MODEL` at `CALL_PROFILE_LOW`."""
+    """On `GEMINI_MODEL`, `/meds` extraction uses `FAST_COMMAND_MODEL` at `CALL_PROFILE_ZERO`."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -703,8 +704,8 @@ def test_meds_command_routes_default_pin_to_primary_hydrogen(monkeypatch):
     monkeypatch.setattr(model_gateway, "build_llm", _build)
     deterministic._formatting_client(routing.command_for("meds"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.GEMINI_MODEL,
-        "call_profile": gateway.CALL_PROFILE_LOW,
+        "model": gateway.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()

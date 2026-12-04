@@ -16,6 +16,7 @@ from services.agent.engine import gateway, model as model_turn, prompts
 from services.agent.engine.tool_executor import RecordedToolCall
 from services.agent.postprocess import answer as answer_text
 from services.agent.routing import routing
+from services.agent.telemetry import observability
 from services.mcp.retrieval.sections import ADMISSION_DIAGNOSIS, split_sentences
 
 logger = logging.getLogger(__name__)
@@ -458,22 +459,23 @@ def _chart_header_result(sections: dict | None, detail: str, age: int | None, se
 async def derive_target(llm, sections: dict | None, *, config: dict | None = None,
                         patient_age: int | None = None, patient_sex: str = "") -> TargetResult:
     """The admission's primary condition and index procedure, read from its own note."""
-    chart_input = prompts.literature_target_input(sections)
-    payload, why = await _structured_reply(llm, prompts.LITERATURE_TARGET_PROMPT, chart_input, config)
-    if payload is not None:
-        if (target := build_target(payload, patient_age=patient_age, patient_sex=patient_sex)) is not None:
-            return TargetResult(target=target)
-        why = REPLY_NO_CONDITION
-    if why != REPLY_WITHHELD and (res := _chart_header_result(sections, reply_problem(why), patient_age, patient_sex)):
-        return res
-    retry, retry_why = await _structured_reply(llm, prompts.LITERATURE_TARGET_FALLBACK_PROMPT, chart_input, config)
-    if retry is not None:
-        if (target := build_target(retry, patient_age=patient_age, patient_sex=patient_sex)) is not None:
-            return TargetResult(target=target, source="model_short_prompt")
-        retry_why = REPLY_NO_CONDITION
-    if why == REPLY_WITHHELD and (res := _chart_header_result(sections, f"first reply {reply_problem(why)}; retry {reply_problem(retry_why)}", patient_age, patient_sex)):
-        return res
-    return TargetResult(None, f"first reply {reply_problem(why)}; retry {reply_problem(retry_why)}; and the chart states no condition header")
+    with observability.observation("comparators.derive_target"):
+        chart_input = prompts.literature_target_input(sections)
+        payload, why = await _structured_reply(llm, prompts.LITERATURE_TARGET_PROMPT, chart_input, config)
+        if payload is not None:
+            if (target := build_target(payload, patient_age=patient_age, patient_sex=patient_sex)) is not None:
+                return TargetResult(target=target)
+            why = REPLY_NO_CONDITION
+        if why != REPLY_WITHHELD and (res := _chart_header_result(sections, reply_problem(why), patient_age, patient_sex)):
+            return res
+        retry, retry_why = await _structured_reply(llm, prompts.LITERATURE_TARGET_FALLBACK_PROMPT, chart_input, config)
+        if retry is not None:
+            if (target := build_target(retry, patient_age=patient_age, patient_sex=patient_sex)) is not None:
+                return TargetResult(target=target, source="model_short_prompt")
+            retry_why = REPLY_NO_CONDITION
+        if why == REPLY_WITHHELD and (res := _chart_header_result(sections, f"first reply {reply_problem(why)}; retry {reply_problem(retry_why)}", patient_age, patient_sex)):
+            return res
+        return TargetResult(None, f"first reply {reply_problem(why)}; retry {reply_problem(retry_why)}; and the chart states no condition header")
 
 
 def verify_comparator(row: dict | None, articles: dict[str, dict], target: ClinicalTarget) -> tuple[dict | None, str]:
@@ -680,23 +682,24 @@ async def _extract_pass(
     pool = [article for article in aligned or [] if isinstance(article, dict)]
     if not pool:
         return [], [], routing.OUTCOME_VERIFIED_EMPTY
-    rows, rejected, why = await _extract_once(llm, target, pool, config)
-    if not why:
-        return rows, rejected, (routing.OUTCOME_VERIFIED if rows else routing.OUTCOME_VERIFIED_EMPTY)
-    if len(pool) > COMPARATOR_POOL_SPLIT_THRESHOLD and why == REPLY_NOT_JSON:
-        mid = len(pool) // 2
-        merged, every_rejection, all_read = [], list(rejected), True
-        for half in (pool[:mid], pool[mid:]):
-            half_rows, half_rejected, half_why = await _extract_once(llm, target, half, config)
-            every_rejection.extend(half_rejected)
-            merged.extend(half_rows)
-            all_read = all_read and not half_why
-        if merged:
-            seen: set[str] = set()
-            unique = [row for row in merged if not (row["pmid"] in seen or seen.add(row["pmid"]))]
-            return unique, every_rejection, routing.OUTCOME_VERIFIED
-        return [], every_rejection, (routing.OUTCOME_VERIFIED_EMPTY if all_read else routing.OUTCOME_EXTRACTION_DEGRADED)
-    return [], rejected, routing.OUTCOME_EXTRACTION_DEGRADED
+    with observability.observation("comparators.extract"):
+        rows, rejected, why = await _extract_once(llm, target, pool, config)
+        if not why:
+            return rows, rejected, (routing.OUTCOME_VERIFIED if rows else routing.OUTCOME_VERIFIED_EMPTY)
+        if len(pool) > COMPARATOR_POOL_SPLIT_THRESHOLD and why == REPLY_NOT_JSON:
+            mid = len(pool) // 2
+            merged, every_rejection, all_read = [], list(rejected), True
+            for half in (pool[:mid], pool[mid:]):
+                half_rows, half_rejected, half_why = await _extract_once(llm, target, half, config)
+                every_rejection.extend(half_rejected)
+                merged.extend(half_rows)
+                all_read = all_read and not half_why
+            if merged:
+                seen: set[str] = set()
+                unique = [row for row in merged if not (row["pmid"] in seen or seen.add(row["pmid"]))]
+                return unique, every_rejection, routing.OUTCOME_VERIFIED
+            return [], every_rejection, (routing.OUTCOME_VERIFIED_EMPTY if all_read else routing.OUTCOME_EXTRACTION_DEGRADED)
+        return [], rejected, routing.OUTCOME_EXTRACTION_DEGRADED
 
 
 async def _extract_once(

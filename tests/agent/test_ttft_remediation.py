@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 import pytest
 
 from services.agent import turn
-from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn
+from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn, prompts
 from services.agent.ingress import http
 from services.agent.postprocess import answer as answer_text
 from services.agent.routing import admission_context, routing
@@ -561,8 +561,8 @@ def test_stream_first_token_timeout_hardened():
     assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
 
 
-def test_ehr_command_routes_all_commands_to_primary_hydrogen_low(monkeypatch):
-    """On `GEMINI_MODEL`, slash commands route directly to `GEMINI_MODEL` at `CALL_PROFILE_LOW`."""
+def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch):
+    """On `GEMINI_MODEL`, `/ehr`, `/labs`, and `/meds` route to `FAST_COMMAND_MODEL` (`CALL_PROFILE_ZERO`); `/pubmed` keeps `GEMINI_MODEL`."""
     seen: dict[str, Any] = {}
 
     def _build(model, **kwargs):
@@ -573,8 +573,8 @@ def test_ehr_command_routes_all_commands_to_primary_hydrogen_low(monkeypatch):
     monkeypatch.setattr(model_turn, "build_llm", _build)
     deterministic._formatting_client(routing.command_for("summarize"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.GEMINI_MODEL,
-        "call_profile": gateway.CALL_PROFILE_LOW,
+        "model": gateway.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()
@@ -587,15 +587,15 @@ def test_ehr_command_routes_all_commands_to_primary_hydrogen_low(monkeypatch):
     seen.clear()
     deterministic._formatting_client(routing.command_for("labs"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.GEMINI_MODEL,
-        "call_profile": gateway.CALL_PROFILE_LOW,
+        "model": gateway.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()
     deterministic._formatting_client(routing.command_for("meds"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.GEMINI_MODEL,
-        "call_profile": gateway.CALL_PROFILE_LOW,
+        "model": gateway.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()
@@ -885,4 +885,113 @@ def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
     assert ft_inner.temperature is None
     assert ft_inner.include_thoughts is True
     assert ft_inner.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
+
+
+def test_fast_command_model_wire_config():
+    """`gemini-2.5-flash` binds us-east1, temperature=0, thinking_budget=0, and zero thinking_level."""
+    cmd_llm = model_turn.build_llm(
+        gateway.FAST_COMMAND_MODEL, call_profile=gateway.CALL_PROFILE_ZERO,
+    )
+    cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
+    assert cmd_inner.location == "us-east1"
+    assert cmd_inner.temperature == 0
+    assert cmd_inner.thinking_budget == 0
+    assert cmd_inner.thinking_level is None
+
+    ext_llm = model_turn.build_extraction_llm(
+        gateway.FAST_COMMAND_MODEL, call_profile=gateway.CALL_PROFILE_EXTRACTION,
+    )
+    ext_inner = getattr(ext_llm, "_primary", ext_llm)
+    assert ext_inner.location == "us-east1"
+    assert ext_inner.temperature == 0
+    assert ext_inner.thinking_budget == 0
+    assert ext_inner.thinking_level is None
+    assert ext_inner.response_mime_type == "application/json"
+
+
+def test_literature_target_input_trims_to_high_signal_sections():
+    """Call #2 omits meds/instructions/HPI noise, caps hospital course, and preserves unstructured fallback."""
+    rich = {
+        "discharge_diagnosis": "Acute systolic heart failure",
+        "major_procedure": "Right heart catheterization",
+        "brief_hospital_course": "x" * 1200,
+        "discharge_medications": "Furosemide 40 mg daily " * 100,
+        "discharge_instructions": "Weigh daily " * 100,
+        "followup_instructions": "Cardiology in 1 week " * 100,
+        "history_of_present_illness": "Long HPI narrative " * 100,
+    }
+    rendered = prompts.literature_target_input(rich)
+    assert "<discharge_diagnosis>" in rendered
+    assert "<major_procedure>" in rendered
+    assert "<brief_hospital_course>" in rendered
+    assert "x" * 601 not in rendered
+    for noisy in ("discharge_medications", "discharge_instructions", "followup_instructions", "history_of_present_illness"):
+        assert noisy not in rendered
+
+    unstructured = {"discharge_summary": "y" * 2500}
+    fallback_rendered = prompts.literature_target_input(unstructured)
+    assert "<discharge_summary>" in fallback_rendered
+    assert "y" * 1201 not in fallback_rendered
+
+
+def test_comparators_bounded_records_langfuse_spans_on_completion_and_timeout(monkeypatch):
+    """`_comparators_bounded` emits and updates a Langfuse `comparators.pipeline` span on completion and timeout."""
+    import contextlib
+
+    recorded_spans: list[tuple[str, list[dict[str, Any]]]] = []
+
+    @contextlib.contextmanager
+    def _fake_observation(name, **_kw):
+        updates: list[dict[str, Any]] = []
+        recorded_spans.append((name, updates))
+
+        class _Span:
+            def update(self, *, metadata=None, **_kwargs):
+                if metadata:
+                    updates.append(dict(metadata))
+
+        yield _Span()
+
+    monkeypatch.setattr(observability, "observation", _fake_observation)
+
+    def _run():
+        return deterministic._CommandRun(
+            toolbox=None,
+            command=routing.command_for("summarize"),
+            hadm_id=90000015,
+            topic=None,
+            question="/ehr",
+            model=gateway.GEMINI_MODEL,
+            on_event=None,
+            callbacks=None,
+            replayed_calls=[],
+            extraction_llm=None,
+            admission_context="",
+            evidence_state=None,
+            replay_positions=0,
+            prior_session_block="",
+            enc_type="inpatient",
+            streams=False,
+            stream_model=False,
+        )
+
+    async def _fast_comp(*_a, **_kw):
+        return [{"pmid": "123"}], {"condition": "TKA"}, [], [], routing.OUTCOME_VERIFIED, []
+
+    monkeypatch.setattr(deterministic, "_readmission_comparators", _fast_comp)
+    asyncio.run(deterministic._comparators_bounded(_run()))
+    assert recorded_spans[-1][0] == "comparators.pipeline"
+    assert recorded_spans[-1][1][-1] == {"outcome": routing.OUTCOME_VERIFIED, "rows": 1, "timed_out": False}
+
+    async def _slow_comp(*_a, **_kw):
+        await asyncio.sleep(0.2)
+        return [], None, [], [], routing.OUTCOME_VERIFIED_EMPTY, []
+
+    monkeypatch.setattr(deterministic, "_readmission_comparators", _slow_comp)
+    monkeypatch.setattr(deterministic, "COMPARATOR_BUDGET_S", 0.02)
+    rows, _p, _c, _passes, outcome, _fb = asyncio.run(deterministic._comparators_bounded(_run()))
+    assert rows == []
+    assert outcome == routing.OUTCOME_EXTRACTION_DEGRADED
+    assert recorded_spans[-1][0] == "comparators.pipeline"
+    assert recorded_spans[-1][1][-1]["timed_out"] is True
 

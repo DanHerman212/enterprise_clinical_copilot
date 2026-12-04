@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 GEMINI_MODEL = gateway.GEMINI_MODEL
 HELPER_MODEL = gateway.HELPER_MODEL
+FAST_COMMAND_MODEL = gateway.FAST_COMMAND_MODEL
 AGENT_MODEL = gateway.AGENT_MODEL
 GEMINI_MAX_OUTPUT_TOKENS = gateway.GEMINI_MAX_OUTPUT_TOKENS
 GEMINI_REASONING_EFFORT = gateway.GEMINI_REASONING_EFFORT
@@ -33,7 +34,10 @@ MODEL_MAX_ATTEMPTS = gateway.MODEL_MAX_ATTEMPTS
 CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
 CALL_PROFILE_LOW = gateway.CALL_PROFILE_LOW
 CALL_PROFILE_MINIMAL = gateway.CALL_PROFILE_MINIMAL
+CALL_PROFILE_ZERO = gateway.CALL_PROFILE_ZERO
 resolved_thinking_level = gateway.resolved_thinking_level
+
+FAST_COMMANDS: frozenset[str] = frozenset({"summarize", "meds", "labs"})
 
 FORMATTING_PROFILES: dict[str, str] = {
     "summarize": CALL_PROFILE_LOW,
@@ -49,6 +53,8 @@ def command_model_and_profile(
     """Return `(effective_model, call_profile)` for a command route."""
     key = str(wire or "")
     target = model or GEMINI_MODEL
+    if key in FAST_COMMANDS and target == GEMINI_MODEL:
+        return FAST_COMMAND_MODEL, CALL_PROFILE_ZERO
     return target, FORMATTING_PROFILES.get(key, CALL_PROFILE_DEFAULT)
 
 

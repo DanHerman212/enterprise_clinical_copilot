@@ -439,10 +439,31 @@ Return one JSON object and nothing else:
 Rules: the primary condition rather than a comorbidity; the disease rather than the symptom that led to it; when the diagnosis is a list, the acute condition the hospital course treats; never an empty condition when the record names one; anchor phrases specific enough to identify the condition (two words or more, or one specific disease or operation noun), and in the literature's vocabulary rather than the chart's."""
 
 
+_TARGET_PRIMARY_CAPS: tuple[tuple[str, int], ...] = (
+    ("discharge_diagnosis", 800),
+    ("major_procedure", 800),
+    ("admission_diagnosis", 800),
+    ("chief_complaint", 800),
+    ("brief_hospital_course", 600),
+)
+_TARGET_FALLBACK_CAP = 1200
+
+
 def literature_target_input(sections: dict | None, *, limit: int = 4000) -> str:
-    """The chart, as the target prompt reads it."""
-    blocks = [f"<{name}>\n{body}\n</{name}>" for name, text in (sections or {}).items()
-              if (body := " ".join(str(text or "").split())[:limit])]
+    """High-signal chart sections for condition/procedure target extraction."""
+    raw = sections or {}
+    blocks: list[str] = []
+    for name, section_cap in _TARGET_PRIMARY_CAPS:
+        if body := " ".join(str(raw.get(name) or "").split())[: min(section_cap, limit)]:
+            blocks.append(f"<{name}>\n{body}\n</{name}>")
+    if not blocks:
+        if body := " ".join(str(raw.get("discharge_summary") or "").split())[: min(_TARGET_FALLBACK_CAP, limit)]:
+            blocks.append(f"<discharge_summary>\n{body}\n</discharge_summary>")
+        else:
+            for name, text in raw.items():
+                if body := " ".join(str(text or "").split())[: min(_TARGET_FALLBACK_CAP, limit)]:
+                    blocks.append(f"<{name}>\n{body}\n</{name}>")
+                    break
     return "\n".join(["The discharge summary for this admission follows.", "", *blocks])
 
 

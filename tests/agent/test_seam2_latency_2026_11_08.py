@@ -13,15 +13,18 @@ import asyncio
 
 from langchain_core.messages import AIMessage
 
+from services.agent.engine import comparators
 from services.agent.engine import deterministic
+from services.agent.engine import gateway
 from services.agent.engine import graph
+from services.agent.engine import mcp_client
 from services.agent.engine import model as model_gateway
+from services.agent.engine import tool_executor
 from services.agent.postprocess.evidence_state import SessionEvidenceState
-from services.mcp import config
 
 HADM = 90000069
 
-CERVICAL = deterministic.ClinicalTarget(
+CERVICAL = comparators.ClinicalTarget(
     condition="cervical spondylotic myelopathy",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylotic myelopathy",),
@@ -61,15 +64,15 @@ def test_the_input_bound_is_five_and_the_reply_ceiling_is_the_client_default():
     reply ceiling is unchanged: five abstracts fit comfortably in the client default,
     which is what let the ceiling come back down from twice that.
     """
-    assert deterministic.MAX_EXTRACTION_CANDIDATES == 5
-    assert deterministic.COMPARATOR_REPLY_TOKENS == config.GEMINI_MAX_OUTPUT_TOKENS
+    assert comparators.MAX_EXTRACTION_CANDIDATES == 5
+    assert comparators.COMPARATOR_REPLY_TOKENS == gateway.GEMINI_MAX_OUTPUT_TOKENS
 
 
 def test_the_retry_over_halves_is_spent_only_on_a_reply_that_was_cut_off():
     """A withheld reply is the filter acting on the abstracts; halves cannot repair it."""
     llm = _Withheld(["SAFETY", "SAFETY", "SAFETY"])
 
-    rows, rejected, outcome = asyncio.run(deterministic._extract_pass(
+    rows, rejected, outcome = asyncio.run(comparators._extract_pass(
         llm, CERVICAL, [_abstract(str(index)) for index in range(4)], None))
 
     assert llm.calls == 1, "a withheld pool was retried in halves"
@@ -86,7 +89,7 @@ def test_the_retry_over_halves_is_spent_only_on_a_reply_that_was_cut_off():
 def test_a_malformed_reply_falls_back_to_the_chart_headers_before_the_retry():
     llm = _Text(["not json at all", "still not json"])
 
-    result = asyncio.run(deterministic.derive_target(llm, {
+    result = asyncio.run(comparators.derive_target(llm, {
         "discharge_diagnosis": "1. Cervical spondylosis with herniated nucleus pulposus.\n"
                                "2. Hypertension.",
     }))
@@ -102,7 +105,7 @@ def test_a_withheld_reply_still_pays_for_the_plainer_prompt():
     """The retry exists for exactly this: a filter acting on the elaborated wording."""
     llm = _Withheld(["SAFETY", "SAFETY"])
 
-    result = asyncio.run(deterministic.derive_target(llm, {
+    result = asyncio.run(comparators.derive_target(llm, {
         "discharge_diagnosis": "1. Cervical spondylosis.",
     }))
 
@@ -176,7 +179,7 @@ def test_the_replay_hands_back_the_record_it_built():
     # The same object `ask` used to hydrate a second time, so this is the equality it was
     # paying for on every turn.
     assert session == SessionEvidenceState.hydrate_from_calls(
-        HADM, [graph._presented_call(call) for call in calls])
+        HADM, [tool_executor.presented_call(call) for call in calls])
 
 
 def test_a_turn_with_no_admission_sinks_no_record():

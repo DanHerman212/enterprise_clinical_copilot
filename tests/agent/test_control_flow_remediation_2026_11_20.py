@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import graph
+from services.agent.engine import graph, mcp_client
 from services.agent.engine import model as model_gateway
 from services.agent.engine import prompts
 from services.agent.engine.mcp_client import MCPToolbox
@@ -355,8 +355,8 @@ PROFILE = {"hadm_id": HADM, "profile": {"admission_type": "Urgent (URGENT)"}}
 def test_the_profile_is_read_once_for_two_turns_of_one_admission():
     box = _ServedBox(PROFILE)
 
-    first = asyncio.run(admission_context.hydrate(box, HADM))
-    second = asyncio.run(admission_context.hydrate(box, HADM))
+    first, _ = asyncio.run(mcp_client.hydrate_admission_context(box, HADM))
+    second, _ = asyncio.run(mcp_client.hydrate_admission_context(box, HADM))
 
     assert first == second
     assert len(box.calls) == 1
@@ -365,20 +365,20 @@ def test_the_profile_is_read_once_for_two_turns_of_one_admission():
 def test_another_admission_never_shares_an_entry():
     box = _ServedBox(PROFILE)
 
-    asyncio.run(admission_context.hydrate(box, HADM))
-    asyncio.run(admission_context.hydrate(box, 90000069))
+    asyncio.run(mcp_client.hydrate_admission_context(box, HADM))
+    asyncio.run(mcp_client.hydrate_admission_context(box, 90000069))
 
     assert [arguments["hadm_id"] for _name, arguments in box.calls] == [HADM, 90000069]
 
 
 def test_an_expired_entry_is_read_again(monkeypatch):
     clock = {"now": 1000.0}
-    monkeypatch.setattr(admission_context, "_clock", lambda: clock["now"])
+    monkeypatch.setattr(mcp_client, "_clock", lambda: clock["now"])
     box = _ServedBox(PROFILE)
 
-    asyncio.run(admission_context.hydrate(box, HADM))
-    clock["now"] += admission_context.READ_CACHE_TTL_SECONDS + 1
-    asyncio.run(admission_context.hydrate(box, HADM))
+    asyncio.run(mcp_client.hydrate_admission_context(box, HADM))
+    clock["now"] += mcp_client.READ_CACHE_TTL_SECONDS + 1
+    asyncio.run(mcp_client.hydrate_admission_context(box, HADM))
 
     assert len(box.calls) == 2
 
@@ -387,33 +387,33 @@ def test_an_error_is_never_cached():
     """A transport failure pinned for five minutes would outlive the outage."""
     box = _ServedBox({"error": "unknown_patient", "message": "no row"})
 
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, "predict_readmission", {"hadm_id": HADM}, hadm_id=HADM))
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, "predict_readmission", {"hadm_id": HADM}, hadm_id=HADM))
 
     assert len(box.calls) == 2
-    assert admission_context.read_cache_size() == 0
+    assert mcp_client.read_cache_size() == 0
 
 
 def test_a_stub_toolbox_never_touches_the_cache():
     box = _StubBox(PROFILE)
 
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, admission_context.PROFILE_TOOL, {"hadm_id": HADM}, hadm_id=HADM))
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, admission_context.PROFILE_TOOL, {"hadm_id": HADM}, hadm_id=HADM))
 
     assert len(box.calls) == 2
-    assert admission_context.read_cache_size() == 0
+    assert mcp_client.read_cache_size() == 0
 
 
 def test_a_tool_outside_the_cacheable_set_is_always_read():
     box = _ServedBox({"articles": []})
 
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, "search_literature", {"query": "anticoagulation"}, hadm_id=HADM))
-    asyncio.run(admission_context.cached_read(
+    asyncio.run(mcp_client.cached_read(
         box, "search_literature", {"query": "anticoagulation"}, hadm_id=HADM))
 
     assert len(box.calls) == 2
@@ -421,12 +421,12 @@ def test_a_tool_outside_the_cacheable_set_is_always_read():
 
 def test_the_cache_is_bounded():
     box = _ServedBox({"passages": []})
-    for index in range(admission_context.READ_CACHE_MAX_ENTRIES + 5):
-        asyncio.run(admission_context.cached_read(
+    for index in range(mcp_client.READ_CACHE_MAX_ENTRIES + 5):
+        asyncio.run(mcp_client.cached_read(
             box, "rag_search", {"hadm_id": HADM, "query": f"query {index}"},
             hadm_id=HADM))
 
-    assert admission_context.read_cache_size() == admission_context.READ_CACHE_MAX_ENTRIES
+    assert mcp_client.read_cache_size() == mcp_client.READ_CACHE_MAX_ENTRIES
 
 
 # --------------------------------------------------------------------------------------

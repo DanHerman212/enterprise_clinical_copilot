@@ -37,9 +37,6 @@ PIPELINE_NAME = "rag-ingest"
 LOCATION = "us-east1"
 NOTES_TABLE = f"{PROJECT_ID}.mimiciv_note.discharge"
 SPLIT_TABLE = f"{PROJECT_ID}.readmission.analytics_dataset_encoded"
-PIPELINE_ROOT = os.environ.get(
-    "PIPELINE_ROOT", f"gs://{PROJECT_ID}-mlops/pipeline-root"
-)
 
 
 @dsl.pipeline(
@@ -152,19 +149,6 @@ def reuse_uri(project_id: str, corpus: str, fingerprint: str) -> str:
     )
 
 
-def _source_fingerprint(project_id: str, refs: tuple[str, str]) -> str:
-    """Fingerprint the source tables so KFP caching invalidates on data change.
-
-    KFP step caching keys on code + inputs, NOT table contents (ECC-70): without
-    this, a re-submission after the source tables change would silently reuse
-    stale chunks/embeddings and build an index that does not match the data.
-    Folding each table's modified time + row count into the chunk_notes input
-    makes a data change re-run the DAG. The same value names the reuse path, so
-    the definition is shared with the standalone driver rather than copied.
-    """
-    return source_fingerprint(project_id, tuple(refs))
-
-
 def submit() -> None:
     """Compile and submit the pipeline to Vertex AI Pipelines.
 
@@ -176,7 +160,7 @@ def submit() -> None:
     cfg = load_rag_config()
     # Computed once and used twice: as the chunk step's cache key, and as the
     # key of the reuse path, so both name the same version of the data.
-    fingerprint = _source_fingerprint(
+    fingerprint = source_fingerprint(
         cfg.project, (cfg.corpus.notes_table_ref, cfg.corpus.split_table_ref)
     )
 

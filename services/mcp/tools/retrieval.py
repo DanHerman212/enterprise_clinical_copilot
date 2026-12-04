@@ -17,6 +17,7 @@ from google.api_core import exceptions as google_exceptions
 from pydantic import Field
 
 from services.mcp.dependencies.features import FeatureSource, get_feature_source
+from services.mcp.dependencies.features.bigquery_source import _cache_ttl_seconds
 from services.mcp.retrieval.chunking import (
     DEFAULT_MAX_CHARS,
     DEFAULT_PACK_TO,
@@ -113,14 +114,6 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _cache_ttl_seconds() -> float:
-    raw = os.environ.get("MCP_DATA_CACHE_TTL_SECONDS", "300")
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        return 300.0
-
-
 def clear_caches() -> None:
     """Clear in-memory note and BigQuery client caches (used across unit tests)."""
     global _BQ_CLIENT
@@ -140,7 +133,7 @@ def _lookup_index_endpoint() -> Any:
             return sdk.MatchingEngineIndexEndpoint(ep.resource_name)
     raise RuntimeError(
         f"No index endpoint with display_name={INDEX_ENDPOINT_NAME!r} "
-        f"in {PROJECT}/{LOCATION}. Redeploy with scripts/deploy_index.py."
+        f"in {PROJECT}/{LOCATION}. Redeploy with scripts/agent/deploy_index.py."
     )
 
 
@@ -526,7 +519,7 @@ def _search(
         return _error(hadm_id, "bad_request", "hadm_id must be a positive integer")
     if not query or not query.strip():
         return _error(hadm_id, "bad_request", "query must be non-empty")
-    if not (TOP_K_MIN <= top_k <= TOP_K_MAX):
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or not (TOP_K_MIN <= top_k <= TOP_K_MAX):
         return _error(
             hadm_id,
             "bad_request",

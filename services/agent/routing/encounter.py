@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 from typing import Any
 
 OUTPATIENT = "outpatient"
 INPATIENT = "inpatient"
-
-_CURRENT: ContextVar[str | None] = ContextVar("encounter_type", default=None)
 
 
 def classify(profile: Any) -> str | None:
@@ -32,21 +29,24 @@ def is_outpatient(value: str | None) -> bool | None:
     return None
 
 
-def set_current(value: str | None) -> None:
-    """Record the encounter type for the rest of this turn."""
-    _CURRENT.set(value)
+def from_context(admission_context: str | None) -> str | None:
+    """Infer encounter type from a rendered `<admission_metadata>` block, or None."""
+    for line in str(admission_context or "").splitlines():
+        stripped = line.strip().lower()
+        if not stripped.startswith("- "):
+            continue
+        body = stripped[2:]
+        for prefix in ("encounter_type:", "encounter:"):
+            if body.startswith(prefix):
+                stated = body[len(prefix):].strip()
+                if stated.startswith(OUTPATIENT):
+                    return OUTPATIENT
+                if stated.startswith(INPATIENT):
+                    return INPATIENT
+    return None
 
 
-def current() -> str | None:
-    """The encounter type of the turn being served, or None when it was not stated."""
-    return _CURRENT.get()
+def states_inpatient_fields(encounter_type: str | None = None) -> bool:
+    """Whether an encounter of this type may state stay-shaped fields at all."""
+    return is_outpatient(encounter_type) is not True
 
-
-def current_is_outpatient() -> bool | None:
-    """`is_outpatient` for the turn being served."""
-    return is_outpatient(_CURRENT.get())
-
-
-def states_inpatient_fields() -> bool:
-    """Whether this turn may state stay-shaped fields at all."""
-    return current_is_outpatient() is not True

@@ -22,11 +22,12 @@ And `dev_t2_02`'s mis-graded sentence was a plan reported as a completed admissi
 
 from __future__ import annotations
 
-from services.agent.engine import prompts
+from services.agent.engine import gateway, prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations
 from services.agent.presentation.a2ui import compose_presentation
-from services.mcp.config import GEMINI_SAFETY_THRESHOLDS
+
+GEMINI_SAFETY_THRESHOLDS = gateway.GEMINI_SAFETY_THRESHOLDS
 
 #: `dev_t1_06` turn 1, the raw generation from trace `e1aae61ae86d610455ffa091209d8b5d`
 #: before anything settled it.

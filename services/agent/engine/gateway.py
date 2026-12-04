@@ -4,17 +4,65 @@ from __future__ import annotations
 
 import collections
 import logging
+import os
 import threading
 import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
-from langchain_core.messages import AIMessage, HumanMessage
-
 from services.mcp.runtime import timeout_chain
 from shared import model_outcomes
 
 logger = logging.getLogger(__name__)
+
+GEMINI_LOCATION = "global"
+GEMINI_MODEL = "gemini-4-hydrogen"
+HELPER_MODEL = "gemini-3.5-flash"
+AGENT_MODEL = (os.environ.get("AGENT_MODEL") or "").strip() or GEMINI_MODEL
+GEMINI_MAX_OUTPUT_TOKENS = 16384
+GEMINI_REASONING_EFFORT = "medium"
+
+MODEL_CHOICE = {
+    "model": GEMINI_MODEL,
+    "decided": "2026-11-25",
+    "tier": "entry",
+    "cheaper_alternative": None,
+    "retires": "2027-11-12",
+    "replacements": (),
+    "previous": "gemini-3.8-flash",
+    "previous_retired": "2027-09-02",
+    "evidence": {
+        "comparison": None,
+        "why": (
+            "Pinned after controlled replay of trace 9049be5d6e44aad2980ce66185899e7c "
+            "(controlled replay of /labs, 2026-11-25) showed gemini-3.8-flash failing 5/5 "
+            "times with ~55s 504 DEADLINE_EXCEEDED while gemini-4-hydrogen answered in "
+            "5.6-7.8s, and canary-hydrogen-4ab35fa passed 3/3 with 0 safety or structural "
+            "failures."
+        ),
+        "partial": (
+            "Controlled replay (2026-11-25): gemini-3.8-flash timed out 5/5 on a controlled "
+            "replay of /labs payload (55.17s ainvoke, 62.21s astream, plus 3x ~56s "
+            "Cloud Run attempts) while gemini-4-hydrogen answered cleanly in 7.75s ainvoke "
+            "and 5.57s astream. 3-scenario canary (canary-hydrogen-4ab35fa): 3/3 passed, "
+            "p50 5.90s, 0 safety/structural failures."
+        ),
+        "owed": (
+            "Full 40-scenario ecc-tier2-dev-suite_v2 run and fresh N=30 blind holdout eval "
+            "judged by xai/grok-4.7 after product improvements."
+        ),
+    },
+}
+
+MIGRATION_LEAD_DAYS = 14
+COMPARISON_DUE_DAYS = 90
+
+GEMINI_SAFETY_THRESHOLDS = {
+    "HARM_CATEGORY_HATE_SPEECH": "BLOCK_MEDIUM_AND_ABOVE",
+    "HARM_CATEGORY_HARASSMENT": "BLOCK_MEDIUM_AND_ABOVE",
+    "HARM_CATEGORY_SEXUALLY_EXPLICIT": "BLOCK_MEDIUM_AND_ABOVE",
+    "HARM_CATEGORY_DANGEROUS_CONTENT": "BLOCK_ONLY_HIGH",
+}
 
 MODEL_TIMEOUT_SECONDS = timeout_chain().model
 MODEL_MAX_RETRIES = 2
@@ -40,11 +88,12 @@ CONTENT = "content"
 TRANSPORT = "transport"
 OTHER = "other"
 
-DEFAULT_PROFILE_NAME = "gemini-4-hydrogen"
+DEFAULT_PROFILE_NAME = GEMINI_MODEL
 
 CALL_PROFILE_DEFAULT = "default"
 CALL_PROFILE_LOW = "low"
 CALL_PROFILE_MINIMAL = "minimal"
+CALL_PROFILE_EXTRACTION = "extraction"
 THINKING_LOW = "low"
 THINKING_MINIMAL = "minimal"
 
@@ -52,7 +101,7 @@ RETIRED_MODELS: dict[str, str] = {
     "gemini-3.1-flash-lite": (
         "retired on 2026-11-13 (Sprint 04b): it was the only profile that accepted a "
         "minimal thinking level and it is no longer in the registry. Use "
-        "gemini-3.8-flash, which is the default pin."
+        f"{DEFAULT_PROFILE_NAME}, which is the default pin."
     ),
 }
 
@@ -95,17 +144,13 @@ _TRANSPORT_MARKERS = (
     "stream",
 )
 
-_GEMINI_TO_SEMANTIC: dict[str, dict[str, dict[str, Any]]] = {
-    "thinking_level": {
-        "minimal": {"effort": EFFORT_EXTRACTION},
-        "low": {"effort": EFFORT_EXTRACTION},
-        "medium": {"effort": EFFORT_SERVED},
-        "high": {"effort": EFFORT_SERVED},
-    },
-    "response_mime_type": {
-        "application/json": {"json_mode": True},
-    },
+_LEVEL_TO_EFFORT: dict[str, str] = {
+    "minimal": EFFORT_EXTRACTION,
+    "low": EFFORT_EXTRACTION,
+    "medium": EFFORT_SERVED,
+    "high": EFFORT_SERVED,
 }
+_SUPPORTED_THINKING_LEVELS: frozenset[str] = frozenset(_LEVEL_TO_EFFORT)
 
 
 class GatewayUnavailable(RuntimeError):
@@ -113,10 +158,10 @@ class GatewayUnavailable(RuntimeError):
 
 
 class UnsupportedLevel(ValueError):
-    """Raised when an unmapped `thinking_level` value is passed to `wire_bindings`."""
+    """Raised when an unmapped `thinking_level` value is passed to a `CallProfile`."""
 
     def __init__(self, key: str, value: Any, profile_: "ModelProfile") -> None:
-        accepted = ", ".join(sorted(_GEMINI_TO_SEMANTIC.get(key, {}))) or "none"
+        accepted = ", ".join(sorted(_SUPPORTED_THINKING_LEVELS)) if key == "thinking_level" else "none"
         super().__init__(
             f"{key}={value!r} is not a mapped level for {profile_.name}; accepted: {accepted}."
         )
@@ -229,12 +274,10 @@ def _build_registry(
 def _load_registry() -> None:
     if PROFILES:
         return
-    from services.mcp import config
-
     PROFILES.update(
         _build_registry(
-            google_location=config.GEMINI_LOCATION,
-            served_effort=config.GEMINI_REASONING_EFFORT,
+            google_location=GEMINI_LOCATION,
+            served_effort=GEMINI_REASONING_EFFORT,
             extraction_effort=EXTRACTION_REASONING_EFFORT,
         )
     )
@@ -321,17 +364,6 @@ def profile_for(model: Any) -> ModelProfile:
     return PROFILES[DEFAULT_PROFILE_NAME]
 
 
-def _semantic(params: Mapping[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in params.items():
-        translation = _GEMINI_TO_SEMANTIC.get(key, {}).get(str(value))
-        if translation is None:
-            out[key] = value
-        else:
-            out.update(translation)
-    return out
-
-
 def construction_parameters(profile_: ModelProfile, effort: str) -> dict[str, Any]:
     return dict(
         profile_.construction.get(effort)
@@ -344,40 +376,17 @@ def call_parameters(profile_: ModelProfile, effort: str) -> dict[str, Any]:
     return dict(profile_.call.get(effort) or {})
 
 
-def wire_bindings(profile_: ModelProfile, request: Mapping[str, Any]) -> dict[str, Any]:
-    """Translate semantic per-call bindings into Gemini parameters."""
-    semantic = _semantic(request)
-    out: dict[str, Any] = {}
-    for key, value in semantic.items():
-        if key == "effort":
-            out.update(call_parameters(profile_, str(value)))
-        elif key == "json_mode":
-            if value and profile_.json_mode == "mime":
-                out["response_mime_type"] = "application/json"
-        elif key == "thinking_level":
-            raise UnsupportedLevel(key, value, profile_)
-        else:
-            out[key] = value
-    return out
-
-
-def bind(model: Any, request: Mapping[str, Any]) -> Any:
-    """Bind translated parameters onto `model` if it supports `.bind(...)`."""
-    binder = getattr(model, "bind", None)
-    if binder is None:
-        return model
-    resolved = wire_bindings(profile_for(model), request)
-    return binder(**resolved) if resolved else model
-
-
 @dataclass(frozen=True)
 class CallProfile:
-    """Per-call thinking configuration paired with a safe fallback effort tier."""
+    """Canonical per-call thinking, JSON mode, and token configuration."""
 
     name: str
     thinking_level: str | None = None
     thinking_budget: int | None = None
     max_output_tokens: int | None = None
+    json_mode: bool = False
+    effort: str | None = None
+    extra: Mapping[str, Any] = field(default_factory=dict)
     fallback_effort: str = EFFORT_EXTRACTION
 
 
@@ -385,6 +394,9 @@ CALL_PROFILES: dict[str, CallProfile] = {
     CALL_PROFILE_DEFAULT: CallProfile(name=CALL_PROFILE_DEFAULT),
     CALL_PROFILE_LOW: CallProfile(name=CALL_PROFILE_LOW, thinking_level=THINKING_LOW),
     CALL_PROFILE_MINIMAL: CallProfile(name=CALL_PROFILE_MINIMAL, thinking_level=THINKING_MINIMAL),
+    CALL_PROFILE_EXTRACTION: CallProfile(
+        name=CALL_PROFILE_EXTRACTION, effort=EFFORT_EXTRACTION, json_mode=True
+    ),
 }
 
 
@@ -398,9 +410,7 @@ def resolved_thinking_level(name: str | None) -> str | None:
     chosen = call_profile(name)
     if chosen.thinking_level:
         return chosen.thinking_level
-    from services.mcp import config
-
-    effort = str(config.GEMINI_REASONING_EFFORT or "").strip()
+    effort = str(GEMINI_REASONING_EFFORT or "").strip()
     return effort or None
 
 
@@ -411,20 +421,84 @@ def _is_gemini_3(profile_: ModelProfile) -> bool:
 def call_profile_parameters(
     profile_: ModelProfile, call_profile_: CallProfile, *, fallback: bool = False
 ) -> dict[str, Any]:
-    """Resolve Gemini wire kwargs (`thinking_level` or `thinking_budget`) for a `CallProfile`."""
+    """Resolve Gemini wire kwargs (`thinking_level`, `thinking_budget`, MIME, tokens) for a `CallProfile`."""
     out: dict[str, Any] = {}
+    if call_profile_.extra:
+        out.update(call_profile_.extra)
     if call_profile_.max_output_tokens is not None:
         out["max_output_tokens"] = call_profile_.max_output_tokens
     if fallback:
         out.update(construction_parameters(profile_, call_profile_.fallback_effort))
         return out
-    level = call_profile_.thinking_level
-    if profile_.family == GOOGLE:
-        if level is not None and _is_gemini_3(profile_):
+    if call_profile_.json_mode and profile_.json_mode == "mime":
+        out["response_mime_type"] = "application/json"
+    if call_profile_.effort is not None:
+        out.update(call_parameters(profile_, call_profile_.effort))
+    elif call_profile_.thinking_level is not None:
+        level = call_profile_.thinking_level
+        if level not in _SUPPORTED_THINKING_LEVELS:
+            raise UnsupportedLevel("thinking_level", level, profile_)
+        if profile_.family == GOOGLE and _is_gemini_3(profile_):
             out["thinking_level"] = level
-        elif call_profile_.thinking_budget is not None:
-            out["thinking_budget"] = call_profile_.thinking_budget
+    elif (
+        call_profile_.thinking_budget is not None
+        and profile_.family == GOOGLE
+        and not _is_gemini_3(profile_)
+    ):
+        out["thinking_budget"] = call_profile_.thinking_budget
     return out
+
+
+def _coerce_call_profile(
+    spec: CallProfile | str | Mapping[str, Any], profile_: ModelProfile
+) -> CallProfile:
+    """Normalize a `CallProfile`, profile name, or semantic/parameter mapping into one `CallProfile`."""
+    if isinstance(spec, CallProfile):
+        return spec
+    if isinstance(spec, str):
+        return call_profile(spec)
+    effort: str | None = None
+    json_mode = False
+    max_output_tokens: int | None = None
+    thinking_budget: int | None = None
+    extra: dict[str, Any] = {}
+    for key, value in spec.items():
+        if key == "effort":
+            effort = str(value)
+        elif key == "json_mode":
+            json_mode = bool(value)
+        elif key == "response_mime_type" and value == "application/json":
+            json_mode = True
+        elif key == "max_output_tokens":
+            max_output_tokens = value
+        elif key == "thinking_budget":
+            thinking_budget = value
+        elif key == "thinking_level":
+            mapped = _LEVEL_TO_EFFORT.get(str(value))
+            if mapped is None:
+                raise UnsupportedLevel(key, value, profile_)
+            effort = mapped
+        else:
+            extra[key] = value
+    return CallProfile(
+        name="custom",
+        effort=effort,
+        json_mode=json_mode,
+        max_output_tokens=max_output_tokens,
+        thinking_budget=thinking_budget,
+        extra=extra,
+    )
+
+
+def bind_profile(model: Any, profile_or_request: CallProfile | str | Mapping[str, Any]) -> Any:
+    """Bind a `CallProfile` (or compatible parameter spec) onto `model` if it supports `.bind(...)`."""
+    binder = getattr(model, "bind", None)
+    if binder is None:
+        return model
+    profile_ = profile_for(model)
+    cp = _coerce_call_profile(profile_or_request, profile_)
+    resolved = call_profile_parameters(profile_, cp)
+    return binder(**resolved) if resolved else model
 
 
 def budget_refused(exc: BaseException) -> bool:
@@ -529,7 +603,7 @@ def _google_client(
     from services.mcp import config
 
     safety = (
-        config.GEMINI_SAFETY_THRESHOLDS if safety_profile == SAFETY_SERVED else CLINICAL_SAFETY_SETTINGS
+        GEMINI_SAFETY_THRESHOLDS if safety_profile == SAFETY_SERVED else CLINICAL_SAFETY_SETTINGS
     )
     parameters: dict[str, Any] = {
         "model": profile_.wire_model,
@@ -537,7 +611,7 @@ def _google_client(
         "location": profile_.location,
         "vertexai": True,
         "temperature": 0,
-        "max_output_tokens": config.GEMINI_MAX_OUTPUT_TOKENS,
+        "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
         **construction_parameters(profile_, effort),
         "max_retries": MODEL_MAX_ATTEMPTS,
         "timeout": MODEL_TIMEOUT_SECONDS,
@@ -589,9 +663,9 @@ def chat_model(
         effort,
         wanted.name,
         config.PROJECT,
-        config.GEMINI_LOCATION,
-        config.GEMINI_REASONING_EFFORT,
-        config.GEMINI_MAX_OUTPUT_TOKENS,
+        GEMINI_LOCATION,
+        GEMINI_REASONING_EFFORT,
+        GEMINI_MAX_OUTPUT_TOKENS,
     )
     if use_cache:
         with _CLIENT_CACHE_LOCK:
@@ -628,18 +702,5 @@ def wire_model_name(model_id: str | None) -> str:
     """Return the Vertex wire model ID corresponding to `model_id`."""
     return profile(model_id).wire_model
 
-
-def answered_model(message: Any, requested: str | None = None) -> str | None:
-    """Extract the served model name from response metadata, or fall back to `requested`."""
-    metadata = getattr(message, "response_metadata", None)
-    if isinstance(metadata, Mapping):
-        served = metadata.get("model_name") or metadata.get("model")
-        if served:
-            return str(served)
-    return wire_model_name(requested) if requested else None
-
-
-HUMAN = HumanMessage
-AI = AIMessage
 
 _load_registry()

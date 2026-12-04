@@ -31,6 +31,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from services.agent.engine import deterministic
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
+from services.agent.engine import prompts
 from services.agent.engine.deterministic import run_command
 from services.agent.postprocess import citations
 from services.agent.routing import encounter, routing
@@ -248,12 +249,12 @@ MANIFEST = (
 
 def _run(hadm_id: int, *, admission_context: str = ""):
     used = _RecordingModel()
-    encounter.set_current(encounter.INPATIENT)
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: used):
         state = asyncio.run(run_command(
             _PassageToolbox(), routing.command_for("summarize"), hadm_id,
             question="/ehr", model="test-model",
             admission_context=admission_context,
+            encounter_type=encounter.INPATIENT,
         ))
     return state, used
 
@@ -287,7 +288,7 @@ def test_a_turn_with_no_manifest_adds_no_block():
 
 def test_the_prompt_carries_the_rule_that_resolves_the_two_statements():
     """A block nobody is told to prefer is two facts in a window and no instruction."""
-    instruction = deterministic.formatting_for("summarize")
+    instruction = prompts.formatting_for("summarize")
 
     assert "discharge_location" in instruction
     assert "earlier encounter" in instruction.lower()
@@ -295,10 +296,8 @@ def test_the_prompt_carries_the_rule_that_resolves_the_two_statements():
 
 def test_the_block_is_rendered_by_the_same_function_the_free_text_path_uses():
     """One renderer, so the two paths cannot be shown different manifests."""
-    encounter.set_current(encounter.INPATIENT)
-
-    assert graph._context_block(MANIFEST, 90000015) == deterministic._context_block(
-        MANIFEST, 90000015)
+    assert graph._working_context_block(MANIFEST, encounter.INPATIENT) == deterministic._context_block(
+        MANIFEST, 90000015, is_outpatient=False).strip()
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import prompts
 from services.agent.routing import admission_context  # noqa: F401  (import side effect)
@@ -122,7 +123,7 @@ _DISPERSE_SENTENCE = (
 
 
 def _target():
-    return deterministic.ClinicalTarget(
+    return comparators.ClinicalTarget(
         condition="ischemic stroke", procedure="", anchors=(), patient_age=None,
         patient_sex="",
     )
@@ -158,11 +159,11 @@ def test_the_standard_deviation_is_refused_and_the_mean_is_kept():
     """`10.66%±6.87%` states one rate. Both figures are printed, so membership is not enough."""
     articles = {"34763470": _article()}
 
-    kept, reason = deterministic.verify_comparator(_row("6.87%"), articles, _target())
+    kept, reason = comparators.verify_comparator(_row("6.87%"), articles, _target())
     assert kept is None, "the standard deviation is not a cohort rate"
     assert "6.87%" in reason and "dispersion" in reason
 
-    kept_mean, reason_mean = deterministic.verify_comparator(
+    kept_mean, reason_mean = comparators.verify_comparator(
         _row("10.66%"), articles, _target())
     assert reason_mean == ""
     assert kept_mean is not None
@@ -183,7 +184,7 @@ def test_every_spelling_of_a_dispersion_is_refused(written):
     articles = {"34763470": _article(written)}
     row = {**_row("6.87%"), "rate_sentence": written}
 
-    kept, reason = deterministic.verify_comparator(row, articles, _target())
+    kept, reason = comparators.verify_comparator(row, articles, _target())
 
     assert kept is None, written
     assert "dispersion" in reason
@@ -194,7 +195,7 @@ def test_a_two_figure_rate_carrying_a_dispersion_term_is_refused():
     articles = {"34763470": _article(sentence)}
     row = {**_row("10.66% to 6.87%"), "rate_sentence": sentence}
 
-    kept, reason = deterministic.verify_comparator(row, articles, _target())
+    kept, reason = comparators.verify_comparator(row, articles, _target())
 
     assert kept is None
     assert "dispersion" in reason
@@ -207,7 +208,7 @@ def test_a_rate_the_sentence_really_reports_is_still_kept():
     articles = {"34763470": _article(sentence)}
     row = {**_row("6.87%"), "rate_sentence": sentence}
 
-    kept, reason = deterministic.verify_comparator(row, articles, _target())
+    kept, reason = comparators.verify_comparator(row, articles, _target())
 
     assert reason == "", reason
     assert kept is not None
@@ -273,9 +274,9 @@ def test_the_chart_spoke_forbids_a_hybrid_clinic_name():
     text = " ".join(prompts.CHART_SPOKE.split())
 
     assert "TWO CLINIC NAMES THAT SHARE WORDS ARE STILL TWO CLINICS" in text
-    assert '"Transplant Clinic at ABCD"' in text
-    assert '"Renal Transplant Clinic"' in text
-    assert "dev_d5_fup_01" in text
+    assert '"Cardiology Clinic"' in text
+    assert '"Heart Failure Cardiology Clinic"' in text
+    assert "Write each clinic's exact name as its own sentence gives it" in text
 
 
 def test_the_briefing_rule_requires_both_markers_on_a_deferred_finding():

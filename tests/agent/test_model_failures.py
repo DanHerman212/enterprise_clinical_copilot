@@ -394,7 +394,7 @@ def test_agent_node_recovers_from_malformed_function_call(monkeypatch):
     # Case 1: retry on bound model succeeds
     llm_retry_ok = _ScriptedBaseLLM([malformed, recovered], recovered)
     monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: llm_retry_ok)
-    compiled = ag.build_graph(box, wants_literature=True, follow_up_declared=True, question="What else?")
+    compiled = ag.build_graph(box, ag.GraphConfig(wants_literature=True, follow_up_declared=True, question="What else?"))
     state_ok = asyncio.run(compiled.ainvoke({
         "messages": [HumanMessage(content="What else does literature report?")],
         "tool_calls": [], "replayed_tool_calls": [], "tool_attempts": 0,
@@ -408,7 +408,7 @@ def test_agent_node_recovers_from_malformed_function_call(monkeypatch):
     # with prose-only instructions (never telling an unbound model to call search_literature).
     llm_fallback = _ScriptedBaseLLM([malformed, malformed], recovered)
     monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: llm_fallback)
-    compiled2 = ag.build_graph(box, wants_literature=True, follow_up_declared=True, question="What else?")
+    compiled2 = ag.build_graph(box, ag.GraphConfig(wants_literature=True, follow_up_declared=True, question="What else?"))
     state_fb = asyncio.run(compiled2.ainvoke({
         "messages": [HumanMessage(content="What else does literature report?")],
         "tool_calls": [], "replayed_tool_calls": [], "tool_attempts": 0,
@@ -424,7 +424,7 @@ def test_agent_node_recovers_from_malformed_function_call(monkeypatch):
     # -> retries unbound once with prose-only guidance instead of failing.
     llm_unbound = _ScriptedBaseLLM([], [malformed, recovered])
     monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: llm_unbound)
-    compiled3 = ag.build_graph(box, wants_literature=True, follow_up_declared=True, question="What else?")
+    compiled3 = ag.build_graph(box, ag.GraphConfig(wants_literature=True, follow_up_declared=True, question="What else?"))
     state_unbound = asyncio.run(compiled3.ainvoke({
         "messages": [HumanMessage(content="What else does literature report?")],
         "tool_calls": [], "replayed_tool_calls": [], "tool_attempts": ag.MAX_TOOL_CALLS_PER_TURN,

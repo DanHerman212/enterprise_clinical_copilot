@@ -16,7 +16,7 @@ import asyncio
 
 import pytest
 
-from services.agent.engine.mcp_client import _render_tool_result
+from services.agent.engine.tool_executor import render_tool_result as _render_tool_result
 from services.agent.engine.prompts import SYSTEM_PROMPT
 from services.agent.postprocess import followups
 from services.agent.routing import admission_context, routing

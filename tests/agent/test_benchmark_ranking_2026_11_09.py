@@ -35,7 +35,7 @@ import json
 
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import deterministic
+from services.agent.engine import comparators
 from services.mcp.tools import literature
 
 # --------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ RECORDS = {
     },
 }
 
-HIP = deterministic.ClinicalTarget(
+HIP = comparators.ClinicalTarget(
     condition="displaced femoral neck fracture",
     procedure="hemiarthroplasty",
     anchors=("femoral neck fracture", "hip fracture"),
@@ -167,7 +167,7 @@ HIP = deterministic.ClinicalTarget(
     patient_sex="F",
 )
 
-CERVICAL = deterministic.ClinicalTarget(
+CERVICAL = comparators.ClinicalTarget(
     condition="cervical spondylotic myelopathy",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylotic myelopathy",),
@@ -180,7 +180,7 @@ def _article(pmid: str, **overrides) -> dict:
     return {**{"pmid": pmid, **RECORDS[pmid]}, **overrides}
 
 
-def _score(pmid: str, target: deterministic.ClinicalTarget) -> dict:
+def _score(pmid: str, target: comparators.ClinicalTarget) -> dict:
     return literature.score_benchmark_candidate(
         _article(pmid), condition=target.condition, anchors=target.anchors)
 
@@ -403,7 +403,7 @@ def test_the_extraction_is_given_the_rate_bearing_abstracts_and_the_cohort_sizes
     async def search(terms, wide):
         return {"query": "strict", "articles": pool}
 
-    asyncio.run(deterministic.extract_comparators(llm, CERVICAL, search=search))
+    asyncio.run(comparators.extract_comparators(llm, CERVICAL, search=search))
 
     prompt = llm.prompts[0]
     assert prompt.index('pmid="31609801"') < prompt.index('pmid="38504222"'), (
@@ -432,7 +432,7 @@ def test_verified_rows_are_ordered_by_evidence_and_not_by_the_models_proposal_or
     async def search(terms, wide):
         return {"query": "strict", "articles": pool}
 
-    result = asyncio.run(deterministic.extract_comparators(llm, CERVICAL, search=search))
+    result = asyncio.run(comparators.extract_comparators(llm, CERVICAL, search=search))
 
     assert [row["pmid"] for row in result.rows] == ["31609801", "38504222"]
     assert result.rows[0]["reported_rate"] == "3.4%"
@@ -486,7 +486,7 @@ def test_the_agent_uses_the_tools_ranking_when_it_arrives():
     async def search(terms, wide):
         return {"query": "strict", "articles": pool}
 
-    pass_ = asyncio.run(deterministic.candidate_pass(search, CERVICAL))
+    pass_ = asyncio.run(comparators.candidate_pass(search, CERVICAL))
 
     assert [article["pmid"] for article in pass_.aligned] == ["31609801", "38504222"]
 
@@ -499,6 +499,6 @@ def test_a_row_whose_record_is_missing_still_verifies_and_sorts_last():
          "rank_score": 80.28, "has_readmission_rate_sentence": True},
     ]
 
-    ordered = deterministic._by_evidence_scale(rows)
+    ordered = comparators._by_evidence_scale(rows)
 
     assert [row["pmid"] for row in ordered] == ["31609801", "99999999"]

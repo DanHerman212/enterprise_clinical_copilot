@@ -18,7 +18,7 @@ import asyncio
 import json
 
 from services.agent.engine import graph
-from services.agent.engine.mcp_client import _presented_call
+from services.agent.engine.tool_executor import presented_call as _presented_call
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 
 

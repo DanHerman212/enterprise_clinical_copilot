@@ -8,10 +8,10 @@ from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
     RESULT_KEPT_TOOLS,
     AgentRequestError,
-    AgentResponseError,
     parse_agent_request,
     validate_agent_success,
 )
+from shared.errors import AgentResponseError
 # The internal trace record is `engine`'s type, not part of the wire contract: the
 # re-export through `ingress.contracts` was removed on 2026-10-29 because it made the
 # HTTP layer depend on the engine for a name it never used.
@@ -367,6 +367,7 @@ def _success_payload():
     return {
         "question": "Assess risk.",
         "answer": "The estimate is below threshold.",
+        "verified": True,
         "guardrail_flags": [],
         "tool_calls": [{
             "name": "predict_readmission",
@@ -375,12 +376,20 @@ def _success_payload():
             "derivable": False,
         }],
         "a2ui": None,
+        "command": None,
+        "routed_to": None,
         "sources": [{"cite": 1, "section": "discharge_medications",
                      "text": "warfarin 4 mg QD", "query": "medications"}],
-        "model": "gemini-2.5-flash",
+        "citation_map": {"1": 1},
+        "literature": None,
+        "model": "gemini-4-hydrogen",
         "code_revision": "rev-1",
         "langfuse_trace_id": "a84f7e9903ab13d86b6ee075f2a91f60",
         "mcp_transport": "http",
+        "follow_ups": [],
+        "scope": "patient_record",
+        "references": [],
+        "steps": [],
     }
 
 
@@ -388,6 +397,18 @@ def test_validate_agent_success_accepts_complete_payload():
     payload = _success_payload()
 
     assert validate_agent_success(payload) is payload
+
+
+@pytest.mark.parametrize("field", [
+    "verified", "command", "routed_to", "citation_map", "literature",
+    "follow_ups", "scope", "references", "steps",
+])
+def test_validate_agent_success_requires_all_emitted_fields(field):
+    payload = _success_payload()
+    del payload[field]
+
+    with pytest.raises(AgentResponseError):
+        validate_agent_success(payload)
 
 
 def test_validate_agent_success_rejects_empty_answer():

@@ -19,7 +19,7 @@ from services.agent.postprocess.citations import (
     collapse_repeated_citations,
     drop_unknown_markers,
     enforce_citations,
-    renumber_citations,
+    normalise_carets,
 )
 
 # The three records from the live turn of 2026-10-30, in the order the model wrote them.
@@ -124,7 +124,7 @@ class TestTheGroupedFormIsStillOneMarkerToTheRenumberer:
         """
         answer = f"Two trials agree.{GROUPED}"
 
-        assert renumber_citations(answer) == answer
+        assert drop_unknown_markers(normalise_carets(answer)) == answer
 
 
 class TestAGroupedBadgeSurvivesSettlement:

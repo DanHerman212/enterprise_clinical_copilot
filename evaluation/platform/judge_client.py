@@ -25,9 +25,9 @@ of those rules was learned from a live failure:
   * Every attempt's token usage is kept, because a judge that retried was paid for
     twice and a run's grading cost has to say so.
 
-`PROJECT`, `JUDGE_MODEL`, `JUDGE_LOCATION` and `JUDGE_REASONING_EFFORT` come from
-`services.mcp.config`, which is where this deployment's project and models are declared.
-They are not agent code and carry no clinical behaviour.
+`JUDGE_MODEL`, `JUDGE_LOCATION` and `JUDGE_REASONING_EFFORT` are pinned in this
+module so the evaluation harness owns its own judge configuration independently of
+`services.mcp.config`. They are not agent code and carry no clinical behaviour.
 """
 
 from __future__ import annotations
@@ -41,12 +41,10 @@ from typing import Any
 
 from evaluation.platform import pricing
 from evaluation.platform.schemas import DIMENSIONS, PASS_DIMENSIONS, pass_dimensions_for
-from services.mcp.config import (  # noqa: F401
-    JUDGE_LOCATION,
-    JUDGE_MODEL,
-    JUDGE_REASONING_EFFORT,
-    PROJECT,
-)
+
+JUDGE_MODEL = "meta/muse-spark-1.3"
+JUDGE_LOCATION = os.environ.get("VERTEX_JUDGE_LOCATION") or "global"
+JUDGE_REASONING_EFFORT = (os.environ.get("JUDGE_REASONING_EFFORT") or "").strip() or "medium"
 
 #: The per-attempt ceiling, read at call time so a retry pass can raise it.
 _DEFAULT_JUDGE_TIMEOUT_SECONDS = 150

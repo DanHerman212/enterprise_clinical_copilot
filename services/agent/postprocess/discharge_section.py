@@ -6,6 +6,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from services.agent.postprocess import citations
+from services.mcp.retrieval import sections
 
 DISCHARGE_LABEL = "**Discharge plan & medications.**"
 
@@ -22,61 +23,7 @@ DISCHARGE_SECTIONS: frozenset[str] = frozenset({
 ARRIVAL_OPENER = re.compile(
     r"^\s*(?:medications?\s+)?on\s+(?:transfer|admission)\b", re.IGNORECASE)
 
-_NEXT_HEADING = re.compile(r"\*\*[A-Z][^*\n]*\*\*")
-
-_ABBREVIATIONS: frozenset[str] = frozenset({
-    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.",
-    "p.o.", "p.r.n.", "b.i.d.", "t.i.d.", "q.i.d.", "q.d.", "i.v.", "i.m.", "s.c.",
-    "q.h.", "q.12h.", "q.8h.", "q.6h.", "q.4h.", "q.24h.", "q.48h.",
-    "e.g.", "i.e.", "vs.", "approx.", "no.", "fig.", "ref.",
-})
-
-
-def _looks_like_abbreviation(text: str, stop: int) -> bool:
-    """Whether the token ending at `stop` is an abbreviation rather than a sentence end."""
-    tail = text[:stop + 1]
-    match = re.search(r"([A-Za-z](?:[A-Za-z.]*[A-Za-z])?)\.$", tail)
-    if not match:
-        return False
-    token = match.group(1)
-    if len(token) == 1 and token.isalpha():
-        return True
-    return f"{token.lower()}." in _ABBREVIATIONS
-
-
-def split_sentences(text: str) -> list[str]:
-    """Sentences, without splitting inside a decimal, an initial or a clinical shorthand."""
-    sentences: list[str] = []
-    start = 0
-    index = 0
-    length = len(text)
-    while index < length:
-        char = text[index]
-        if char not in ".!?":
-            index += 1
-            continue
-        if char == "." and 0 < index < length - 1 \
-                and text[index - 1].isdigit() and text[index + 1].isdigit():
-            index += 1
-            continue
-        following = index + 1
-        while following < length and text[following] in " \t\n":
-            following += 1
-        if following >= length:
-            break
-        if not (text[following].isupper() or text[following] in "\"*'"):
-            index += 1
-            continue
-        if char == "." and _looks_like_abbreviation(text, index):
-            index += 1
-            continue
-        sentences.append(text[start:index + 1].strip())
-        start = following
-        index = following
-    tail = text[start:].strip()
-    if tail:
-        sentences.append(tail)
-    return [sentence for sentence in sentences if sentence]
+NEXT_HEADING = re.compile(r"\*\*[A-Z][^*\n]*\*\*")
 
 
 def _paragraph(prose: str) -> tuple[int, int, str] | None:
@@ -85,7 +32,7 @@ def _paragraph(prose: str) -> tuple[int, int, str] | None:
     if label_at < 0:
         return None
     body_at = label_at + len(DISCHARGE_LABEL)
-    following = _NEXT_HEADING.search(prose, body_at)
+    following = NEXT_HEADING.search(prose, body_at)
     end = following.start() if following else len(prose)
     return label_at, end, prose[body_at:end]
 
@@ -159,14 +106,14 @@ def filter_discharge_section(
 
     kept: list[str] = []
     dropped: list[str] = []
-    for sentence in split_sentences(body):
+    for sentence in sections.split_sentences(body):
         positions = citations.cited_numbers(sentence)
         if not positions:
             kept.append(sentence)
             continue
-        sections = [by_position.get(position, "") for position in positions]
+        unit_sections = [by_position.get(position, "") for position in positions]
         if all(section in DISCHARGE_SECTIONS and position not in unplaceable
-               for section, position in zip(sections, positions)):
+               for section, position in zip(unit_sections, positions)):
             kept.append(sentence)
             continue
         dropped.append(sentence)

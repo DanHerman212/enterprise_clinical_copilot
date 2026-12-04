@@ -21,7 +21,8 @@ from services.agent.engine.deterministic import (
     lab_flag_annotation,
     parse_medications,
 )
-from services.agent.engine.mcp_client import _presented_factor
+from services.agent.engine.tool_executor import presented_factor as _presented_factor
+from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import normalise_factor_values
 from services.agent.routing import admission_context
 from services.agent.routing import routing
@@ -311,11 +312,12 @@ def test_a_plural_request_with_only_an_analyte_read_prefetches_the_whole_panel(m
 
     monkeypatch.setattr(graph, "_execute_tool_calls", fake_execute)
 
-    recorded = asyncio.run(graph._prefetch_full_panel(
-        object(), object(), question=_PLURAL, hadm_id=90000046,
+    recorded = asyncio.run(graph._prefetch_labs(
+        object(), SessionEvidenceState(hadm_id=90000046), question=_PLURAL, hadm_id=90000046,
         on_event=None, cite_offset=0,
         replayed=[{"name": "get_lab_trends", "args": {"analyte": "rbc"},
                    "response": {"trends": []}}],
+        include_named_analytes=False,
     ))
 
     assert seen == [{"name": "get_lab_trends", "args": {}, "id": ""}], seen
@@ -332,10 +334,11 @@ def test_a_thread_that_already_holds_the_panel_reads_it_again(monkeypatch):
 
     monkeypatch.setattr(graph, "_execute_tool_calls", fake_execute)
 
-    recorded = asyncio.run(graph._prefetch_full_panel(
-        object(), object(), question=_PLURAL, hadm_id=90000046,
+    recorded = asyncio.run(graph._prefetch_labs(
+        object(), SessionEvidenceState(hadm_id=90000046), question=_PLURAL, hadm_id=90000046,
         on_event=None, cite_offset=0,
         replayed=[{"name": "get_lab_trends", "args": {}, "response": {"trends": []}}],
+        include_named_analytes=False,
     ))
 
     assert recorded == []
@@ -352,10 +355,11 @@ def test_a_single_analyte_question_prefetches_nothing(monkeypatch):
 
     monkeypatch.setattr(graph, "_execute_tool_calls", fake_execute)
 
-    recorded = asyncio.run(graph._prefetch_full_panel(
-        object(), object(),
+    recorded = asyncio.run(graph._prefetch_labs(
+        object(), SessionEvidenceState(hadm_id=90000046),
         question="How does lowest red blood cell count affect her readmission risk?",
         hadm_id=90000046, on_event=None, cite_offset=0, replayed=[],
+        include_named_analytes=False,
     ))
 
     assert recorded == []

@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import asyncio
 
+from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import prompts
 from services.agent.postprocess import citations
 from services.agent.postprocess.guardrail import guard_answer
 from services.agent.presentation import a2ui
 
-TARGET = deterministic.ClinicalTarget(
+TARGET = comparators.ClinicalTarget(
     condition="displaced femoral neck fracture",
     procedure="hemiarthroplasty",
     anchors=("femoral neck fracture", "hip fracture"),
@@ -103,7 +104,7 @@ def test_a_thin_pool_is_broadened_by_the_tool_and_read_once_by_the_engine():
         # The tool's answer to the thin pool: both passes merged, de-duplicated, ranked.
         return {"query": "broad", "articles": [*POOL[2:], POOL[0]]}
 
-    pass_ = asyncio.run(deterministic.candidate_pass(search, TARGET))
+    pass_ = asyncio.run(comparators.candidate_pass(search, TARGET))
 
     assert len(searched) == 1, (
         "the engine asked twice; broadening belongs to search_readmission_benchmarks")
@@ -121,7 +122,7 @@ def test_a_healthy_pool_is_asked_once():
         return {"query": "strict", "articles": [_article(str(50000000 + i))
                                                 for i in range(20)]}
 
-    asyncio.run(deterministic.candidate_pass(search, TARGET))
+    asyncio.run(comparators.candidate_pass(search, TARGET))
 
     assert len(searched) == 1
 
@@ -137,13 +138,13 @@ def test_the_pass_reports_the_pool_before_the_cap():
         return {"query": "strict", "articles": [_article(str(60000000 + i))
                                                 for i in range(14)]}
 
-    pass_ = asyncio.run(deterministic.candidate_pass(search, TARGET))
-    rows = deterministic._pass_rows([pass_.report(
+    pass_ = asyncio.run(comparators.candidate_pass(search, TARGET))
+    rows = comparators.pass_rows([pass_.report(
         verified=0, rejected=pass_.refused, outcome="verified_empty")])
 
     assert pass_.pool_size == 14
     assert rows[0]["pool_size"] == 14
-    assert rows[0]["aligned"] == deterministic.MAX_EXTRACTION_CANDIDATES
+    assert rows[0]["aligned"] == comparators.MAX_EXTRACTION_CANDIDATES
     assert rows[0]["candidates"] == 14
 
 
@@ -162,31 +163,31 @@ def test_a_pass_that_verifies_nothing_still_hands_over_the_pool():
     async def search(terms, wide):
         return {"query": "strict", "articles": POOL}
 
-    result = asyncio.run(deterministic.extract_comparators(
+    result = asyncio.run(comparators.extract_comparators(
         _FakeLLM([{"comparators": []}]), TARGET, search=search))
 
     assert result.rows == []
     assert [article["pmid"] for article in result.pool] == [
-        article["pmid"] for article in POOL[:deterministic.MAX_EXTRACTION_CANDIDATES]]
+        article["pmid"] for article in POOL[:comparators.MAX_EXTRACTION_CANDIDATES]]
 
 
 def test_the_top_two_ranked_records_are_published_when_no_row_verified():
-    fallback = deterministic._fallback_literature([], POOL)
+    fallback = comparators.fallback_literature([], POOL)
 
-    assert len(fallback) == deterministic.MAX_FALLBACK_LITERATURE
+    assert len(fallback) == comparators.MAX_FALLBACK_LITERATURE
     assert [article["pmid"] for article in fallback] == [
         POOL[0]["pmid"], POOL[1]["pmid"]]
 
 
 def test_a_turn_with_a_verified_cohort_publishes_no_fallback():
     """A benchmark and an unquantified paper in one paragraph invite an average."""
-    assert deterministic._fallback_literature([_row("40000000")], POOL) == []
+    assert comparators.fallback_literature([_row("40000000")], POOL) == []
 
 
 # --- 3. the prose is given the records, and told what they are not ------------
 
 def test_the_fallback_block_says_there_is_no_benchmark_in_it():
-    block = deterministic.fallback_literature_block(POOL[:2])
+    block = prompts.fallback_literature_block(POOL[:2])
 
     assert block.startswith("<retrieved_readmission_literature>")
     assert block.rstrip().endswith("</retrieved_readmission_literature>")
@@ -228,7 +229,7 @@ def test_the_prompt_forbids_a_rate_when_only_the_fallback_is_given():
 # --- 4. the direction of the comparison is computed, not inferred -------------
 
 def test_the_block_states_the_relation_for_a_one_figure_row():
-    block = deterministic.comparator_block([_row("40000000")], patient_estimate=0.09)
+    block = prompts.comparator_block([_row("40000000")], patient_estimate=0.09)
 
     assert "relation: patient estimate (9.0%) is higher than the published rate (3.8%)" \
         in block
@@ -242,11 +243,11 @@ def test_a_lower_estimate_a_two_arm_row_and_a_range_each_get_their_own_word():
     is what a range is and two arms are two groups. The estimate is now compared with
     both, and a range keeps the range wording (2026-11-20).
     """
-    lower = deterministic.comparator_block([_row("40000000")], patient_estimate=0.012)
-    inside = deterministic.comparator_block(
+    lower = prompts.comparator_block([_row("40000000")], patient_estimate=0.012)
+    inside = prompts.comparator_block(
         [dict(_row("40000000"), reported_rate="2.6% vs. 12.0%", rate_kind="comparison")],
         patient_estimate=0.09)
-    above = deterministic.comparator_block(
+    above = prompts.comparator_block(
         [dict(_row("40000000"), reported_rate="1.0% to 1.4%", rate_kind="range")],
         patient_estimate=0.09)
 
@@ -257,7 +258,7 @@ def test_a_lower_estimate_a_two_arm_row_and_a_range_each_get_their_own_word():
 
 def test_no_estimate_means_no_relation_line():
     """A direction needs two figures, and a turn holding one states none."""
-    block = deterministic.comparator_block([_row("40000000")], patient_estimate=None)
+    block = prompts.comparator_block([_row("40000000")], patient_estimate=None)
 
     assert "relation:" not in block
 
@@ -289,7 +290,8 @@ def test_a_fallback_pmid_may_be_cited():
 
     guarded = guard_answer(answer, [], state={"fallback_literature": POOL[:2]})
 
-    assert "^[PMID: 40000000]" in guarded["answer"]
+    assert guarded["pmid_numbers"] == {"40000000": 1}
+    assert "^[1]" in guarded["answer"]
     assert not [flag for flag in guarded["flags"] if "citation" in flag]
 
 
@@ -310,6 +312,8 @@ NOTES = [
 
 
 def _presented(answer: str):
+    from services.agent.postprocess import answer as answer_text
+
     tool_calls = [
         {"name": "rag_search_sections", "args": {"hadm_id": 90000074},
          "response": {"passages": NOTES}},
@@ -317,9 +321,19 @@ def _presented(answer: str):
          "response": {"probability": 0.09, "probability_display": "9.0%",
                       "threshold": 0.11, "threshold_display": "11.0%"}},
     ]
+    settled = answer_text.settle_answer(
+        prose=answer,
+        deterministic=None,
+        tool_calls=tool_calls,
+        replayed_tool_calls=[],
+        fallback_literature=POOL[:2],
+    )
     return a2ui.compose_presentation(
-        "/ehr", answer, tool_calls, None, "summarize",
-        fallback_literature=POOL[:2])
+        "/ehr", settled.prose, tool_calls, None, "summarize",
+        citation_map=settled.display,
+        fallback_literature=POOL[:2],
+        pmid_numbers=settled.pmid_numbers,
+    )
 
 
 def test_a_fallback_record_is_a_pill_a_row_and_a_source():
@@ -333,8 +347,8 @@ def test_a_fallback_record_is_a_pill_a_row_and_a_source():
     published = [row for row in out["references"] if row.get("pmid")]
     assert [row["pmid"] for row in published] == ["40000000"]
     # Numbered after the note passage the answer shows, in one sequence.
-    assert [row["index"] for row in published] == [3]
-    assert [source["cite"] for source in out["sources"] if source.get("pmid")] == [3]
+    assert [row["index"] for row in published] == [2]
+    assert [source["cite"] for source in out["sources"] if source.get("pmid")] == [2]
 
     narrative = next(
         component for message in out["a2ui"]["messages"]
@@ -343,9 +357,9 @@ def test_a_fallback_record_is_a_pill_a_row_and_a_source():
     )
     resolving = [entry for entry in narrative["citations"]
                  if str(entry.get("pmid") or "") == "40000000"]
-    assert [entry["index"] for entry in resolving] == [3]
+    assert [entry["index"] for entry in resolving] == [2]
     # The badge addresses the number it is published under, not the identifier.
-    assert "^[3]" in out["answer"]
+    assert "^[2]" in out["answer"]
     assert "^[PMID:" not in out["answer"]
 
 

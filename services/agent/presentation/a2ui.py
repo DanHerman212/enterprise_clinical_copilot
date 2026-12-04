@@ -13,17 +13,14 @@ from services.agent.postprocess.citations import (
     cited_numbers,
     cited_pmids,
     citable_passages,
+    extract_section,
     first_citation,
     intent_sections,
     literature_articles,
     literature_calls,
-    rewrite_pmid_markers,
-)
-from services.agent.postprocess.citations import (  # noqa: F401 — re-exported
-    citation_remap,
-    renumber_citations,
 )
 from services.agent.postprocess.evidence_state import SessionEvidenceState
+from services.mcp.retrieval.sections import split_sentences
 from services.agent.presentation.domain import (
     _LITERATURE_FIELDS,
     _usable_articles,
@@ -38,27 +35,12 @@ from shared.labels import (
     pill_journal_label as _pill_journal,
     pill_section_label as _pill_section_label,
     section_label as _section_label,
-    title_case as _title_case,
 )
 
-from services.agent.presentation.canvas import (  # noqa: F401 — re-exported
-    _draws_matrix,
+from services.agent.presentation.canvas import (
     _usable_estimate,
     compose_risk_canvas,
 )
-
-from services.agent.presentation import (  # noqa: F401 — re-exported
-    A2UI_VERSION,
-    AUDIENCE,
-    CATALOG_ID,
-    SURFACE_ID,
-)
-
-
-def admission_eligible(tool_calls: list[dict], *,
-                       is_outpatient: bool | None = None) -> bool:
-    """Whether the record this turn is about is an admission at all."""
-    return is_matrix_eligible(is_outpatient=is_outpatient)
 
 
 def predict_payload(tool_calls: list[dict]) -> dict | None:
@@ -126,40 +108,6 @@ def _trends_for(payload: dict | None, analytes: tuple[str, ...]) -> dict | None:
     return {**payload, "trends": kept, "returned": len(kept)}
 
 
-def _numbers_in(body: str) -> list[int]:
-    """The unit numbers a marker body names, or an empty list for a form this leaves alone."""
-    numbers: list[int] = []
-    for part in str(body or "").split(","):
-        piece = part.strip()
-        if "-" in piece:
-            low, _, high = piece.partition("-")
-            try:
-                numbers.extend(range(int(low), int(high) + 1))
-            except ValueError:
-                return []
-        elif piece.isdigit():
-            numbers.append(int(piece))
-        else:
-            return []
-    return numbers
-
-
-def _without_markers(text: str, cites: set[int]) -> str:
-    """The answer with the markers numbered in `cites` removed, and nothing else touched."""
-    def _drop(match: re.Match) -> str:
-        numbers = _numbers_in(match.group(1))
-        if not numbers or not set(numbers) & cites:
-            return match.group(0)
-        kept = [number for number in numbers if number not in cites]
-        if not kept:
-            return ""
-        return " ".join(f"^[{number}]" for number in kept)
-
-    cleaned = MARKER_PATTERN.sub(_drop, text or "")
-    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
-    return re.sub(r"[ \t]+\n", "\n", cleaned)
-
-
 def literature_payload(
     tool_calls: list[dict],
     replay_calls: "list[dict] | None" = None,
@@ -201,29 +149,30 @@ def turn_scope(tool_calls: list[dict]) -> str | None:
     return SCOPE_GENERAL
 
 
-def compose_presentation(question: str, answer: str,
-                         tool_calls: list[dict],
-                         command_payload: dict | None = None,
-                         command: str | None = None,
-                         context_grounded: bool = False,
-                         evidence: list[dict] | None = None,
-                         *, is_outpatient: bool | None = None,
-                         literature_replay: bool = False,
-                         citation_map: dict[str, int] | None = None,
-                         question_names_analyte: bool = False,
-                         comparators: list[dict] | None = None,
-                         thread_literature: list[dict] | None = None,
-                         evidence_state: SessionEvidenceState | None = None,
-                         comparison_degraded: bool = False,
-                         fallback_literature: list[dict] | None = None,
-                         driver_question: bool = False) -> dict:
-    """The full presentation contract for an answered question."""
-    intent = intent_sections(question)
-    cited_numbers_of_records = cited_pmids(answer)
-    evidence_calls = list(evidence) if evidence is not None else tool_calls
+def _resolve_literature_context(
+    answer: str,
+    tool_calls: list[dict],
+    evidence_calls: list[dict],
+    *,
+    literature_replay: bool,
+    comparators: list[dict] | None,
+    thread_literature: list[dict] | None,
+    evidence_state: SessionEvidenceState | None,
+    fallback_literature: list[dict] | None,
+    pmid_numbers: dict[str, int] | None,
+) -> tuple[dict[int, str], list[str], int, dict | None, list[dict]]:
+    """Resolve PMID mappings, ledger start, literature payload, and allowed published records."""
+    reverse_pmid = {
+        int(num): str(pmid).strip()
+        for pmid, num in (pmid_numbers or {}).items()
+        if str(pmid or "").strip() and isinstance(num, int) and not isinstance(num, bool) and num > 0
+    }
+    cited_numbers_of_records = list(cited_pmids(answer))
+    for num in cited_numbers(answer):
+        pmid = reverse_pmid.get(num)
+        if pmid and pmid not in cited_numbers_of_records:
+            cited_numbers_of_records.append(pmid)
     ledger = EvidenceLedger.of(evidence_calls, evidence_state=evidence_state)
-    literature_start = ledger.literature_start
-    rag = rag_payload(evidence_calls)
     literature = literature_payload(
         tool_calls, evidence_calls if literature_replay else None)
     named_thread_pmids = {str(pmid) for pmid in cited_numbers_of_records}
@@ -250,26 +199,22 @@ def compose_presentation(question: str, answer: str,
             literature, [*thread_records, *fallback_records])
         if str(article.get("pmid") or "").strip() in allowed_pmids
     ]
-    labs = _lab_card(question, command, tool_calls, evidence_calls, driver_question)
-    record_sources = resolve_sources(answer, citation_map or {}, rag, intent,
-                                     evidence=evidence_calls,
-                                     evidence_state=evidence_state)
-    if labs is not None and driver_question:
-        lab_cites = {int(source.get("cite") or 0) for source in record_sources
-                     if str(source.get("section") or "") == LAB_SECTION}
-        if lab_cites:
-            answer = _without_markers(answer, lab_cites)
-            record_sources = [source for source in record_sources
-                              if int(source.get("cite") or 0) not in lab_cites]
-    shown_sources = [] if command == "labs" else record_sources
-    published_start = max(
-        (int(source.get("cite") or 0) for source in shown_sources), default=0) + 1
-    narrative = _narrative(answer, shown_sources, literature,
-                           literature_start=published_start,
-                           records=published_records)
+    return reverse_pmid, cited_numbers_of_records, ledger.literature_start, literature, published_records
 
+
+def _compute_scope_and_verified(
+    answer: str,
+    evidence_calls: list[dict],
+    record_sources: list[dict],
+    literature: dict | None,
+    command_payload: dict | None,
+    command: str | None,
+    context_grounded: bool,
+    evidence_state: SessionEvidenceState | None,
+    thread_literature: list[dict] | None,
+) -> tuple[str | None, bool, dict | None, bool]:
+    """Compute turn scope, whether scope was suppressed, drawn literature, and verified flag."""
     scope = turn_scope(evidence_calls)
-
     if scope == SCOPE_PATIENT and _usable_articles(literature):
         scope = SCOPE_GENERAL
 
@@ -307,6 +252,117 @@ def compose_presentation(question: str, answer: str,
         grounded_in_record and substantive and not scope_suppressed
         and not literature_only
     )
+    return scope, scope_suppressed, drawn_literature, verified
+
+
+def _assemble_sources_and_references(
+    answer: str,
+    tool_calls: list[dict],
+    canvas: dict,
+    shown_sources: list[dict],
+    published_records: list[dict],
+    published_start: int,
+    literature_start: int,
+    cited_numbers_of_records: list[str],
+    reverse_pmid: dict[int, str],
+    citation_map: dict[str, int] | None,
+    pmid_numbers: dict[str, int] | None,
+) -> tuple[list[dict], dict[str, int], list[dict]]:
+    """Assemble final sources, comparator citations on canvas, citation_map, and references."""
+    searched_this_turn = bool(literature_calls(tool_calls))
+    visible_records = published_records
+    if not searched_this_turn and not cited_numbers_of_records:
+        visible_records = []
+    published_sources = literature_sources(
+        visible_records, start=published_start,
+        ledger_start=literature_start,
+        cited=cited_numbers_of_records,
+        pmid_numbers=pmid_numbers)
+    sources = shown_sources + published_sources
+
+    comparator_sources, _ = register_comparator_sources(
+        canvas, start=len(sources) + 1,
+        existing_pmids=[entry.get("pmid") for entry in sources],
+        pmid_numbers=pmid_numbers,
+    )
+    add_comparator_citations(canvas, comparator_sources)
+    published = sources + comparator_sources
+    resolved_map = (dict(citation_map) if citation_map
+                    else {str(n): n for n in cited_numbers(answer) if n not in reverse_pmid})
+    for source in published:
+        cite = int(source.get("cite") or 0)
+        if cite > 0:
+            canonical = int(source.get("ledger_position") or cite)
+            resolved_map.setdefault(str(cite), canonical)
+    references = reference_rows(published)
+    return published, resolved_map, references
+
+
+def compose_presentation(question: str, answer: str,
+                         tool_calls: list[dict],
+                         command_payload: dict | None = None,
+                         command: str | None = None,
+                         context_grounded: bool = False,
+                         evidence: list[dict] | None = None,
+                         *, is_outpatient: bool | None = None,
+                         literature_replay: bool = False,
+                         citation_map: dict[str, int] | None = None,
+                         comparators: list[dict] | None = None,
+                         thread_literature: list[dict] | None = None,
+                         evidence_state: SessionEvidenceState | None = None,
+                         comparison_degraded: bool = False,
+                         fallback_literature: list[dict] | None = None,
+                         driver_question: bool = False,
+                         pmid_numbers: dict[str, int] | None = None) -> dict:
+    """The full presentation contract for an already-settled answer (read-only)."""
+    intent = intent_sections(question)
+    evidence_calls = list(evidence) if evidence is not None else tool_calls
+    rag = rag_payload(evidence_calls)
+    (
+        reverse_pmid,
+        cited_numbers_of_records,
+        literature_start,
+        literature,
+        published_records,
+    ) = _resolve_literature_context(
+        answer,
+        tool_calls,
+        evidence_calls,
+        literature_replay=literature_replay,
+        comparators=comparators,
+        thread_literature=thread_literature,
+        evidence_state=evidence_state,
+        fallback_literature=fallback_literature,
+        pmid_numbers=pmid_numbers,
+    )
+
+    labs = _lab_card(question, command, tool_calls, evidence_calls, driver_question)
+    record_sources = resolve_sources(answer, citation_map or {}, rag, intent,
+                                     evidence=evidence_calls,
+                                     evidence_state=evidence_state,
+                                     skip_numbers=set(reverse_pmid))
+    if labs is not None and driver_question:
+        record_sources = [source for source in record_sources
+                          if str(source.get("section") or "") != LAB_SECTION]
+    shown_sources = [] if command == "labs" else record_sources
+    published_start = max(
+        (int(source.get("cite") or 0) for source in shown_sources), default=0) + 1
+    narrative = _narrative(answer, shown_sources, literature,
+                           literature_start=published_start,
+                           records=published_records,
+                           pmid_numbers=pmid_numbers)
+
+    scope, scope_suppressed, drawn_literature, verified = _compute_scope_and_verified(
+        answer,
+        evidence_calls,
+        record_sources,
+        literature,
+        command_payload,
+        command,
+        context_grounded,
+        evidence_state,
+        thread_literature,
+    )
 
     canvas = compose_risk_canvas(
         predict_payload(tool_calls),
@@ -319,43 +375,24 @@ def compose_presentation(question: str, answer: str,
         medications=command_payload,
         narrative=narrative,
         comparators=comparators,
-        eligible=admission_eligible(tool_calls, is_outpatient=is_outpatient),
+        eligible=is_matrix_eligible(is_outpatient=is_outpatient),
         command=command,
         comparison_degraded=comparison_degraded,
     )
 
-    searched_this_turn = bool(literature_calls(tool_calls))
-    visible_records = published_records
-    if not searched_this_turn and not cited_numbers_of_records:
-        visible_records = []
-    published_sources = literature_sources(
-        visible_records, start=published_start,
-        ledger_start=literature_start,
-        cited=cited_numbers_of_records)
-    sources = shown_sources + published_sources
-
-    comparator_sources, comparator_references = register_comparator_sources(
-        canvas, start=len(sources) + 1,
-        existing_pmids=[entry.get("pmid") for entry in sources],
+    published, resolved_map, references = _assemble_sources_and_references(
+        answer,
+        tool_calls,
+        canvas,
+        shown_sources,
+        published_records,
+        published_start,
+        literature_start,
+        cited_numbers_of_records,
+        reverse_pmid,
+        citation_map,
+        pmid_numbers,
     )
-    add_comparator_citations(canvas, comparator_sources)
-    published = sources + comparator_sources
-    pmid_numbers: dict[str, int] = {}
-    for source in published:
-        pmid = str(source.get("pmid") or "").strip()
-        number = int(source.get("cite") or 0)
-        if pmid and number and pmid not in pmid_numbers:
-            pmid_numbers[pmid] = number
-    answer = rewrite_pmid_markers(answer, pmid_numbers)
-    _rewrite_narrative_markers(canvas, pmid_numbers)
-    resolved_map = (dict(citation_map) if citation_map
-                    else {str(n): n for n in cited_numbers(answer)})
-    for source in published:
-        cite = int(source.get("cite") or 0)
-        if cite > 0:
-            canonical = int(source.get("ledger_position") or cite)
-            resolved_map.setdefault(str(cite), canonical)
-    references = reference_rows(published)
 
     return {
         "answer": answer,
@@ -370,12 +407,6 @@ def compose_presentation(question: str, answer: str,
         "a2ui": canvas,
     }
 
-
-from services.agent.postprocess.citations import (
-    citable_passages,
-    cited_numbers,
-    extract_section,
-)
 
 def _unavailable_text(section: str) -> str:
     """The deterministic message for a question whose target section the note
@@ -466,27 +497,23 @@ def add_comparator_citations(canvas: dict | None, sources: list[dict]) -> None:
         return
 
 
-def _rewrite_narrative_markers(canvas: dict | None,
-                               pmid_numbers: dict[str, int]) -> str | None:
-    """Point the drawn prose's `^[PMID: …]` badges at the numbers its sources carry."""
-    if not pmid_numbers:
-        return None
-    for component in _surface_components(canvas):
-        if component.get("component") != "CitedNarrative":
-            continue
-        text = rewrite_pmid_markers(str(component.get("text") or ""), pmid_numbers)
-        component["text"] = text
-        return text
-    return None
+def _journal_subtitle(journal: str, year: str, authors: str, pmid: str) -> tuple[str, str]:
+    """Formatted `(journal_citation, subtitle)` for a literature or comparator source."""
+    citation = " ".join(part for part in (
+        f"{journal}." if journal else "", f"{year}." if year else "", authors,
+    ) if part).strip()
+    subtitle = " · ".join(part for part in (citation, f"PMID {pmid}") if part)
+    return citation, subtitle
 
 
 def register_comparator_sources(canvas: dict | None, start: int,
-                              existing_pmids=()) -> tuple[list[dict], list[dict]]:
+                                existing_pmids=(),
+                                pmid_numbers: dict[str, int] | None = None) -> tuple[list[dict], list[dict]]:
     """Give the comparison table's published cohorts a citation identity."""
     sources: list[dict] = []
     references: list[dict] = []
     seen = {str(pmid).strip() for pmid in existing_pmids if str(pmid or "").strip()}
-    index = start
+    next_index = start
     for component in _surface_components(canvas):
         if component.get("component") != "ComparativeRiskMatrix":
             continue
@@ -497,6 +524,8 @@ def register_comparator_sources(canvas: dict | None, start: int,
             if not pmid or pmid in seen:
                 continue
             seen.add(pmid)
+            assigned = (pmid_numbers or {}).get(pmid)
+            index = int(assigned) if isinstance(assigned, int) and not isinstance(assigned, bool) and assigned > 0 else next_index
             citation = str(row.get("source") or "").strip() or f"PMID {pmid}"
             label = f"{index} · {citation}"
             url = str(row.get("url") or "").strip() or (
@@ -507,16 +536,7 @@ def register_comparator_sources(canvas: dict | None, start: int,
             authors = str(row.get("authors") or "").strip()
             journal = str(row.get("journal") or "").strip()
             year = str(row.get("year") or "").strip()
-            journal_citation = " ".join(
-                part for part in (
-                    f"{journal}." if journal else "",
-                    f"{year}." if year else "",
-                    authors,
-                ) if part
-            ).strip()
-            subtitle = " · ".join(
-                part for part in (journal_citation, f"PMID {pmid}") if part
-            )
+            journal_citation, subtitle = _journal_subtitle(journal, year, authors, pmid)
             passage = _excerpt(" — ".join(
                 part for part in (str(row.get("cohort_summary") or "").strip(),
                                   str(row.get("excerpt") or "").strip())
@@ -551,7 +571,7 @@ def register_comparator_sources(canvas: dict | None, start: int,
                 "pmid": pmid,
                 "url": url,
             })
-            index += 1
+            next_index = max(next_index + 1, index + 1)
     return sources, references
 
 
@@ -594,7 +614,8 @@ def reference_rows(sources: list[dict]) -> list[dict]:
 def resolve_sources(answer: str, citation_map: dict[str, int],
                     rag: dict | None, sections: tuple[str, ...],
                     evidence: list[dict] | None = None,
-                    *, evidence_state: SessionEvidenceState | None = None) -> list[dict]:
+                    *, evidence_state: SessionEvidenceState | None = None,
+                    skip_numbers: set[int] | None = None) -> list[dict]:
     """One resolved source per citation number in the (renumbered) answer."""
     if evidence_state is not None:
         passages = evidence_state.ordered_citable_units()
@@ -608,7 +629,8 @@ def resolve_sources(answer: str, citation_map: dict[str, int],
     if not passages:
         return []
     query = (rag or {}).get("query") or "discharge note"
-    cites = cited_numbers(answer)
+    skip = skip_numbers or set()
+    cites = [n for n in cited_numbers(answer) if n not in skip]
     if not cites:
         return []
     intent = sections if len(cites) == 1 else ()
@@ -696,8 +718,6 @@ def _excerpt(text: object, limit: int = _CITE_EXCERPT_CHARS) -> str:
 
 _FOCUSED_EXCERPT_CHARS = 420
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
-
 _WORD_RE = re.compile(r"[a-z][a-z0-9'-]+")
 
 _EXCERPT_STOPWORDS = frozenset({
@@ -748,7 +768,7 @@ def _focused_note_excerpt(section_text: str, claim_context: str = "",
         return ""
     if len(body) <= max_chars:
         return body
-    sentences = [part.strip() for part in _SENTENCE_SPLIT_RE.split(body) if part.strip()]
+    sentences = split_sentences(body)
     wanted = _content_words(claim_context)
     if wanted and sentences:
         scores = [len(wanted & _content_words(sentence)) for sentence in sentences]
@@ -781,13 +801,7 @@ def _article_record(article: dict, index: int) -> dict:
     authors = str(article.get("authors") or "").strip()
     pmid = str(article.get("pmid") or "").strip()
     title = str(article.get("title") or "Untitled record").strip()
-    journal_citation = " ".join(part for part in (
-        f"{journal}." if journal else "",
-        f"{year}." if year else "",
-        authors,
-    ) if part).strip()
-    subtitle = " · ".join(part for part in (journal_citation, f"PMID {pmid}")
-                           if part)
+    journal_citation, subtitle = _journal_subtitle(journal, year, authors, pmid)
     label = f"{index} · " + " · ".join(part for part in (
         _short_source(journal) or "PubMed", year) if part)
     pill_label = _pill_journal(journal, journal_abbrev)
@@ -811,10 +825,14 @@ def _article_record(article: dict, index: int) -> dict:
     }
 
 
-def literature_citations(articles: list[dict], start: int = 1) -> list[dict]:
+def literature_citations(articles: list[dict], start: int = 1,
+                         *, pmid_numbers: dict[str, int] | None = None) -> list[dict]:
     """One citation per retrieved article, shaped like every other citation."""
     citations = []
-    for position, article in enumerate(articles, start=start):
+    for offset, article in enumerate(articles):
+        pmid = str(article.get("pmid") or "").strip()
+        assigned = (pmid_numbers or {}).get(pmid)
+        position = int(assigned) if isinstance(assigned, int) and not isinstance(assigned, bool) and assigned > 0 else start + offset
         record = _article_record(article, position)
         citation = {
             "index": record["index"],
@@ -838,14 +856,17 @@ def literature_citations(articles: list[dict], start: int = 1) -> list[dict]:
 
 def literature_sources(articles: list[dict], start: int = 1,
                        *, cited: list[str] | None = None,
-                       ledger_start: int | None = None) -> list[dict]:
+                       ledger_start: int | None = None,
+                       pmid_numbers: dict[str, int] | None = None) -> list[dict]:
     """The retrieved records as `sources` entries, numbered from `start`."""
     wanted = {str(pmid) for pmid in cited or ()}
     sources = []
     for offset, article in enumerate(articles):
-        number = start + offset
-        if wanted and str((article or {}).get("pmid") or "") not in wanted:
+        pmid = str((article or {}).get("pmid") or "").strip()
+        if wanted and pmid not in wanted:
             continue
+        assigned = (pmid_numbers or {}).get(pmid)
+        number = int(assigned) if isinstance(assigned, int) and not isinstance(assigned, bool) and assigned > 0 else start + offset
         record = _article_record(article, number)
         sources.append({
             "cite": record["index"],
@@ -872,7 +893,8 @@ def literature_sources(articles: list[dict], start: int = 1,
 
 def _narrative(answer: str, sources: list[dict], literature: dict | None,
                *, literature_start: int = 1,
-               records: list[dict] | None = None) -> dict | None:
+               records: list[dict] | None = None,
+               pmid_numbers: dict[str, int] | None = None) -> dict | None:
     """The narrative surface for this answer, or None when there is no prose."""
     if not answer.strip():
         return None
@@ -881,7 +903,7 @@ def _narrative(answer: str, sources: list[dict], literature: dict | None,
     if not articles:
         return narrative_surface(answer, notes)
     return narrative_surface(
-        answer, notes + literature_citations(articles, start=literature_start))
+        answer, notes + literature_citations(articles, start=literature_start, pmid_numbers=pmid_numbers))
 
 
 def _published_records(literature: dict | None,

@@ -33,8 +33,8 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from evaluation.platform.evaluators import gate_verdict  # noqa: E402
+from evaluation.platform.judge_client import JUDGE_MODEL  # noqa: E402
 from evaluation.platform.schemas import MIN_PASS_RATE  # noqa: E402
-from services.mcp.config import JUDGE_MODEL  # noqa: E402
 
 #: Hardcoded targets (spec §5). Deliberately not a parameter.
 #:

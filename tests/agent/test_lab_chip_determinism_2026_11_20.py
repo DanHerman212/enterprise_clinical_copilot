@@ -126,9 +126,9 @@ def test_the_named_analyte_is_read_before_the_model_runs():
     box = _LabBox()
     session = SessionEvidenceState(hadm_id=90000069)
 
-    recorded = asyncio.run(graph._prefetch_lab_series(
+    recorded = asyncio.run(graph._prefetch_labs(
         box, session, question=MONOCYTE_QUESTION, hadm_id=90000069,
-        on_event=None, cite_offset=0,
+        on_event=None, cite_offset=0, replayed=[], include_named_analytes=True,
     ))
 
     assert box.calls == [("get_lab_trends", {"analyte": "monocytes", "hadm_id": 90000069})]
@@ -143,9 +143,9 @@ def test_an_analyte_the_record_already_holds_is_not_read_again():
     session = SessionEvidenceState(hadm_id=90000069)
     session.checked_labs["monocytes"] = "present"
 
-    recorded = asyncio.run(graph._prefetch_lab_series(
+    recorded = asyncio.run(graph._prefetch_labs(
         box, session, question=MONOCYTE_QUESTION, hadm_id=90000069,
-        on_event=None, cite_offset=0,
+        on_event=None, cite_offset=0, replayed=[], include_named_analytes=True,
     ))
 
     assert recorded == []
@@ -200,15 +200,22 @@ def test_a_driver_click_draws_the_series_its_thread_already_holds():
 
 
 def test_the_driver_turn_does_not_also_publish_its_trajectory_as_a_citation():
-    """The series is drawn in the card, so the pill and the drawer row would repeat it.
+    """The series is drawn in the card, so settlement strips its marker and composition skips the drawer row."""
+    from services.agent.postprocess.answer import settle_answer
 
-    Live, the RDW driver answer carried `^[1]` and the drawer listed
-    "1. RDW trajectory · Clinical Note" under a sparkline that already drew that course
-    (2026-11-20, 90000069).
-    """
+    settled = settle_answer(
+        prose=_DRIVER_ANSWER,
+        deterministic=None,
+        tool_calls=[],
+        replayed_tool_calls=[_PANEL_CALL],
+        question=MONOCYTE_QUESTION,
+        driver_question=True,
+        labs=_PANEL_CALL["response"],
+    )
     out = compose_presentation(
-        MONOCYTE_QUESTION, _DRIVER_ANSWER, [], None, None,
+        MONOCYTE_QUESTION, settled.prose, [], None, None,
         evidence=[_PANEL_CALL], driver_question=True, is_outpatient=False,
+        citation_map=settled.display,
     )
 
     assert out["sources"] == []
@@ -221,6 +228,8 @@ def test_the_driver_turn_does_not_also_publish_its_trajectory_as_a_citation():
 
 def test_a_note_citation_beside_a_trajectory_survives():
     """Only the trajectory's markers go; a real note citation is untouched."""
+    from services.agent.postprocess.answer import settle_answer
+
     passage_call = {"name": "rag_search", "args": {"hadm_id": 90000069},
                     "response": {"hadm_id": 90000069, "passages": [
                         {"section": "brief_hospital_course", "text": "Monocytes were low."}]}}
@@ -228,9 +237,19 @@ def test_a_note_citation_beside_a_trajectory_survives():
               "(0.33 ×10³/µL) decreases this patient's 30-day readmission risk. The course "
               "records a low count ^[1]. The series fell to 0.33 ×10³/µL ^[2].")
 
+    settled = settle_answer(
+        prose=answer,
+        deterministic=None,
+        tool_calls=[passage_call, _PANEL_CALL],
+        replayed_tool_calls=[],
+        question=MONOCYTE_QUESTION,
+        driver_question=True,
+        labs=_PANEL_CALL["response"],
+    )
     out = compose_presentation(
-        MONOCYTE_QUESTION, answer, [passage_call], None, None,
+        MONOCYTE_QUESTION, settled.prose, [passage_call], None, None,
         evidence=[passage_call, _PANEL_CALL], driver_question=True, is_outpatient=False,
+        citation_map=settled.display,
     )
 
     assert "^[1]" in out["answer"]
@@ -323,14 +342,14 @@ def test_a_count_whose_label_says_days_carries_no_unit():
     ("wbc", 6.5, "6.5 ×10³/µL"),
 ])
 def test_a_cell_count_is_written_the_way_a_laboratory_writes_it(feature, value, stated):
-    from services.agent.engine.mcp_client import _presented_factor
+    from services.agent.engine.tool_executor import presented_factor as _presented_factor
 
     assert _presented_factor(
         {"feature": feature, "direction": "increases", "value": value})["value"] == stated
 
 
 def test_a_present_flag_is_stated_by_the_factors_own_name():
-    from services.agent.engine.mcp_client import _presented_factor
+    from services.agent.engine.tool_executor import presented_factor as _presented_factor
 
     assert _presented_factor(
         {"feature": "oncology_flag", "direction": "increases", "value": 1})["value"] \

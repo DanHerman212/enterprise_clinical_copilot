@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
+from services.agent.engine.tool_executor import presented_for_model  # noqa: E402
 from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
 from services.mcp.tools import (  # noqa: E402
     discharge_medications,
@@ -83,7 +83,7 @@ async def _async_facts() -> dict[int, dict]:
         labs = await get_lab_trends(hadm_id)
         notes = await rag_search_sections(hadm_id)
         risk = await predict_readmission(hadm_id)
-        presented = _presented_for_model("predict_readmission", risk)
+        presented = presented_for_model("predict_readmission", risk)
         facts[hadm_id] = {
             "meds": meds,
             "labs": labs,

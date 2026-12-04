@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
+
+AGENT_MODEL = (os.environ.get("AGENT_MODEL") or "").strip() or "gemini-4-hydrogen"
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +126,38 @@ def stamp_trace_tags(span, tags: list[str]) -> None:
     except Exception:  # noqa: BLE001 — rule 1
         logger.warning("could not append turn outcome to the langfuse span",
                        exc_info=True)
+
+
+def stamp_span_model_metadata(
+    root_span: Any,
+    *,
+    model: str | None,
+    thinking_level: str | None,
+    zero_llm: bool = False,
+) -> None:
+    """Record actual served model and thinking level (or zero-LLM clearance) on a span."""
+    if root_span is None or not callable(getattr(root_span, "update", None)):
+        return
+    if zero_llm:
+        meta: dict[str, Any] = {
+            "model": None,
+            "served_model": None,
+            "thinking_level": None,
+            "llm_profile": None,
+            "zero_llm": True,
+        }
+    else:
+        meta = {
+            k: v
+            for k, v in (("served_model", model), ("thinking_level", thinking_level))
+            if v
+        }
+    if not meta:
+        return
+    try:
+        root_span.update(metadata=meta)
+    except Exception:  # noqa: BLE001 — rule 1
+        logger.warning("could not stamp model metadata on trace span", exc_info=True)
 
 
 def record_turn_signals(
@@ -384,15 +419,6 @@ def flush() -> None:
         logger.warning("langfuse flush failed; some traces may not have shipped",
                        exc_info=True)
 
-
-import json
-import logging
-import os
-from collections.abc import Iterable, Mapping, Sequence
-
-from services.mcp.config import AGENT_MODEL
-
-logger = logging.getLogger(__name__)
 
 MODEL_ID = AGENT_MODEL
 

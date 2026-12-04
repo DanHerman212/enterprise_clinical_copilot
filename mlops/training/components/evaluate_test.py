@@ -286,13 +286,14 @@ def evaluate_test(
         companion_run, safe_log_metrics, safe_log_params,
     )
 
+    hospital_baseline = hospital_aucpr()
     result = run_evaluate_test(
         x_test_path=x_test.path, y_test_path=y_test.path,
         model_artifact_path=model_artifact.path,
         tuned_threshold=tuned_threshold,
         hpo_val_aucpr=hpo_val_aucpr,
         benchmark_aucpr=benchmark_aucpr,
-        hospital_aucpr=hospital_aucpr(),
+        hospital_aucpr=hospital_baseline,
         beta=beta,
     )
 
@@ -304,7 +305,7 @@ def evaluate_test(
     metrics.log_metric("brier_score", result["brier_score"])
     metrics.log_metric("hpo_val_aucpr", hpo_val_aucpr)
     metrics.log_metric("benchmark_aucpr", benchmark_aucpr)
-    metrics.log_metric("hospital_aucpr", hospital_aucpr)
+    metrics.log_metric("hospital_aucpr", hospital_baseline)
     metrics.log_metric("precision", pm["precision"])
     metrics.log_metric("recall", pm["recall"])
     metrics.log_metric("specificity", pm["specificity"])
@@ -332,7 +333,7 @@ def evaluate_test(
             "net_benefit_at_threshold": result["net_benefit_at_threshold"],
             "hpo_val_aucpr": float(hpo_val_aucpr),
             "benchmark_aucpr": float(benchmark_aucpr),
-            "hospital_aucpr": float(hospital_aucpr),
+            "hospital_aucpr": float(hospital_baseline),
         })
 
     # ROC curve + confusion matrix (at the tuned threshold) on the node.

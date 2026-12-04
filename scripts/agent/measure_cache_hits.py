@@ -42,8 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from langchain_core.messages import HumanMessage, SystemMessage  # noqa: E402
 
-from services.agent import graph  # noqa: E402
-from services.agent.prompts import SYSTEM_PROMPT  # noqa: E402
+from services.agent.engine import model  # noqa: E402
+from services.agent.engine.prompts import SYSTEM_PROMPT  # noqa: E402
 
 # Identical reference text appended to the real prompt, to carry the prefix past the family
 # minimum without touching the instructions themselves. It is the same on every call, which is
@@ -60,7 +60,7 @@ PADDING = (
 
 def measure(label: str, system: str, calls: int) -> bool:
     """Send the same prefix `calls` times and report what the responses said."""
-    llm = graph._build_llm(graph.MODEL_ID)
+    llm = model.build_llm(model.AGENT_MODEL)
     inputs, cached = [], []
     for i in range(calls):
         reply = llm.invoke([
@@ -88,7 +88,7 @@ def main() -> int:
                         help="also measure a prefix padded past the family minimum")
     args = parser.parse_args()
 
-    print(f"model {graph.MODEL_ID}, {args.calls} calls per prefix size")
+    print(f"model {model.AGENT_MODEL}, {args.calls} calls per prefix size")
     print("")
     hit_small = measure("real system prompt", SYSTEM_PROMPT, args.calls)
     hit_large = False

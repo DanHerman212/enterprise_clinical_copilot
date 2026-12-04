@@ -1,0 +1,88 @@
+diff --git a/services/mcp/pipelines/rag_ingest_pipeline.yaml b/services/mcp/pipelines/rag_ingest_pipeline.yaml
+index a8aad2c..a824314 100644
+--- a/services/mcp/pipelines/rag_ingest_pipeline.yaml
++++ b/services/mcp/pipelines/rag_ingest_pipeline.yaml
+@@ -19,7 +19,7 @@
+ #    pack_to: int [Default: 700.0]
+ #    previous_ingest_uri: str [Default: '']
+ #    project_id: str [Default: 'trim-icon-498815-a0']
+-#    sections_csv: str [Default: 'history_of_present_illness,past_medical_history,past_surgical_history,family_history,social_history,review_of_systems,chief_complaint,allergies,physical_exam,brief_hospital_course,major_procedure,indications,complications,infections,transfusions,pathology,consults,assessment_and_plan,discharge_condition,admission_diagnosis,discharge_diagnosis,discharge_medications,medications_on_admission,medications_on_transfer,discharge_disposition,discharge_instructions,followup_instructions,discharge_summary']
++#    sections_csv: str [Default: 'history_of_present_illness,past_medical_history,past_surgical_history,family_history,social_history,review_of_systems,chief_complaint,allergies,physical_exam,pertinent_results,brief_hospital_course,major_procedure,indications,complications,infections,transfusions,pathology,consults,assessment_and_plan,discharge_condition,admission_diagnosis,discharge_diagnosis,discharge_medications,medications_on_admission,medications_on_transfer,discharge_disposition,discharge_instructions,followup_instructions,discharge_summary']
+ #    shard_size: str [Default: 'SHARD_SIZE_MEDIUM']
+ #    split_name: str [Default: 'test']
+ #    split_table_ref: str [Default: 'trim-icon-498815-a0.readmission.analytics_dataset_encoded']
+@@ -542,7 +542,7 @@ root:
+         isOptional: true
+         parameterType: STRING
+       sections_csv:
+-        defaultValue: history_of_present_illness,past_medical_history,past_surgical_history,family_history,social_history,review_of_systems,chief_complaint,allergies,physical_exam,brief_hospital_course,major_procedure,indications,complications,infections,transfusions,pathology,consults,assessment_and_plan,discharge_condition,admission_diagnosis,discharge_diagnosis,discharge_medications,medications_on_admission,medications_on_transfer,discharge_disposition,discharge_instructions,followup_instructions,discharge_summary
++        defaultValue: history_of_present_illness,past_medical_history,past_surgical_history,family_history,social_history,review_of_systems,chief_complaint,allergies,physical_exam,pertinent_results,brief_hospital_course,major_procedure,indications,complications,infections,transfusions,pathology,consults,assessment_and_plan,discharge_condition,admission_diagnosis,discharge_diagnosis,discharge_medications,medications_on_admission,medications_on_transfer,discharge_disposition,discharge_instructions,followup_instructions,discharge_summary
+         isOptional: true
+         parameterType: STRING
+       shard_size:
+diff --git a/services/mcp/rag_config.yaml b/services/mcp/rag_config.yaml
+index 0a6c5f6..9ba06f2 100644
+--- a/services/mcp/rag_config.yaml
++++ b/services/mcp/rag_config.yaml
+@@ -50,7 +50,7 @@ corpus:
+     # is where 90000103's 1995 CABG and 1996 transplant are written, and no
+     # free-text question could retrieve them because there was no chunk to rank
+     # (`dev_d5_free_01` turn 1).
+-    expected_vectors: 595
++    expected_vectors: 619
+     shard_size: "SHARD_SIZE_SMALL"
+     deploy_machine_type: "e2-standard-2"
+ 
+diff --git a/services/mcp/retrieval/chunking.py b/services/mcp/retrieval/chunking.py
+index 43aa600..6cb4bbb 100644
+--- a/services/mcp/retrieval/chunking.py
++++ b/services/mcp/retrieval/chunking.py
+@@ -76,6 +76,7 @@ INDEX_SECTIONS = (
+     "chief_complaint",
+     "allergies",
+     "physical_exam",
++    "pertinent_results",
+     "brief_hospital_course",
+     "major_procedure",
+     "indications",
+@@ -113,10 +114,6 @@ EXCLUDED_SECTIONS = (
+     "attending",
+     "service",
+     "facility",
+-    # A line-per-analyte block. The structured laboratory tool answers every question this
+-    # could, with reference intervals and flags, and a chunk per lab line is the most
+-    # expensive text in the note.
+-    "pertinent_results",
+ )
+ 
+ _unknown = set(INDEX_SECTIONS) - set(KNOWN_HEADINGS)
+diff --git a/tests/agent/test_chunking.py b/tests/agent/test_chunking.py
+index 7bde04d..edbd784 100644
+--- a/tests/agent/test_chunking.py
++++ b/tests/agent/test_chunking.py
+@@ -388,7 +388,7 @@ def test_every_parsed_heading_is_indexed_or_explicitly_excluded():
+ def test_the_six_sections_the_index_used_to_omit_are_indexed():
+     """Named individually so a later edit has to disagree with this line on purpose."""
+     for section in ("past_surgical_history", "medications_on_transfer", "indications",
+-                    "infections", "pathology", "transfusions"):
++                    "infections", "pathology", "transfusions", "pertinent_results"):
+         assert section in INDEX_SECTIONS, section
+ 
+ 
+diff --git a/tests/agent/test_wave1_bugfixes.py b/tests/agent/test_wave1_bugfixes.py
+index dac8641..52abac8 100644
+--- a/tests/agent/test_wave1_bugfixes.py
++++ b/tests/agent/test_wave1_bugfixes.py
+@@ -292,7 +292,11 @@ def test_guardrail_abbreviation_safe_split_and_post_guard_recompaction():
+     assert payload["citation_map"] == {"1": 2}
+ 
+ 
+-def test_rag_search_rejects_bool_top_k():
++def test_rag_search_targets_pertinent_results_and_rejects_bool_top_k():
++    from services.mcp.retrieval import chunking
++
++    assert "pertinent_results" in chunking.INDEX_SECTIONS
++    assert "pertinent_results" in retrieval._sections_for_query("What were the admission labs?")
+     bad = retrieval._search(90000015, "admission labs", top_k=True)
+     assert bad["error"] == "bad_request"
+ 

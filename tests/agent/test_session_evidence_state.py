@@ -30,6 +30,7 @@ from services.agent.engine import deterministic
 from services.agent.engine import graph
 from services.agent.engine import mcp_client
 from services.agent.engine import model as model_gateway
+from services.agent.engine import tool_executor
 from services.agent.engine.deterministic import run_command
 from services.agent.engine.mcp_client import MCPToolbox
 from services.agent.postprocess import answer
@@ -581,12 +582,13 @@ def test_a_turn_with_no_admission_carries_no_state():
     assert state["evidence_state"] is None
 
 
-def _command(command, *, hadm_id, payloads, model, question="/ehr", topic=None):
+def _command(command, *, hadm_id, payloads, model, question="/ehr", topic=None,
+             encounter_type: str | None = encounter.INPATIENT):
     box = _StubToolbox(payloads)
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: model):
         return asyncio.run(run_command(
             box, command, hadm_id, question=question, model="test",
-            topic=topic,
+            topic=topic, encounter_type=encounter_type,
         ))
 
 
@@ -598,12 +600,11 @@ SECTIONS = _rag_payload(
 
 
 def test_the_outpatient_refusal_exit_carries_the_record():
-    encounter.set_current(encounter.OUTPATIENT)
-
     state = _command(routing.command_for("summarize"), hadm_id=HADM,
                      payloads={"rag_search_sections": SECTIONS,
                                "rag_search": SECTIONS},
-                     model=_ProseOnly())
+                     model=_ProseOnly(),
+                     encounter_type=encounter.OUTPATIENT)
 
     assert state["hadm_id"] == HADM
     session = state["evidence_state"]
@@ -613,8 +614,7 @@ def test_the_outpatient_refusal_exit_carries_the_record():
 
 
 def test_the_prose_free_exit_carries_the_record():
-    encounter.set_current(encounter.INPATIENT)
-    labs = replace(routing.command_for("labs"), prose=False)
+    labs = routing.command_for("labs")
 
     state = _command(labs, hadm_id=HADM,
                      payloads={"get_lab_trends": _lab_payload(*_nine_trends()[:3])},
@@ -628,8 +628,6 @@ def test_the_prose_free_exit_carries_the_record():
 
 
 def test_the_normal_exit_carries_positions_and_the_estimate():
-    encounter.set_current(encounter.INPATIENT)
-
     state = _command(routing.command_for("summarize"), hadm_id=HADM,
                      payloads={"rag_search_sections": SECTIONS,
                                "predict_readmission": _prediction_payload()},
@@ -652,8 +650,6 @@ def test_the_normal_exit_carries_positions_and_the_estimate():
 
 
 def test_a_literature_command_puts_its_records_in_the_record():
-    encounter.set_current(encounter.INPATIENT)
-
     state = _command(routing.command_for("literature"), hadm_id=HADM,
                      payloads={"search_literature": _literature_payload(
                          _article("111"), _article("222"))},
@@ -668,8 +664,6 @@ def test_a_literature_command_puts_its_records_in_the_record():
 
 
 def test_a_command_without_an_admission_carries_no_state():
-    encounter.set_current(encounter.INPATIENT)
-
     state = _command(routing.command_for("literature"), hadm_id=None,
                      payloads={"search_literature": _literature_payload(_article("111"))},
                      model=_ProseOnly("A summary."),
@@ -946,11 +940,12 @@ def _composition_state(record, first, second, answer):
         "citation_display_map": {"1": 3, "2": 4},
         "hadm_id": HADM,
         "evidence_state": record,
+        "encounter_type": encounter.INPATIENT,
+        "is_outpatient": False,
     }
 
 
 def test_compose_success_resolves_sources_through_the_record():
-    encounter.set_current(encounter.INPATIENT)
     first, second, record = _two_turns()
 
     payload = asyncio.run(turn.compose_success(
@@ -969,7 +964,6 @@ def test_compose_success_resolves_sources_through_the_record():
 
 
 def test_compose_success_leaves_the_record_out_when_there_is_none():
-    encounter.set_current(encounter.INPATIENT)
     first, second, record = _two_turns()
     state = _composition_state(record, first, second, "Claim C ^[1] and claim D ^[2].")
     state["evidence_state"] = None
@@ -984,7 +978,6 @@ def test_compose_success_leaves_the_record_out_when_there_is_none():
 
 @pytest.mark.parametrize("answer", ["Plain prose with no markers at all."])
 def test_a_turn_with_no_markers_publishes_no_sources(answer):
-    encounter.set_current(encounter.INPATIENT)
     first, second, record = _two_turns()
 
     payload = asyncio.run(turn.compose_success(
@@ -1031,7 +1024,7 @@ def test_the_executor_ingests_before_it_renders_and_stamps_the_records_positions
         "rag_search_sections", {"hadm_id": HADM}, _payload(A, B, C))
     box = _RecordingToolbox([_payload(C, D)])
 
-    messages, recorded = asyncio.run(mcp_client._execute_tool_calls(
+    messages, recorded = asyncio.run(tool_executor.execute_tool_calls(
         box, [{"name": "rag_search", "args": {"hadm_id": HADM}, "id": "c1"}],
         evidence_state=record,
     ))
@@ -1046,7 +1039,7 @@ def test_the_executor_without_a_record_still_numbers_from_the_offset():
     """The fallback is unchanged, which is what keeps a no-admission turn working."""
     box = _RecordingToolbox([_payload(C, D)])
 
-    messages, _recorded = asyncio.run(mcp_client._execute_tool_calls(
+    messages, _recorded = asyncio.run(tool_executor.execute_tool_calls(
         box, [{"name": "rag_search", "args": {"hadm_id": HADM}, "id": "c1"}],
         cite_offset=2,
     ))
@@ -1140,7 +1133,6 @@ def test_settlement_the_guard_and_the_composition_agree_on_a_reused_position():
 
 def test_the_stored_map_is_measured_from_the_replays_positions():
     """`turn_start` is the count the engine stamped, so a replay can add it back."""
-    encounter.set_current(encounter.INPATIENT)
     first, second, record = _two_turns()
     state = _composition_state(record, first, second, "Claim C ^[1] and claim D ^[2].")
     state["replay_positions"] = 3
@@ -1163,7 +1155,6 @@ def test_a_marker_citing_an_earlier_turn_survives_two_replays():
     the absolute position anyway, or turn 3 restores the marker onto whatever happens to
     sit at position 1.
     """
-    encounter.set_current(encounter.INPATIENT)
     first, second, record = _two_turns()
     state = _composition_state(record, first, second, "Claim C ^[1].")
     # The answer cites turn 1's third unit and nothing of its own, so its turn-local

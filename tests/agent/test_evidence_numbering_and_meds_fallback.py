@@ -201,7 +201,7 @@ async def test_replayed_prose_loses_its_page_numbers_and_the_evidence_keeps_its_
     from langchain_core.messages import AIMessage, ToolMessage
 
     from services.agent.engine import graph
-    from services.agent.engine.mcp_client import _presented_call
+    from services.agent.engine.tool_executor import presented_call as _presented_call
     from services.agent.postprocess.evidence_state import SessionEvidenceState
 
     turns = [{

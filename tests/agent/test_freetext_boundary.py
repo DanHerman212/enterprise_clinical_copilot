@@ -584,8 +584,8 @@ def test_the_graph_is_built_with_the_identifier_guard():
     """Wired, not merely available: the guard has to reach the dispatch."""
     source = Path(graph.__file__).read_text(encoding="utf-8")
 
-    assert "guard=lambda name, args: _outbound_patient_identifier(name, args, hadm_id)" in source
-    assert "toolbox, calls, on_event, guard=guard" in source
+    assert "guard=lambda tool_name, args: _outbound_patient_identifier(tool_name, args, hadm_id)" in source
+    assert "rt.toolbox, calls, rt.cfg.on_event, guard=rt.cfg.guard" in source
 
 
 # --- Sprint 2.1: the admission is the session's, not the model's -------------

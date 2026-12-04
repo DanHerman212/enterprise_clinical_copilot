@@ -23,7 +23,7 @@ import logging
 
 import pytest
 
-from services.agent.engine.deterministic import (
+from services.agent.engine.comparators import (
     ClinicalTarget,
     _reply_rows,
     verify_comparator,
@@ -249,7 +249,7 @@ def test_a_zero_claim_with_no_verbal_support_is_still_refused():
 
 
 def test_a_refusal_records_the_sentence_it_refused(caplog):
-    caplog.set_level(logging.INFO, logger="services.agent.engine.deterministic")
+    caplog.set_level(logging.INFO, logger="services.agent.engine.comparators")
 
     _reply_rows(
         {"comparators": [_row("31528438", "7.7%", SENTENCE_31528438)]},
@@ -268,6 +268,6 @@ def test_a_refusal_records_the_sentence_it_refused(caplog):
     "in this cohort no patient was readmitted within 30 days after discharge",
 ])
 def test_the_horizon_patterns_accept_the_forms_abstracts_use(sentence):
-    from services.agent.engine.deterministic import _THIRTY_DAY
+    from services.agent.engine.comparators import _THIRTY_DAY
 
     assert _THIRTY_DAY.search(sentence)

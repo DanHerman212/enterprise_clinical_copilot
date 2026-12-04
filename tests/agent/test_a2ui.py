@@ -18,16 +18,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from services.agent.presentation import AUDIENCE, CATALOG_ID, SURFACE_ID  # noqa: E402
 from services.agent.presentation.a2ui import (  # noqa: E402
-    AUDIENCE,
-    CATALOG_ID,
-    SURFACE_ID,
     compose_presentation,
-    compose_risk_canvas,
     predict_payload,
     rag_payload,
     resolve_source,
 )
+from services.agent.presentation.canvas import compose_risk_canvas  # noqa: E402
 
 # The pinned fixture from §14 — the same admission used everywhere else in the
 # suite, so a change in its numbers shows up as one obvious diff.

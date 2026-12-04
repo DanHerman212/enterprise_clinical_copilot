@@ -43,12 +43,12 @@ LEVEL_LABELS: dict[str, dict[str, str]] = {
     },
 }
 
-COUNT_FIELDS: tuple[tuple[str, str], ...] = (
-    ("age", "Age (years)"),
-    ("prior_admission_count", "Prior admissions"),
-    ("prior_inpatient_days", "Prior inpatient days"),
-    ("recent_ed_visits", "Recent ED visits"),
-    ("index_los_days", "Length of stay (days)"),
+COUNT_FIELDS: tuple[str, ...] = (
+    "age",
+    "prior_admission_count",
+    "prior_inpatient_days",
+    "recent_ed_visits",
+    "index_los_days",
 )
 
 FIELD_ORDER: tuple[str, ...] = (
@@ -104,7 +104,7 @@ def decode_profile(row: dict[str, Any]) -> dict[str, str]:
     profile: dict[str, str] = {
         ENCOUNTER_FIELD: _decode_encounter(row.get(ENCOUNTER_FIELD)),
     }
-    for field, label in COUNT_FIELDS:
+    for field in COUNT_FIELDS:
         profile[field] = _decode_count(row.get(field))
 
     gender = row.get("gender")

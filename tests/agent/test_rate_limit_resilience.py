@@ -24,8 +24,11 @@ import logging
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 
+from services.agent.engine import comparators
 from services.agent.engine import deterministic
+from services.agent.engine import model as model_turn
 from services.agent.routing import routing
+from services.agent.telemetry import stages
 
 
 class _ResourceExhausted(Exception):
@@ -48,7 +51,11 @@ def _no_real_waiting(monkeypatch):
     async def _pause(attempt: int, what: str) -> None:
         pauses.append((attempt, what))
 
-    monkeypatch.setattr(deterministic, "_pause_before_retry", _pause)
+    async def _no_sleep(_seconds: float) -> None:
+        pauses.append((1, "streamed_turn"))
+
+    monkeypatch.setattr(comparators, "_pause_before_retry", _pause)
+    monkeypatch.setattr(model_turn.asyncio, "sleep", _no_sleep)
     return pauses
 
 
@@ -75,20 +82,20 @@ class _Refusing:
 
 
 def test_the_provider_refusal_is_recognised_by_its_status():
-    assert deterministic._rate_limited(_ResourceExhausted())
+    assert comparators._rate_limited(_ResourceExhausted())
 
 
 def test_the_provider_refusal_is_recognised_by_its_message_alone():
     class _Bare(Exception):
         pass
 
-    assert deterministic._rate_limited(_Bare("429 RESOURCE_EXHAUSTED"))
+    assert comparators._rate_limited(_Bare("429 RESOURCE_EXHAUSTED"))
 
 
 def test_a_content_refusal_is_not_a_capacity_refusal():
     """A safety block must surface as itself; retrying it only makes the failure slower."""
-    assert not deterministic._rate_limited(ValueError("blocked by safety filters"))
-    assert not deterministic._rate_limited(KeyError("comparators"))
+    assert not comparators._rate_limited(ValueError("blocked by safety filters"))
+    assert not comparators._rate_limited(KeyError("comparators"))
 
 
 # --------------------------------------------------------------------------------------
@@ -99,7 +106,7 @@ def test_a_content_refusal_is_not_a_capacity_refusal():
 def test_a_throttled_structured_reply_is_retried_and_succeeds(_no_real_waiting):
     llm = _Refusing(failures=1)
 
-    payload, why = asyncio.run(deterministic._structured_reply(llm, "sys", "human", None))
+    payload, why = asyncio.run(comparators._structured_reply(llm, "sys", "human", None))
 
     assert why == ""
     assert payload == {"condition": "cervical spondylosis"}
@@ -115,19 +122,19 @@ def test_a_structured_reply_that_never_gets_through_reports_capacity(_no_real_wa
     """It reports; it does not raise. The callers below have a defined answer for this."""
     llm = _Refusing(failures=99)
 
-    payload, why = asyncio.run(deterministic._structured_reply(llm, "sys", "human", None))
+    payload, why = asyncio.run(comparators._structured_reply(llm, "sys", "human", None))
 
     assert payload is None
-    assert why == deterministic.REPLY_RATE_LIMITED
-    assert llm.calls == deterministic.STRUCTURED_MAX_ATTEMPTS
-    assert "refused for capacity" in deterministic.reply_problem(why)
+    assert why == comparators.REPLY_RATE_LIMITED
+    assert llm.calls == comparators.STRUCTURED_MAX_ATTEMPTS
+    assert "refused for capacity" in comparators.reply_problem(why)
 
 
 def test_a_non_capacity_failure_is_not_retried(_no_real_waiting):
     llm = _Refusing(failures=99, error=ValueError("the request was malformed"))
 
     with pytest.raises(ValueError):
-        asyncio.run(deterministic._structured_reply(llm, "sys", "human", None))
+        asyncio.run(comparators._structured_reply(llm, "sys", "human", None))
 
     assert llm.calls == 1, "a malformed request was retried"
     assert _no_real_waiting == []
@@ -141,8 +148,7 @@ def test_a_non_capacity_failure_is_not_retried(_no_real_waiting):
 def test_the_formatting_turn_is_retried_before_it_answers(_no_real_waiting):
     llm = _Refusing(failures=1, reply="**Presentation & diagnosis.** Stable.")
 
-    response = asyncio.run(deterministic._formatting_turn(
-        llm, [], config=None, announce=None))
+    response = asyncio.run(model_turn.ainvoke_with_retry(llm, [], max_attempts=3))
 
     assert "Stable" in response.content
     assert llm.calls == 2
@@ -177,12 +183,17 @@ def test_a_stream_failure_before_the_first_frame_is_retried(_no_real_waiting):
     llm = _StreamsThenRefuses(chunks_before_failure=0, fail_on_call=1)
     announced: list[str] = []
 
-    response = asyncio.run(deterministic._formatting_turn(
-        llm, [], config=None, announce=announced.append))
+    def _on_ev(ev: dict) -> None:
+        if ev.get("stage") == stages.STAGE_ANSWER_DELTA:
+            announced.append(ev["text"])
+
+    response = asyncio.run(model_turn.streamed_turn(
+        llm, [], _on_ev, immediate=True))
 
     assert llm.calls == 2
     assert "".join(announced) == "piece0 piece1 "
-    assert _no_real_waiting == [(1, "the formatting turn")]
+    assert "piece0 piece1 " in response.content
+    assert _no_real_waiting == [(1, "streamed_turn")]
 
 
 def test_a_stream_failure_after_a_frame_is_not_retried(_no_real_waiting):
@@ -190,9 +201,13 @@ def test_a_stream_failure_after_a_frame_is_not_retried(_no_real_waiting):
     llm = _StreamsThenRefuses(chunks_before_failure=2, fail_on_call=1)
     announced: list[str] = []
 
+    def _on_ev(ev: dict) -> None:
+        if ev.get("stage") == stages.STAGE_ANSWER_DELTA:
+            announced.append(ev["text"])
+
     with pytest.raises(_ResourceExhausted):
-        asyncio.run(deterministic._formatting_turn(
-            llm, [], config=None, announce=announced.append))
+        asyncio.run(model_turn.streamed_turn(
+            llm, [], _on_ev, immediate=True))
 
     assert llm.calls == 1
     assert "".join(announced) == "piece0 piece1 "
@@ -203,7 +218,7 @@ def test_a_stream_failure_after_a_frame_is_not_retried(_no_real_waiting):
 # Option 2 — the enrichment steps degrade, they do not fail the turn
 # --------------------------------------------------------------------------------------
 
-_CERVICAL = deterministic.ClinicalTarget(
+_CERVICAL = comparators.ClinicalTarget(
     condition="cervical spondylosis",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylosis",),
@@ -213,7 +228,7 @@ _CERVICAL = deterministic.ClinicalTarget(
 def test_a_throttled_extraction_degrades_the_comparison_rather_than_the_turn(
         _no_real_waiting):
     """"The extraction did not complete" is tellable apart from "no cohort matched"."""
-    rows, rejected, outcome = asyncio.run(deterministic._extract_pass(
+    rows, rejected, outcome = asyncio.run(comparators._extract_pass(
         _Refusing(failures=99),
         _CERVICAL,
         [{"pmid": "1", "title": "A cohort", "abstract": "30-day readmission was 4%."}],
@@ -227,7 +242,7 @@ def test_a_throttled_extraction_degrades_the_comparison_rather_than_the_turn(
 
 def test_a_throttled_target_falls_back_to_the_chart_headers(_no_real_waiting):
     """The briefing still gets a condition when the extraction model cannot be reached."""
-    result = asyncio.run(deterministic.derive_target(_Refusing(failures=99), {
+    result = asyncio.run(comparators.derive_target(_Refusing(failures=99), {
         "discharge_diagnosis": "1. Cervical spondylosis with herniated nucleus pulposus.",
     }))
 
@@ -248,10 +263,10 @@ def test_the_extraction_records_what_it_proposed_and_what_survived(caplog):
     table drew nothing. Nothing recorded whether the model had answered
     `{"comparators": []}` or proposed rows the verifier refused.
     """
-    caplog.set_level(logging.INFO, logger=deterministic.__name__)
+    caplog.set_level(logging.INFO, logger=comparators.__name__)
     rejected_rows: list[dict] = []
 
-    verified = deterministic._reply_rows(
+    verified = comparators._reply_rows(
         {"comparators": [{"pmid": "12345678", "rate_sentence": "30-day readmission 4%."}]},
         [],
         _CERVICAL,
@@ -265,8 +280,8 @@ def test_the_extraction_records_what_it_proposed_and_what_survived(caplog):
 
 
 def test_an_empty_reply_is_recorded_as_nothing_proposed(caplog):
-    caplog.set_level(logging.INFO, logger=deterministic.__name__)
+    caplog.set_level(logging.INFO, logger=comparators.__name__)
 
-    deterministic._reply_rows({"comparators": []}, [], _CERVICAL, [])
+    comparators._reply_rows({"comparators": []}, [], _CERVICAL, [])
 
     assert "0 proposed, 0 verified, 0 refused" in caplog.text

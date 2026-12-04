@@ -415,11 +415,11 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
     if outpatient and not text:
         chips = [chip for chip in chips if chip.startswith(_LAB_PREFIXES)]
     elif not chips:
-        chips.extend(_record_anchors(state, text=text, rows=rows, labs=labs))
+        chips.extend(_record_anchors(state, rows=rows, labs=labs))
     return chips
 
 
-def _record_anchors(state: dict[str, Any], *, text: str,
+def _record_anchors(state: dict[str, Any], *,
                     rows: Sequence[dict[str, Any]],
                     labs: Sequence[dict[str, Any]]) -> list[str]:
     """Questions the record can answer, for a turn that produced no specific chip."""
@@ -512,7 +512,6 @@ def suggest(
     question: str,
     answer: str,
     *,
-    model: str | None = None,
     scope: str | None = None,
     state: dict[str, Any] | None = None,
     outpatient: bool = False,

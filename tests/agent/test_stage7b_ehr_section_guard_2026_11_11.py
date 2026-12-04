@@ -31,6 +31,7 @@ import pytest
 from services.agent.engine import prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations, discharge_section
+from services.mcp.retrieval import sections
 
 FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "discharge_paragraphs_2026_11_11.json")
@@ -76,7 +77,7 @@ def test_only_the_hospital_course_sentence_leaves_the_discharge_section(fixture)
     dropped_marker = next(number for number, section in markers.items()
                           if section == "brief_hospital_course")
     body = fixture["paragraph"][len(discharge_section.DISCHARGE_LABEL):]
-    for sentence in discharge_section.split_sentences(body):
+    for sentence in sections.split_sentences(body):
         if f"^[{dropped_marker}]" in sentence:
             continue
         assert sentence in text, f"a supported sentence was dropped: {sentence!r}"
@@ -93,7 +94,7 @@ def test_the_dropped_sentence_is_the_one_that_claimed_a_prescription():
 
     assert "was prescribed" not in text
     body = fixture["paragraph"][len(discharge_section.DISCHARGE_LABEL):]
-    claim = next(sentence for sentence in discharge_section.split_sentences(body)
+    claim = next(sentence for sentence in sections.split_sentences(body)
                  if "^[3]" in sentence)
     assert claim.startswith("The patient was prescribed")
     assert claim not in text
@@ -215,7 +216,7 @@ def test_the_splitter_keeps_clinical_shorthand_inside_one_sentence():
     text = ("Take 20 mg p.o. q.12h. for five days, then 10 mg p.o. b.i.d. ^[3]. "
             "Dr. X reviewed the 0.05% cream on day 2 ^[4]. Mr. ABC was seen by Dr. Y ^[5].")
 
-    sentences = discharge_section.split_sentences(text)
+    sentences = sections.split_sentences(text)
 
     assert len(sentences) == 3
     assert sentences[0].startswith("Take 20 mg p.o. q.12h.")

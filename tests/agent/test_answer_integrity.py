@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
 
 from services.agent.engine import graph as gr  # noqa: E402
+from services.agent.engine import mcp_client  # noqa: E402
 
 
 # --- final_text (ECC-12) ------------------------------------------------------
@@ -235,7 +236,7 @@ def test_a_passage_carrying_the_closing_tag_yields_exactly_one():
 
 
 def test_an_oversized_passage_is_refused_not_truncated():
-    body = "x" * (gr.MAX_PASSAGE_CHARS + 1)
+    body = "x" * (mcp_client.MAX_PASSAGE_CHARS + 1)
     content = _render({"returned": 2, "passages": [
         {"id": "small", "section": "s", "text": "a short passage", "score": 0.3},
         {"id": "huge", "section": "s", "text": body, "score": 0.2},
@@ -246,7 +247,7 @@ def test_an_oversized_passage_is_refused_not_truncated():
     # the note does not contain.
     assert body not in content
     assert inner["passages"][1]["text"].startswith("[refused:")
-    assert str(gr.MAX_PASSAGE_CHARS + 1) in inner["passages"][1]["text"]
+    assert str(mcp_client.MAX_PASSAGE_CHARS + 1) in inner["passages"][1]["text"]
     assert all("id" not in passage for passage in inner["passages"])
     # The other passage, and the slot the refused one occupies, are untouched.
     assert inner["passages"][0]["text"] == "a short passage"
@@ -260,7 +261,7 @@ def test_an_oversized_passage_is_refused_not_truncated():
 def test_the_recorded_payload_keeps_the_text_the_model_never_saw():
     """The projection is for the prompt only: the execution record and the
     caller's citation lookup carry what the tool actually returned."""
-    body = "y" * (gr.MAX_PASSAGE_CHARS + 1)
+    body = "y" * (mcp_client.MAX_PASSAGE_CHARS + 1)
     content, recorded = _run_with(
         {"passages": [{"id": "huge", "section": "s", "text": body, "score": 0.2}]}
     )
@@ -280,7 +281,7 @@ def test_the_ceiling_sits_above_anything_the_chunker_produces():
     from services.mcp.retrieval.chunking import DEFAULT_MAX_CHARS
     from services.mcp.tools.retrieval import _chunk_texts_for
 
-    assert DEFAULT_MAX_CHARS < gr.MAX_PASSAGE_CHARS
+    assert DEFAULT_MAX_CHARS < mcp_client.MAX_PASSAGE_CHARS
 
     note = "\n\n".join([
         "Brief Hospital Course:",
@@ -292,7 +293,7 @@ def test_the_ceiling_sits_above_anything_the_chunker_produces():
     longest = max(len(text) for text in chunks.values())
 
     assert chunks, "the chunker produced nothing to measure"
-    assert longest <= gr.MAX_PASSAGE_CHARS, (
+    assert longest <= mcp_client.MAX_PASSAGE_CHARS, (
         f"the longest real chunk is {longest} characters, at or over the "
         f"{gr.MAX_PASSAGE_CHARS}-character ceiling: a legitimate passage would be refused"
     )

@@ -21,10 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
+from services.agent.engine import gateway  # noqa: E402
 from services.agent.engine import graph  # noqa: E402
-from services.agent.ingress import http as srv  # noqa: E402
 from services.agent.engine import model as model_turn  # noqa: E402
-from services.mcp.config import GEMINI_SAFETY_THRESHOLDS  # noqa: E402
+from services.agent.ingress import http as srv  # noqa: E402
+
+GEMINI_SAFETY_THRESHOLDS = gateway.GEMINI_SAFETY_THRESHOLDS
 
 # The four categories a request can configure. The CSAM and personal-data filters
 # are not in this list because they are not configurable at all.
@@ -61,7 +63,7 @@ def test_every_configurable_category_is_decided_here():
 
 
 def test_the_client_carries_those_thresholds_per_category():
-    llm = graph._build_llm(graph.MODEL_ID)
+    llm = model_turn.build_llm(graph.MODEL_ID)
     pinned = {_name(k): _name(v) for k, v in llm.safety_settings.items()}
     assert pinned == GEMINI_SAFETY_THRESHOLDS
 

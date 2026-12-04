@@ -35,6 +35,7 @@ from services.mcp.retrieval.sections import (
     Section,
     parse_note,
     redaction_profile,
+    split_sentence_spans,
 )
 
 # D2 default from the build guide; sections under this are single chunks.
@@ -160,9 +161,6 @@ if _summary_unknown:  # a summary can only cite sections the index holds
 del _summary_unknown
 
 _PARAGRAPH_RE = re.compile(r"\n\s*\n")
-# Sentence boundary: punctuation + whitespace + capital letter. Deliberately
-# conservative; a run-on that defeats it hits the fixed-width fallback.
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
 
 
 @dataclass(frozen=True)
@@ -355,11 +353,8 @@ def _emit_paragraph(out: list, para: str, base: int, max_chars: int) -> None:
     if len(para) <= max_chars:
         out.append((para, base, base + len(para)))
         return
-    cursor = 0
-    for match in _SENTENCE_RE.finditer(para):
-        _emit_fragment(out, para[cursor:match.start()], base + cursor, max_chars)
-        cursor = match.end()
-    _emit_fragment(out, para[cursor:], base + cursor, max_chars)
+    for start, end in split_sentence_spans(para):
+        _emit_fragment(out, para[start:end], base + start, max_chars)
 
 
 def _emit_fragment(out: list, frag: str, base: int, max_chars: int) -> None:

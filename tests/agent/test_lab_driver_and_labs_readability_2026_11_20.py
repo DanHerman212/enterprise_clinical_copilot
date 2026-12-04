@@ -31,7 +31,8 @@ from services.agent.postprocess.guardrail import (
 )
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.routing import admission_context
-from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
+from services.agent.engine import tool_executor
+from services.agent.engine.tool_executor import presented_factor as _presented_factor, presented_for_model as _presented_for_model
 
 
 # ---------------------------------------------------------------------------------------
@@ -103,7 +104,7 @@ def test_the_dispatch_hands_the_tool_the_analyte_not_the_feature_key():
     """
     box = _LabBox()
 
-    _messages, recorded = asyncio.run(mcp_client._execute_tool_calls(
+    _messages, recorded = asyncio.run(tool_executor.execute_tool_calls(
         box,
         [{"name": "get_lab_trends", "args": {"analyte": "monocytes_min"}, "id": "c1"}],
         hadm_id=90000015,

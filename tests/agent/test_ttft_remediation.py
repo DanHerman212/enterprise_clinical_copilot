@@ -417,6 +417,7 @@ def test_ehr_starts_formatting_without_waiting_for_predict_readmission(monkeypat
     assert events_log.index("notes_done") < events_log.index("format_started")
     assert events_log.index("format_started") < events_log.index("predict_done")
     assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
+    graph._settle(state, prose=graph.final_text(state))
     assert "24.0%" in graph.final_text(state)
 
 
@@ -557,14 +558,11 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 def test_stream_first_token_timeout_hardened():
     """Stream first-token guards fail over promptly on dead sockets without clipping healthy turns."""
-    assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 15.0
     assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 18.0
 
 
 def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
     """On `GEMINI_MODEL`, `/ehr` prose routes to `HELPER_MODEL` (`CALL_PROFILE_MINIMAL`); others keep their model."""
-    from services.mcp import config as mcp_config
-
     seen: dict[str, Any] = {}
 
     def _build(model, **kwargs):
@@ -573,9 +571,9 @@ def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
         return object()
 
     monkeypatch.setattr(model_turn, "build_llm", _build)
-    deterministic._formatting_client(routing.command_for("summarize"), mcp_config.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("summarize"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": mcp_config.HELPER_MODEL,
+        "model": gateway.HELPER_MODEL,
         "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
@@ -587,16 +585,16 @@ def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
     }
 
     seen.clear()
-    deterministic._formatting_client(routing.command_for("labs"), mcp_config.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("labs"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": mcp_config.HELPER_MODEL,
+        "model": gateway.HELPER_MODEL,
         "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
     seen.clear()
-    deterministic._formatting_client(routing.command_for("literature"), mcp_config.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("literature"), gateway.GEMINI_MODEL)
     assert seen == {
-        "model": mcp_config.GEMINI_MODEL,
+        "model": gateway.GEMINI_MODEL,
         "call_profile": gateway.CALL_PROFILE_LOW,
     }
 
@@ -645,6 +643,7 @@ def test_ehr_late_predict_result_does_not_overwrite_reviewing_stage(monkeypatch)
     ]
     assert late_predict_results == []
     assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
+    graph._settle(state, prose=graph.final_text(state))
     assert "24.0%" in graph.final_text(state)
 
 

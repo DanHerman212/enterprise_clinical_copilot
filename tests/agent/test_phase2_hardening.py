@@ -39,7 +39,7 @@ def test_outpatient_ask_stream_parity_across_task_boundary():
             return {}
 
     async def _fake_ask(_box, _question, **_options):
-        assert encounter.current_is_outpatient() is True
+        assert _options.get("encounter_type") == encounter.OUTPATIENT
         return {
             "deterministic_answer": "The outpatient speech therapy progress note is documented.",
             "tool_calls": [
@@ -197,10 +197,10 @@ def test_cached_read_deduplicates_concurrent_inflight_calls():
 
     async def _run():
         return await asyncio.gather(
-            admission_context.cached_read(
+            mcp_client.cached_read(
                 box, admission_context.PROFILE_TOOL, {"hadm_id": 90000015}, hadm_id=90000015
             ),
-            admission_context.cached_read(
+            mcp_client.cached_read(
                 box, admission_context.PROFILE_TOOL, {"hadm_id": 90000015}, hadm_id=90000015
             ),
         )

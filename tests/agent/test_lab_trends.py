@@ -310,7 +310,7 @@ def test_a_failed_lab_call_draws_no_card():
 
 def test_presented_lab_trends_exposes_unanchored_analytes_for_model_only():
     """Model projection summarizes anchored vs. unanchored synthetic curves without mutating wire payload."""
-    from services.agent.engine.mcp_client import _presented_for_model
+    from services.agent.engine.tool_executor import presented_for_model as _presented_for_model
 
     wire = {
         "hadm_id": 90000103,

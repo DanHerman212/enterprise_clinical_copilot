@@ -8,13 +8,13 @@ import sys
 
 sys.path.insert(0, ".")
 
-from services.agent.engine.graph import (
-    _MCPTool,
-    _build_llm,
+from services.agent.engine.graph import final_text
+from services.agent.engine.mcp_client import (
+    MCPToolbox,
     _tools,
-    final_text,
 )
-from services.agent.engine.mcp_client import MCPToolbox
+from services.agent.engine.tool_executor import MCPTool as _MCPTool
+from services.agent.engine.model import build_llm as _build_llm
 
 
 class FakeTool:

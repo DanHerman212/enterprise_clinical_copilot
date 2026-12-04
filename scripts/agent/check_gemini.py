@@ -20,12 +20,12 @@ from google.genai import types
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from services.mcp.config import (  # noqa: E402
+from services.agent.engine.gateway import (  # noqa: E402
     GEMINI_LOCATION,
     GEMINI_MAX_OUTPUT_TOKENS,
     GEMINI_MODEL,
-    PROJECT,
 )
+from services.mcp.config import PROJECT  # noqa: E402
 
 PROMPT = "Reply with exactly the word: ready"
 EXPECTED = "ready"

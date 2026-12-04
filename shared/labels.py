@@ -272,6 +272,87 @@ def analytes_named(text: str) -> tuple[str, ...]:
     return tuple(found)
 
 
+#: Suffixes linking model feature names (`rbc_min`, `sodium_last`) to panel analytes.
+ANCHOR_SUFFIXES: tuple[str, ...] = (
+    "_min", "_max", "_last", "_first", "_mean", "_median", "_avg",
+)
+
+#: Canonical `(display_unit, ascii_unit)` per laboratory panel analyte.
+_ANALYTE_UNITS: dict[str, tuple[str, str]] = {
+    "rdw": ("%", "%"),
+    "rbc": ("×10⁶/µL", "x10^6/uL"),
+    "hemoglobin": ("g/dL", "g/dL"),
+    "sodium": ("mmol/L", "mmol/L"),
+    "monocytes": ("×10³/µL", "x10^3/uL"),
+    "creatinine": ("mg/dL", "mg/dL"),
+    "egfr": ("mL/min/1.73m2", "mL/min/1.73m2"),
+    "potassium": ("mmol/L", "mmol/L"),
+    "wbc": ("×10³/µL", "x10^3/uL"),
+    "nt_probnp": ("pg/mL", "pg/mL"),
+}
+
+_DURATION_UNITS: dict[str, tuple[str, str]] = {
+    "age": ("year", "years"),
+    "index_los_days": ("day", "days"),
+}
+
+PANEL_ANALYTES: frozenset[str] = frozenset(_ANALYTE_UNITS)
+
+
+def clinical_value(name: str, value: float) -> int | float:
+    """A feature's value at the precision a clinician would write it."""
+    del name
+    number = float(value)
+    if number.is_integer():
+        return int(number)
+    return round(number, 2)
+
+
+def _clinical_number(value: float, name: str = "") -> str:
+    """Whole integers as ints, other numbers to at most two trimmed decimals."""
+    number = clinical_value(name, value)
+    if isinstance(number, int):
+        return str(number)
+    return f"{number:.2f}".rstrip("0").rstrip(".")
+
+
+def unit_for(analyte: str, *, ascii: bool = False) -> str:
+    """The unit for a lab analyte or scored feature, or '' when unitless."""
+    name = str(analyte or "").strip()
+    if not name:
+        return ""
+    if name in _DURATION_UNITS:
+        return _DURATION_UNITS[name][1]
+    stem = name
+    for suffix in ANCHOR_SUFFIXES:
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    pair = _ANALYTE_UNITS.get(stem)
+    if pair is None:
+        canonical = canonical_analyte(stem)
+        pair = _ANALYTE_UNITS.get(canonical or "")
+    if pair is None:
+        return ""
+    return pair[1] if ascii else pair[0]
+
+
+def clinical_measure(name: str, value: float, unit: str | None = None) -> str:
+    """Format a measurement value with its unit (Unicode display units by default)."""
+    key = str(name or "")
+    text = _clinical_number(float(value), key)
+    resolved_unit = unit_for(key) if unit is None else str(unit)
+    if not resolved_unit:
+        return text
+    if resolved_unit == "%":
+        return f"{text}%"
+    if unit is None:
+        forms = _DURATION_UNITS.get(key)
+        if forms is not None:
+            return f"{text} {forms[0] if text == '1' else forms[1]}"
+    return f"{text} {resolved_unit}"
+
+
 # --- The laboratory-question vocabulary -------------------------------------
 #
 # A question can be about the laboratory panel without naming an analyte: "were any of

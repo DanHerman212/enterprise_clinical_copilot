@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import pytest
 
+from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import prompts
-from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
+from services.agent.engine.tool_executor import presented_factor as _presented_factor, presented_for_model as _presented_for_model
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import (
     normalise_factor_values,
@@ -310,7 +311,7 @@ _ROW = {"pmid": "40000000", "journal": "J Test Med", "year": "2024",
 
 
 def test_an_estimate_above_both_arms_says_so():
-    block = deterministic.comparator_block(
+    block = prompts.comparator_block(
         [dict(_ROW, reported_rate="4.6% vs. 4.2%", rate_kind="comparison")],
         patient_estimate=0.085)
 
@@ -319,7 +320,7 @@ def test_an_estimate_above_both_arms_says_so():
 
 
 def test_an_estimate_between_the_arms_keeps_both_rates():
-    block = deterministic.comparator_block(
+    block = prompts.comparator_block(
         [dict(_ROW, reported_rate="2.6% vs. 12.0%", rate_kind="comparison")],
         patient_estimate=0.09)
 
@@ -328,7 +329,7 @@ def test_an_estimate_between_the_arms_keeps_both_rates():
 
 
 def test_an_estimate_below_both_arms_says_so():
-    block = deterministic.comparator_block(
+    block = prompts.comparator_block(
         [dict(_ROW, reported_rate="9.0% vs. 7.5%", rate_kind="comparison")],
         patient_estimate=0.02)
 
@@ -336,7 +337,7 @@ def test_an_estimate_below_both_arms_says_so():
 
 
 def test_a_real_range_keeps_its_range_wording():
-    block = deterministic.comparator_block(
+    block = prompts.comparator_block(
         [dict(_ROW, reported_rate="1.0% to 1.4%", rate_kind="range")],
         patient_estimate=0.09)
 

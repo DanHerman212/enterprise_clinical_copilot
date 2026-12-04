@@ -66,17 +66,18 @@ def test_no_shipped_module_imports_the_training_package():
 def test_the_layer4_runtime_does_not_import_the_training_package_either():
     """The model client is the one place that could plausibly be tempted to.
 
-    `engine/model.py` reads the model name from `services.mcp.config`, which the
-    deployment stamps; a change that reached for the training registry instead
-    would be the same mistake in the file most likely to make it.
+    `engine/gateway.py` owns the model pin locally and reads deployment config from
+    `services.mcp.config`; a change that reached for the training registry instead
+    would be the same mistake in the files most likely to make it.
     """
-    runtime = pathlib.Path(SERVICES, "agent", "engine", "model.py")
+    for filename in ("model.py", "gateway.py"):
+        runtime = pathlib.Path(SERVICES, "agent", "engine", filename)
 
-    assert runtime.is_file()
-    assert not [
-        module for module, _ in _imports(runtime)
-        if module == TRAINING_ROOT or module.startswith(TRAINING_ROOT + ".")
-    ]
+        assert runtime.is_file()
+        assert not [
+            module for module, _ in _imports(runtime)
+            if module == TRAINING_ROOT or module.startswith(TRAINING_ROOT + ".")
+        ]
 
 
 # --- the Phase 7 manifest ---------------------------------------------------
@@ -177,23 +178,12 @@ POSTPROCESS_LEAVES = {"citations", "guardrail", "answer", "followups",
                       "evidence_state", "discharge_section"}
 
 POSTPROCESS_MODULES = {
-    "root": {"citations", "guardrail", "answer", "followups"},    "engine": {"citations", "answer", "evidence_state"},
+    "root": {"citations", "guardrail", "answer", "followups", "evidence_state"},
+    "engine": {"citations", "answer", "evidence_state"},
     "presentation": {"citations", "evidence_state"},
     "postprocess": {"citations", "guardrail", "answer", "followups",
                     "discharge_section"},
 }
-
-
-def _agent_imports(node):
-    """Module names under services.agent that this node imports."""
-    names = []
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.ImportFrom) and sub.module:
-            if sub.module.startswith("services.agent"):
-                names.append(sub.module)
-        elif isinstance(sub, ast.Import):
-            names.extend(a.name for a in sub.names if a.name.startswith("services.agent"))
-    return names
 
 
 def _package_of(path):
@@ -413,7 +403,24 @@ def _dotted(node):
 PRESENTATION_MODULES = ("a2ui.py", "canvas.py", "domain.py")
 
 #: The transforms that CHANGE a marker rather than resolve one.
-CITATION_TRANSFORMS = frozenset({"renumber_citations", "citation_remap"})
+CITATION_TRANSFORMS = frozenset({
+    "renumber_citations",
+    "citation_remap",
+    "rewrite_pmid_markers",
+    "rewrite_literature_markers",
+    "strip_markers",
+    "strip_numeric_markers",
+    "drop_unknown_markers",
+    "remove_citations",
+    "enforce_citations",
+    "compact_display_numbers",
+    "normalise_carets",
+    "dedupe_list_citations",
+    "collapse_repeated_citations",
+    "restore_global_markers",
+    "_without_markers",
+    "_rewrite_narrative_markers",
+})
 
 #: The four sentences `postprocess/answer.py` owns, by name.
 FALLBACK_CONSTANTS = frozenset({
@@ -458,22 +465,39 @@ def _citation_unit_counts(source):
 
 
 def test_law1_presentation_never_transforms_a_citation_marker():
-    """Law 1, behaviourally: the presentation layer resolves markers, it does not rewrite them.
-
-    `compose_presentation` calls `renumber_citations` and `citation_remap` and publishes
-    the result as the answer (audit L1-1). That is a marker transformation outside the
-    owner, and it means the prose the trace records and the prose the browser renders are
-    produced by different layers — the Law 5 caveat in the same finding.
-    """
+    """Law 1 & 2, behaviourally: presentation resolves settled markers, never mutates prose or markers."""
     offenders = []
     for path, source in _presentation_modules():
-        for node in ast.walk(ast.parse(source)):
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _call_name(node) in CITATION_TRANSFORMS:
-                offenders.append(f"presentation/{path.name}:{node.lineno} {_call_name(node)}")
+                offenders.append(f"presentation/{path.name}:{node.lineno} calls {_call_name(node)}")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name in CITATION_TRANSFORMS:
+                    offenders.append(f"presentation/{path.name}:{node.lineno} defines {node.name}")
+                if node.name == "compose_presentation":
+                    for inner in ast.walk(node):
+                        if (isinstance(inner, ast.Assign)
+                                and any(isinstance(t, ast.Name) and t.id == "answer"
+                                        for t in inner.targets)):
+                            offenders.append(f"presentation/{path.name}:{inner.lineno} mutates answer")
+                        elif (isinstance(inner, ast.AugAssign)
+                              and isinstance(inner.target, ast.Name) and inner.target.id == "answer"):
+                            offenders.append(f"presentation/{path.name}:{inner.lineno} mutates answer")
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name in CITATION_TRANSFORMS:
+                        offenders.append(f"presentation/{path.name}:{node.lineno} imports {alias.name}")
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if (isinstance(target, ast.Subscript)
+                            and isinstance(target.slice, ast.Constant)
+                            and target.slice.value == "text"):
+                        offenders.append(f"presentation/{path.name}:{node.lineno} mutates ['text']")
 
     assert offenders == [], (
-        "the presentation layer must not transform citation markers "
-        "(Charter 13 Law 1; audit L1-1): " + "; ".join(offenders)
+        "the presentation layer must not transform citation markers or mutate prose "
+        "(Charter 13 Laws 1 & 2; audit L1-1): " + "; ".join(offenders)
     )
 
 

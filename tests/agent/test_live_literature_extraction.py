@@ -28,10 +28,10 @@ import json
 
 import pytest
 
-from services.agent.engine import deterministic
+from services.agent.engine import comparators
 from services.agent.engine import model as model_gateway
 from services.agent.engine import prompts
-from services.agent.ingress import contracts as served_admissions
+from services.agent.routing import admission_context as served_admissions
 from services.agent.telemetry import observability
 from services.mcp.tools import literature, rag_search_sections
 from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
@@ -39,19 +39,19 @@ from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
 # --- fixtures: abstracts, and the targets a chart would produce --------------
 
 
-FEMORAL_NECK = deterministic.ClinicalTarget(
+FEMORAL_NECK = comparators.ClinicalTarget(
     condition="displaced femoral neck fracture",
     procedure="hemiarthroplasty",
     anchors=("femoral neck fracture", "hip fracture", "hemiarthroplasty"),
 )
 
-CERVICAL = deterministic.ClinicalTarget(
+CERVICAL = comparators.ClinicalTarget(
     condition="cervical spondylotic myelopathy",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylotic myelopathy", "cervical spine surgery"),
 )
 
-PLEURAL_AFIB = deterministic.ClinicalTarget(
+PLEURAL_AFIB = comparators.ClinicalTarget(
     condition="pleural effusion",
     procedure="thoracentesis",
     anchors=("pleural effusion", "atrial fibrillation"),
@@ -152,7 +152,7 @@ def test_the_pool_keeps_a_cohort_from_another_condition_and_leaves_it_to_the_mod
     before the abstract was read — so a synonym ("arthroplasty" for "replacement") looked
     exactly like an empty search.
     """
-    kept, refused = deterministic.adult_cohorts(
+    kept, refused = comparators.adult_cohorts(
         [HEMIARTHROPLASTY, KNEE_ARTHROPLASTY], FEMORAL_NECK)
 
     assert [article["pmid"] for article in kept] == ["30000001", "30000002"]
@@ -160,7 +160,7 @@ def test_the_pool_keeps_a_cohort_from_another_condition_and_leaves_it_to_the_mod
 
 
 def test_a_paediatric_cohort_is_removed_before_the_pool_is_ranked():
-    kept, refused = deterministic.adult_cohorts(
+    kept, refused = comparators.adult_cohorts(
         [PEDIATRIC_EFFUSION, ADULT_EFFUSION], PLEURAL_AFIB)
 
     assert [article["pmid"] for article in kept] == ["30000031"]
@@ -169,13 +169,13 @@ def test_a_paediatric_cohort_is_removed_before_the_pool_is_ranked():
 
 
 def test_the_paediatric_rule_turns_itself_off_for_a_paediatric_admission():
-    child = deterministic.ClinicalTarget(
+    child = comparators.ClinicalTarget(
         condition="paediatric complicated pleural effusion",
         procedure="thoracentesis",
         anchors=("pleural effusion",),
     )
 
-    kept, refused = deterministic.adult_cohorts([PEDIATRIC_EFFUSION], child)
+    kept, refused = comparators.adult_cohorts([PEDIATRIC_EFFUSION], child)
 
     assert kept == [PEDIATRIC_EFFUSION]
     assert refused == []
@@ -183,7 +183,7 @@ def test_the_paediatric_rule_turns_itself_off_for_a_paediatric_admission():
 
 def test_a_single_anatomical_word_is_not_an_anchor():
     """`hip` appears in a paper about the other hip operation, so it cannot identify one."""
-    target = deterministic.build_target({
+    target = comparators.build_target({
         "condition": "hip fracture",
         "procedure": "",
         "anchor_terms": ["hip", "knee"],
@@ -196,8 +196,8 @@ def test_a_single_anatomical_word_is_not_an_anchor():
 
 
 def test_a_chart_that_names_no_condition_produces_no_target():
-    assert deterministic.build_target({"condition": "", "anchor_terms": []}) is None
-    assert deterministic.build_target(None) is None
+    assert comparators.build_target({"condition": "", "anchor_terms": []}) is None
+    assert comparators.build_target(None) is None
 
 
 # --- the verification gate ---------------------------------------------------
@@ -206,7 +206,7 @@ ARTICLES = {HEMIARTHROPLASTY["pmid"]: HEMIARTHROPLASTY}
 
 
 def test_a_verbatim_row_verifies_and_carries_the_records_citation_line():
-    verified, reason = deterministic.verify_comparator(_row(), ARTICLES, FEMORAL_NECK)
+    verified, reason = comparators.verify_comparator(_row(), ARTICLES, FEMORAL_NECK)
 
     assert reason == ""
     assert verified is not None
@@ -220,7 +220,7 @@ def test_a_verbatim_row_verifies_and_carries_the_records_citation_line():
 
 def test_a_paraphrased_sentence_is_rejected():
     paraphrased = "The 30-day readmission rate was 8.4 percent in this series."
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(rate_sentence=paraphrased), ARTICLES, FEMORAL_NECK)
 
     assert verified is None
@@ -229,7 +229,7 @@ def test_a_paraphrased_sentence_is_rejected():
 
 def test_a_rate_its_own_sentence_does_not_state_is_rejected():
     """The model quoting a real sentence and attaching a different figure to it."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(reported_rate="6.2%"), ARTICLES, FEMORAL_NECK)
 
     assert verified is None
@@ -238,7 +238,7 @@ def test_a_rate_its_own_sentence_does_not_state_is_rejected():
 
 def test_a_ninety_day_rate_is_rejected():
     sentence = "The 90-day readmission rate was 14.1%."
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(reported_rate="14.1%", rate_sentence=sentence), ARTICLES, FEMORAL_NECK)
 
     assert verified is None
@@ -261,7 +261,7 @@ TITLE_HORIZON = {
 
 def test_the_horizon_may_come_from_the_records_title():
     """PMID 24108298's shape: the horizon in the title, the number in the RESULTS."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000007", reported_rate="4.1%",
              rate_sentence="The readmission rate was 4.1%."),
         {"30000007": TITLE_HORIZON}, FEMORAL_NECK)
@@ -280,7 +280,7 @@ CONFLICTING_TITLE = dict(
 
 def test_a_quote_stating_another_horizon_is_refused_even_when_the_title_says_thirty_day():
     """The row publishes the quote, so the quote is what has to be about 30 days."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000008", reported_rate="12.0%",
              rate_sentence="The 90-day readmission rate was 12.0%."),
         {"30000008": CONFLICTING_TITLE}, FEMORAL_NECK)
@@ -290,7 +290,7 @@ def test_a_quote_stating_another_horizon_is_refused_even_when_the_title_says_thi
 
 
 def test_a_horizon_other_than_thirty_days_is_rejected():
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(horizon_days=90), ARTICLES, FEMORAL_NECK)
 
     assert verified is None
@@ -298,7 +298,7 @@ def test_a_horizon_other_than_thirty_days_is_rejected():
 
 
 def test_a_pmid_this_search_did_not_return_is_rejected():
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="99999999"), ARTICLES, FEMORAL_NECK)
 
     assert verified is None
@@ -307,7 +307,7 @@ def test_a_pmid_this_search_did_not_return_is_rejected():
 
 def test_a_row_the_model_declined_is_rejected_with_its_rationale():
     """The model's own refusal is honoured, and recorded rather than silently dropped."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(clinical_match=False, rationale="Includes revision arthroplasty only."),
         ARTICLES, FEMORAL_NECK)
 
@@ -316,7 +316,7 @@ def test_a_row_the_model_declined_is_rejected_with_its_rationale():
 
 
 def test_verification_keeps_good_rows_and_reports_every_failure():
-    verified, rejected = deterministic.verify_comparators(
+    verified, rejected = comparators.verify_comparators(
         [_row(), _row(pmid="99999999")], [HEMIARTHROPLASTY], FEMORAL_NECK)
 
     assert [entry["pmid"] for entry in verified] == ["30000001"]
@@ -328,7 +328,7 @@ def test_verification_keeps_good_rows_and_reports_every_failure():
 
 def test_synonyms_are_anchors_even_when_the_chart_used_other_words():
     """The chart says leiomyoma and the papers say fibroids; both name this condition."""
-    target = deterministic.build_target({
+    target = comparators.build_target({
         "condition": "uterine leiomyoma",
         "procedure": "total abdominal hysterectomy",
         "anchor_terms": ["uterine fibroids", "fibroids", "hysterectomy", "myomectomy"],
@@ -342,7 +342,7 @@ def test_synonyms_are_anchors_even_when_the_chart_used_other_words():
 
 def test_a_generic_operation_class_cannot_stand_alone_as_an_anchor():
     """`arthroplasty` is in a paper about shoulders; `hip` is in a paper about knees."""
-    target = deterministic.build_target({
+    target = comparators.build_target({
         "condition": "hip osteoarthritis",
         "procedure": "total hip arthroplasty",
         "anchor_terms": ["arthroplasty", "replacement", "hip"],
@@ -371,7 +371,7 @@ RANGE_RATE_ARTICLE = {
 
 
 def test_a_span_rate_is_kept_and_marked_as_a_range():
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000005", reported_rate="1.0% to 1.4%",
              rate_sentence="Readmission rates of 1.0% to 1.4% were observed within 30 days."),
         {"30000005": RANGE_RATE_ARTICLE}, FEMORAL_NECK)
@@ -383,7 +383,7 @@ def test_a_span_rate_is_kept_and_marked_as_a_range():
 
 
 def test_a_single_figure_is_marked_as_a_point():
-    verified, _ = deterministic.verify_comparator(_row(), ARTICLES, FEMORAL_NECK)
+    verified, _ = comparators.verify_comparator(_row(), ARTICLES, FEMORAL_NECK)
 
     assert verified is not None
     assert verified["rate_kind"] == "point"
@@ -443,7 +443,7 @@ def test_the_extraction_client_turns_the_consumer_filters_off():
         "HARM_CATEGORY_DANGEROUS_CONTENT"] == "BLOCK_NONE"
     assert model_gateway.build_llm.__doc__
     # The served path is untouched: same module, different thresholds.
-    from services.mcp.config import GEMINI_SAFETY_THRESHOLDS
+    from services.agent.engine.gateway import GEMINI_SAFETY_THRESHOLDS
 
     assert GEMINI_SAFETY_THRESHOLDS["HARM_CATEGORY_DANGEROUS_CONTENT"] != "BLOCK_NONE"
 
@@ -462,7 +462,7 @@ class _WithheldLLM:
 
 def test_a_withheld_reply_still_yields_the_condition_the_chart_states():
     """Measured 2026-11-02: two admissions reported "no condition" for this reason."""
-    result = asyncio.run(deterministic.derive_target(_WithheldLLM(), {
+    result = asyncio.run(comparators.derive_target(_WithheldLLM(), {
         "discharge_diagnosis": "1. Atypical chest pain.\n2. Nausea.\n3. Diabetes.",
         "brief_hospital_course": "",
     }))
@@ -475,7 +475,7 @@ def test_a_withheld_reply_still_yields_the_condition_the_chart_states():
 
 
 def test_the_header_parser_drops_the_numbering_and_the_comorbidities():
-    target = deterministic.fallback_target_from_sections({
+    target = comparators.fallback_target_from_sections({
         "discharge_diagnosis": "Fracture of the right femoral neck, also history of "
                                "Alzheimer's dementia, and hypothyroidism.",
     })
@@ -485,7 +485,7 @@ def test_the_header_parser_drops_the_numbering_and_the_comorbidities():
 
 
 def test_the_header_parser_uses_an_operations_block_when_the_diagnosis_is_blank():
-    target = deterministic.fallback_target_from_sections({
+    target = comparators.fallback_target_from_sections({
         "discharge_diagnosis": "",
         "brief_hospital_course": (
             "The patient went to surgery on the day of admission.\n\n"
@@ -500,7 +500,7 @@ def test_the_header_parser_uses_an_operations_block_when_the_diagnosis_is_blank(
 
 def test_the_header_parser_refuses_a_sentence_about_the_patient():
     """A fallback that searched for "the patient was admitted" would be worse than none."""
-    assert deterministic.fallback_target_from_sections({
+    assert comparators.fallback_target_from_sections({
         "discharge_diagnosis": "",
         "brief_hospital_course": "The patient was admitted after a fall.",
     }) is None
@@ -546,11 +546,11 @@ def test_every_adult_record_up_to_the_input_bound_reaches_the_extraction_turn():
     async def search(terms, wide):
         return {"query": "pooled", "articles": pool}
 
-    result = asyncio.run(deterministic.extract_comparators(
+    result = asyncio.run(comparators.extract_comparators(
         _FakeLLM([_payload([])]), FEMORAL_NECK, search=search))
 
     assert result.passes[0].candidates == 12
-    assert result.passes[0].aligned == deterministic.MAX_EXTRACTION_CANDIDATES
+    assert result.passes[0].aligned == comparators.MAX_EXTRACTION_CANDIDATES
     assert result.passes[0].aligned < result.passes[0].candidates, (
         "the bound is visible in the report rather than hidden")
 
@@ -560,7 +560,7 @@ def test_a_record_with_no_figure_is_read_beside_one_that_states_a_rate():
     async def search(terms, wide):
         return {"query": "pooled", "articles": [NO_FIGURE_REVIEW, WITH_FIGURE]}
 
-    result = asyncio.run(deterministic.extract_comparators(
+    result = asyncio.run(comparators.extract_comparators(
         _FakeLLM([_payload([])]), FEMORAL_NECK, search=search))
 
     assert result.passes[0].candidates == 2
@@ -578,7 +578,7 @@ def test_the_pass_ranks_rate_bearing_abstracts_before_the_cap():
     async def search(terms, wide):
         return {"query": "pooled", "articles": [NO_FIGURE_REVIEW, WITH_FIGURE]}
 
-    pass_ = asyncio.run(deterministic.candidate_pass(search, FEMORAL_NECK))
+    pass_ = asyncio.run(comparators.candidate_pass(search, FEMORAL_NECK))
 
     assert [article["pmid"] for article in pass_.aligned] == ["30000031", "30000030"]
     assert pass_.pool_size == 2
@@ -597,7 +597,7 @@ def test_pubmed_order_survives_as_the_tie_breaker():
     async def search(terms, wide):
         return {"query": "pooled", "articles": [first, second]}
 
-    pass_ = asyncio.run(deterministic.candidate_pass(search, FEMORAL_NECK))
+    pass_ = asyncio.run(comparators.candidate_pass(search, FEMORAL_NECK))
 
     assert [article["pmid"] for article in pass_.aligned] == ["30000040", "30000041"]
 
@@ -629,7 +629,7 @@ ADULT_EFFUSION = dict(
 
 def test_a_paediatric_cohort_is_refused_for_an_adult_admission():
     """Measured 2026-11-02: a J Pediatr Surg cohort passed every other check."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000030", reported_rate="15%",
              rate_sentence="Thirty-day readmission rates were 15% in children with "
                            "pleural effusion managed by drainage."),
@@ -641,12 +641,12 @@ def test_a_paediatric_cohort_is_refused_for_an_adult_admission():
 
 def test_an_adult_age_band_is_not_a_population_mismatch():
     """Octogenarians are the same operation in an older body, not a different patient."""
-    assert not deterministic.names_pediatric_population(
+    assert not comparators.names_pediatric_population(
         "Patients over 80 years old undergoing total hip arthroplasty", "NSQIP")
 
 
 def test_the_paediatric_cohort_never_reaches_the_model():
-    kept, refused = deterministic.adult_cohorts(
+    kept, refused = comparators.adult_cohorts(
         [PEDIATRIC_EFFUSION, ADULT_EFFUSION], PLEURAL_AFIB)
 
     assert [article["pmid"] for article in kept] == ["30000031"]
@@ -654,11 +654,11 @@ def test_the_paediatric_cohort_never_reaches_the_model():
 
 
 def test_the_rule_turns_itself_off_for_a_paediatric_admission():
-    child = deterministic.ClinicalTarget(
+    child = comparators.ClinicalTarget(
         condition="pediatric pleural effusion", anchors=("pleural effusion",))
 
-    assert deterministic.is_pediatric_target(child) is True
-    kept, refused = deterministic.adult_cohorts([PEDIATRIC_EFFUSION], child)
+    assert comparators.is_pediatric_target(child) is True
+    kept, refused = comparators.adult_cohorts([PEDIATRIC_EFFUSION], child)
 
     assert kept == [PEDIATRIC_EFFUSION]
     assert refused == []
@@ -680,22 +680,22 @@ COMPARISON_ARTICLE = {
 
 
 def test_a_two_arm_rate_is_published_with_versus_and_marked_as_a_comparison():
-    rate, kind = deterministic.normalise_rate("7.8% and 11.5%")
+    rate, kind = comparators.normalise_rate("7.8% and 11.5%")
 
     assert rate == "7.8% vs. 11.5%"
     assert kind == "comparison"
 
 
 def test_a_range_stays_a_quotation():
-    assert deterministic.normalise_rate("1.0% to 1.4%") == ("1.0% to 1.4%", "range")
+    assert comparators.normalise_rate("1.0% to 1.4%") == ("1.0% to 1.4%", "range")
 
 
 def test_a_single_figure_is_a_point():
-    assert deterministic.normalise_rate("2.6%") == ("2.6%", "point")
+    assert comparators.normalise_rate("2.6%") == ("2.6%", "point")
 
 
 def test_a_comparison_row_verifies_with_both_figures_kept():
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000032", reported_rate="7.8% and 11.5%",
              rate_sentence="The 30-day readmission rate was 7.8% vs. 11.5% between the "
                            "two models."),
@@ -738,7 +738,7 @@ DECORTICATION = dict(
 
 
 def test_the_models_refusal_is_what_stops_a_different_operation():
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000040", clinical_match=False, reported_rate="50.0%",
              rate_sentence="Among patients with complicated pleural effusion undergoing "
                            "decortication, the 30-day readmission rate was 50.0%."),
@@ -750,7 +750,7 @@ def test_the_models_refusal_is_what_stops_a_different_operation():
 
 def test_a_verbatim_surgical_cohort_is_published_when_the_model_calls_it_a_match():
     """No second opinion: the layer does not re-try the model's clinical judgement."""
-    verified, reason = deterministic.verify_comparator(
+    verified, reason = comparators.verify_comparator(
         _row(pmid="30000040", reported_rate="50.0%",
              rate_sentence="Among patients with complicated pleural effusion undergoing "
                            "decortication, the 30-day readmission rate was 50.0%."),
@@ -830,7 +830,7 @@ def test_one_query_and_one_extraction_per_turn():
 
     llm = _FakeLLM([_payload([_row(pmid="30000100")])])
 
-    result = asyncio.run(deterministic.extract_comparators(llm, FEMORAL_NECK, search=search))
+    result = asyncio.run(comparators.extract_comparators(llm, FEMORAL_NECK, search=search))
 
     assert len(searched) == 1, "one retrieval per turn"
     assert llm.calls == 1, "one extraction per turn"
@@ -851,7 +851,7 @@ def test_the_one_query_asks_for_the_condition_and_its_anchors():
         searched.append((terms, wide))
         return {"query": "pooled", "articles": []}
 
-    asyncio.run(deterministic.extract_comparators(
+    asyncio.run(comparators.extract_comparators(
         _FakeLLM([_payload([])]), FEMORAL_NECK, search=search))
 
     # The FIRST search — the strict pass — because that is the one whose term list is
@@ -881,7 +881,7 @@ def test_a_pool_about_another_condition_is_put_to_the_model_which_refuses_it():
                       "readmission rate was 3.4%.",
     )])])
 
-    result = asyncio.run(deterministic.extract_comparators(llm, FEMORAL_NECK, search=search))
+    result = asyncio.run(comparators.extract_comparators(llm, FEMORAL_NECK, search=search))
 
     assert llm.calls == 1
     assert result.rows == []
@@ -991,7 +991,7 @@ async def _report_one_async(hadm_id: int, llm) -> None:
     notes = await rag_search_sections(hadm_id)
     recorded = [{"name": "rag_search_sections", "args": {"hadm_id": hadm_id},
                  "response": notes}]
-    sections = deterministic.note_sections(recorded)
+    sections = comparators.note_sections(recorded)
 
     print(f"\n{'=' * 78}\nADMISSION {hadm_id}\n{'=' * 78}")
     diagnosis = sections.get("discharge_diagnosis", "")
@@ -999,7 +999,7 @@ async def _report_one_async(hadm_id: int, llm) -> None:
     print(f"[2] DISCHARGE DIAGNOSIS: {diagnosis[:400]}")
     print(f"    BRIEF HOSPITAL COURSE (opening): {course[:400]}")
 
-    derived = await deterministic.derive_target(llm, sections)
+    derived = await comparators.derive_target(llm, sections)
     target = derived.target
     if target is None:
         print(f"[3] NO TARGET: {derived.reason}")
@@ -1021,7 +1021,7 @@ async def _report_one_async(hadm_id: int, llm) -> None:
         captured.append(payload if isinstance(payload, dict) else {})
         return payload
 
-    result = await deterministic.extract_comparators(llm, target, search=search)
+    result = await comparators.extract_comparators(llm, target, search=search)
     rows = result.rows
 
     for index, entry in enumerate(result.passes):

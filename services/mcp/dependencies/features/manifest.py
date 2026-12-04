@@ -37,12 +37,6 @@ def _discover_locked() -> str:
     return models[0].gca_resource.artifact_uri.rstrip("/")
 
 
-def bundle_uri() -> str:
-    """Return GCS directory of the active serving bundle."""
-    with _MANIFEST_LOCK:
-        return _discover_locked()
-
-
 @lru_cache(maxsize=1)
 def _load_manifest_locked() -> dict:
     from google.cloud import storage

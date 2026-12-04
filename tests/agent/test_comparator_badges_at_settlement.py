@@ -118,7 +118,7 @@ def test_the_readmission_search_is_not_the_answers_own_evidence():
 
 
 def test_a_verified_comparator_badge_survives_settlement():
-    """One cohort, on 90000069's shape: the badge is part of the sentence and stays in it."""
+    """One cohort, on 90000069's shape: the badge survives and settles to `^[2]`."""
     settled = answer_text.settle_answer(
         prose=RISK_PARAGRAPH,
         deterministic=None,
@@ -127,7 +127,8 @@ def test_a_verified_comparator_badge_survives_settlement():
         comparators=[COMPARATOR],
     )
 
-    assert "^[PMID: 24108298]" in settled.prose
+    assert "^[2]" in settled.prose
+    assert settled.pmid_numbers == {"24108298": 2}
     assert _citation_flags(settled.flags) == []
 
 
@@ -148,18 +149,20 @@ def test_both_comparator_badges_survive_settlement():
         comparators=comparators,
     )
 
-    assert "^[PMID: 35985540]" in settled.prose
-    assert "^[PMID: 33534292]" in settled.prose
+    assert "^[1]" in settled.prose
+    assert "^[2]" in settled.prose
+    assert settled.pmid_numbers == {"35985540": 1, "33534292": 2}
     assert _citation_flags(settled.flags) == []
 
 
 def test_the_state_adapter_reads_the_same_rows():
-    """`sanitize_answer_markers` holds a state, so it must allow what the graph allows."""
+    """`graph._settle` reads the comparator rows and resolves the badge without flagging it."""
     state = _state(RISK_PARAGRAPH, comparators=[COMPARATOR])
 
-    answer_text.sanitize_answer_markers(state)
+    graph._settle(state, prose=RISK_PARAGRAPH)
 
-    assert "^[PMID: 24108298]" in state["messages"][-1].content
+    assert "^[2]" in state["messages"][-1].content
+    assert state["pmid_numbers"] == {"24108298": 2}
     assert "guardrail_flags" not in state
 
 
@@ -216,7 +219,8 @@ def test_the_surviving_badge_reaches_the_wire_and_resolves_to_its_row():
     state = _state(RISK_PARAGRAPH, comparators=[COMPARATOR])
 
     graph._settle(state, prose=RISK_PARAGRAPH)
-    assert "^[PMID: 24108298]" in state["messages"][-1].content
+    assert "^[2]" in state["messages"][-1].content
+    assert state["pmid_numbers"] == {"24108298": 2}
 
     out = a2ui.compose_presentation(
         "/ehr",
@@ -227,6 +231,7 @@ def test_the_surviving_badge_reaches_the_wire_and_resolves_to_its_row():
         evidence=state["tool_calls"],
         citation_map=state.get("citation_display_map") or {},
         comparators=[COMPARATOR],
+        pmid_numbers=state.get("pmid_numbers"),
     )
 
     narrative = _narrative_component(out["a2ui"])

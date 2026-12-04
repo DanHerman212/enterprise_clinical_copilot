@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import json
 
-from services.agent.postprocess import citations
 from services.agent.engine import graph
+from services.agent.engine import mcp_client
+from services.agent.postprocess import citations
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.presentation.a2ui import resolve_sources
 
@@ -75,22 +76,25 @@ class TestTheAnalytesCarryNumbers:
     def test_each_analyte_gets_a_citation_number_the_model_can_write(self):
         """The defect, at the layer that caused it: the model was shown a series with no
         numbers on it and told every clinical claim must cite one."""
-        rendered = json.loads(graph._render_tool_result(LABS))
+        from services.agent.engine import tool_executor
+        rendered = json.loads(tool_executor.render_tool_result(LABS))
         assert [trend["cite"] for trend in rendered["trends"]] == [1, 2]
 
     def test_the_numbering_continues_across_tool_results(self):
         """Four note sections then a panel: the panel starts at 5, not at 1."""
-        rendered = json.loads(graph._render_tool_result(LABS, offset=4))
+        from services.agent.engine import tool_executor
+        rendered = json.loads(tool_executor.render_tool_result(LABS, offset=4))
         assert [trend["cite"] for trend in rendered["trends"]] == [5, 6]
 
     def test_one_definition_of_a_citable_unit(self):
         """Two layers count these and must agree, so there is one function and both call
         it. A retrieval payload contributes a unit per passage; a panel one per analyte; a
         prediction none at all."""
+        from services.agent.engine import tool_executor
         assert citations.passage_total(LABS) == 2
         assert citations.passage_total(NOTES) == 1
         assert citations.passage_total(PREDICT_CALL["response"]) == 0
-        assert graph._passage_total(LABS) == citations.passage_total(LABS)
+        assert tool_executor.passage_total(LABS) == citations.passage_total(LABS)
 
 
 # --- the citation: opening a lab marker shows the trajectory ------------------

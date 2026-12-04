@@ -2,9 +2,12 @@
 
 
 import asyncio
+from dataclasses import dataclass
+import inspect
 import logging
+import random
 import re
-from typing import Any
+from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
@@ -12,10 +15,15 @@ from services.agent.engine import gateway
 from services.agent.postprocess import answer
 from services.agent.telemetry import stages
 from services.agent.telemetry.stages import emit
-from services.mcp.config import GEMINI_REASONING_EFFORT  # noqa: F401
 from shared import model_outcomes
 
 logger = logging.getLogger(__name__)
+
+GEMINI_MODEL = gateway.GEMINI_MODEL
+HELPER_MODEL = gateway.HELPER_MODEL
+AGENT_MODEL = gateway.AGENT_MODEL
+GEMINI_MAX_OUTPUT_TOKENS = gateway.GEMINI_MAX_OUTPUT_TOKENS
+GEMINI_REASONING_EFFORT = gateway.GEMINI_REASONING_EFFORT
 
 MODEL_TIMEOUT_SECONDS = gateway.MODEL_TIMEOUT_SECONDS
 
@@ -25,9 +33,9 @@ MODEL_MAX_ATTEMPTS = gateway.MODEL_MAX_ATTEMPTS
 CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
 CALL_PROFILE_LOW = gateway.CALL_PROFILE_LOW
 CALL_PROFILE_MINIMAL = gateway.CALL_PROFILE_MINIMAL
-CALL_PROFILES = gateway.CALL_PROFILES
-call_profile = gateway.call_profile
 resolved_thinking_level = gateway.resolved_thinking_level
+
+HELPER_COMMANDS: frozenset[str] = frozenset({"summarize", "meds", "labs"})
 
 FORMATTING_PROFILES: dict[str, str] = {
     "summarize": CALL_PROFILE_LOW,
@@ -37,9 +45,21 @@ FORMATTING_PROFILES: dict[str, str] = {
 }
 
 
-def formatting_profile(wire: str | None) -> str:
+def command_model_and_profile(
+    wire: str | None, model: str | None = None
+) -> tuple[str, str]:
+    """Return `(effective_model, call_profile)` for a command route."""
+    key = str(wire or "")
+    target = model or GEMINI_MODEL
+    if key in HELPER_COMMANDS and target == GEMINI_MODEL:
+        return HELPER_MODEL, CALL_PROFILE_MINIMAL
+    return target, FORMATTING_PROFILES.get(key, CALL_PROFILE_DEFAULT)
+
+
+def formatting_profile(wire: str | None, *, model: str | None = None) -> str:
     """The call profile this command's model work runs on; the default when it names none."""
-    return FORMATTING_PROFILES.get(str(wire or ""), CALL_PROFILE_DEFAULT)
+    _effective_model, profile = command_model_and_profile(wire, model=model)
+    return profile
 
 
 def build_llm(model: str, *, call_profile: str = CALL_PROFILE_DEFAULT):
@@ -72,12 +92,67 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
 STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+_RETRY_BASE_SECONDS = 1.5
+_RETRY_MAX_SECONDS = 20.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32
 
 
-def has_deliberation(chunk: Any) -> bool:
-    """Whether `chunk` carries model reasoning/thought content (stream liveness)."""
-    return bool(deliberation_text(chunk))
+def _invoke_retry_hook(on_retry: Any, attempt: int, exc: BaseException, delay: float) -> Any:
+    try:
+        params = list(inspect.signature(on_retry).parameters.values())
+    except (TypeError, ValueError):
+        return on_retry(attempt, exc, delay)
+    if any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params):
+        return on_retry(attempt, exc, delay)
+    positional = [
+        p for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(positional) == 0:
+        return on_retry()
+    if len(positional) == 1:
+        return on_retry(attempt)
+    if len(positional) == 2:
+        return on_retry(attempt, delay)
+    return on_retry(attempt, exc, delay)
+
+
+async def ainvoke_with_retry(
+    llm: Any,
+    messages: Any,
+    *,
+    config: dict[str, Any] | None = None,
+    timeout_s: float | None = None,
+    on_retry: Any = None,
+    max_attempts: int = 3,
+) -> Any:
+    """Invoke `llm.ainvoke` with capacity-backoff retry and optional per-attempt timeout."""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(1, attempts + 1):
+        try:
+            coro = (
+                llm.ainvoke(messages)
+                if config is None
+                else llm.ainvoke(messages, config=config)
+            )
+            if timeout_s is not None:
+                return await asyncio.wait_for(coro, timeout=timeout_s)
+            return await coro
+        except Exception as exc:
+            if attempt >= attempts or gateway.classify_error(exc) != gateway.CAPACITY:
+                raise
+            ceiling = min(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)), _RETRY_MAX_SECONDS)
+            delay = ceiling * (0.5 + random.random())
+            if on_retry is not None:
+                maybe = _invoke_retry_hook(on_retry, attempt, exc, delay)
+                if inspect.isawaitable(maybe):
+                    await maybe
+            logger.warning(
+                "model ainvoke hit capacity (attempt %d/%d); retrying in %.1fs: %s",
+                attempt, attempts, delay, exc,
+            )
+            await asyncio.sleep(delay)
+    raise AssertionError("unreachable: loop returns or raises")
 
 
 def deliberation_text(chunk: Any) -> str:
@@ -139,12 +214,73 @@ class ThoughtHeadlineExtractor:
         return emitted
 
 
+@dataclass
+class StreamProgress:
+    """Mutable progress state updated in place as `consume_stream` reads chunks."""
+
+    seen_output: bool = False
+    seen_thought: bool = False
+
+
+async def consume_stream(
+    llm: Any,
+    messages: list[Any],
+    *,
+    config: dict[str, Any] | None = None,
+    first_token_timeout: float = STREAM_FIRST_TOKEN_TIMEOUT_S,
+    chunk_timeout: float = STREAM_CHUNK_TIMEOUT_S,
+    on_text: Callable[[str], None] | None = None,
+    on_thought: Callable[[str], None] | None = None,
+    track_tool_calls: bool = False,
+    progress: StreamProgress | None = None,
+) -> Any:
+    """Drain `llm.astream`, invoking `on_text`/`on_thought` while tracking liveness timeouts."""
+    state = progress if progress is not None else StreamProgress()
+    turn: Any = None
+    headlines = ThoughtHeadlineExtractor()
+    raw_stream = llm.astream(messages) if config is None else llm.astream(messages, config=config)
+    stream = raw_stream.__aiter__()
+    try:
+        while True:
+            try:
+                timeout = (
+                    first_token_timeout
+                    if not (state.seen_output or state.seen_thought)
+                    else chunk_timeout
+                )
+                chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
+            except StopAsyncIteration:
+                break
+            turn = chunk if turn is None else turn + chunk
+            piece = text_of(chunk.content)
+            has_tools = track_tool_calls and (
+                has_tool_call(chunk) or bool(getattr(chunk, "tool_calls", None))
+            )
+            if piece or has_tools:
+                state.seen_output = True
+            else:
+                thought = deliberation_text(chunk)
+                if thought:
+                    state.seen_thought = True
+                    if on_thought is not None and not state.seen_output:
+                        for title in headlines.feed(thought):
+                            on_thought(title)
+            if piece and on_text is not None:
+                on_text(piece)
+    finally:
+        aclose = getattr(stream, "aclose", None)
+        if callable(aclose):
+            try:
+                await aclose()
+            except Exception:  # noqa: BLE001 — ignore stream close errors
+                pass
+    return turn
+
+
 async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
     pieces: list[str] = []
     turn: AIMessageChunk | None = None
-    seen_output = False
-    seen_thought = False
     prefix_buf: list[str] = []
     decided_streaming = False
 
@@ -167,56 +303,35 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
             emit(on_event, stages.answer_delta_event(joined))
             prefix_buf.clear()
 
+    def _on_text(piece: str) -> None:
+        pieces.append(piece)
+        if immediate:
+            _flush_immediate(piece)
+
+    def _on_thought(title: str) -> None:
+        if on_event is not None:
+            emit(on_event, stages.reviewing_event(label=title))
+
     for attempt in range(2):
         pieces = []
         turn = None
-        seen_output = False
-        seen_thought = False
         prefix_buf.clear()
         decided_streaming = False
-        headlines = ThoughtHeadlineExtractor()
+        progress = StreamProgress()
         try:
-            stream = llm.astream(messages).__aiter__()
-            try:
-                while True:
-                    try:
-                        timeout = (
-                            STREAM_FIRST_TOKEN_TIMEOUT_S
-                            if not (seen_output or seen_thought)
-                            else STREAM_CHUNK_TIMEOUT_S
-                        )
-                        chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
-                    except StopAsyncIteration:
-                        break
-                    turn = chunk if turn is None else turn + chunk
-                    piece = text_of(chunk.content)
-                    if (
-                        piece
-                        or has_tool_call(chunk)
-                        or bool(getattr(chunk, "tool_calls", None))
-                    ):
-                        seen_output = True
-                    else:
-                        thought = deliberation_text(chunk)
-                        if thought:
-                            seen_thought = True
-                            if on_event is not None and not seen_output:
-                                for title in headlines.feed(thought):
-                                    emit(on_event, stages.reviewing_event(label=title))
-                    if piece:
-                        pieces.append(piece)
-                        if immediate:
-                            _flush_immediate(piece)
-            finally:
-                aclose = getattr(stream, "aclose", None)
-                if callable(aclose):
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001 — ignore stream close errors
-                        pass
+            turn = await consume_stream(
+                llm,
+                messages,
+                first_token_timeout=STREAM_FIRST_TOKEN_TIMEOUT_S,
+                chunk_timeout=STREAM_CHUNK_TIMEOUT_S,
+                on_text=_on_text,
+                on_thought=_on_thought if on_event is not None else None,
+                track_tool_calls=True,
+                progress=progress,
+            )
             break
         except Exception as exc:  # noqa: BLE001 — fallback only before visible output/tool calls
-            if seen_output:
+            if progress.seen_output:
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
@@ -276,11 +391,6 @@ TRUNCATED_SENTENCE = (
 )
 
 
-def metadata(message: Any) -> dict:
-    """The response metadata of a message, or an empty mapping."""
-    return dict(getattr(message, "response_metadata", None) or {})
-
-
 def finish_reason(message: Any) -> str | None:
     """The model's own reason for stopping, upper-cased, or None if unreported."""
     return model_outcomes.native_reason(message)
@@ -303,7 +413,8 @@ def filtered_categories(message: Any) -> list[str] | None:
 
 def served_model(message: Any) -> str | None:
     """The model version that answered, as opposed to the one we asked for."""
-    name = metadata(message).get("model_name")
+    meta = getattr(message, "response_metadata", None)
+    name = meta.get("model_name") if isinstance(meta, dict) else None
     return str(name) if name else None
 
 

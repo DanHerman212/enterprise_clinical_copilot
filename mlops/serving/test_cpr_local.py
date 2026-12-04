@@ -20,9 +20,9 @@ from pathlib import Path
 from google.cloud import aiplatform, bigquery
 from google.cloud.aiplatform.prediction import LocalModel
 
-CPR_SRC = str(Path(__file__).resolve().parents[1] / "pipelines" / "serving" / "cpr")
+CPR_SRC = str(Path(__file__).resolve().parent / "cpr")
 sys.path.insert(0, CPR_SRC)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from predictor import ReadmissionPredictor  # noqa: E402
 from mlops.data.config import get_project_id  # noqa: E402
 from mlops.serving.deploy_cpr import ensure_image  # noqa: E402
@@ -100,7 +100,7 @@ def main() -> None:
     )
 
     with local_model.deploy_to_local_endpoint(
-        artifact_uri=BUNDLE_URI, credential_path=CREDS
+        artifact_uri=bundle_uri, credential_path=CREDS
     ) as endpoint:
         for label, instance in (("positional-list", positional), ("named-dict", named)):
             resp = endpoint.predict(

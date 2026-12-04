@@ -22,6 +22,8 @@ from unittest.mock import patch
 
 from services.agent.engine import deterministic
 from services.agent.engine import graph
+from services.agent.engine import mcp_client
+from services.agent.engine import tool_executor
 from services.agent.engine import model as model_gateway
 from services.agent.engine import prompts
 from services.agent.engine.deterministic import run_command
@@ -189,12 +191,12 @@ def test_each_passage_carries_the_number_its_marker_must_use():
     """
     import json
 
-    rendered = graph._render_tool_result({"passages": [{"section": "a"}, {"section": "b"},
-                                                       {"section": "c"}]})
+    rendered = tool_executor.render_tool_result({"passages": [{"section": "a"}, {"section": "b"},
+                                                            {"section": "c"}]})
     assert [entry["cite"] for entry in json.loads(rendered)["passages"]] == [1, 2, 3]
     # And the payload the citation layer resolves against is untouched.
     payload = {"passages": [{"section": "a"}, {"section": "b"}]}
-    graph._render_tool_result(payload)
+    tool_executor.render_tool_result(payload)
     assert all("cite" not in passage for passage in payload["passages"])
 
 

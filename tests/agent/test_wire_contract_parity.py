@@ -34,7 +34,15 @@ SIBLING = Path(__file__).resolve().parents[3] / "danielmherman"
 SITE_INTENT = SIBLING / "demo" / "ask" / "intent.py"
 SITE_CONVERSATIONS = SIBLING / "demo" / "conversations.py"
 
-HAS_SIBLING = SITE_INTENT.exists()
+def _readable_file(path: Path) -> bool:
+    """Return True if path exists and is readable (returns False on sandbox EPERM)."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+HAS_SIBLING = _readable_file(SITE_INTENT)
 NO_SIBLING = "the site repository is not checked out beside this one"
 
 # One sendable body per declared field, written out rather than derived: the point
@@ -159,7 +167,7 @@ def test_every_field_the_site_forwards_is_a_field_this_service_admits():
         contracts.ACCEPTED_REQUEST_FIELDS)
 
 
-@skipUnless(SITE_CONVERSATIONS.exists(), NO_SIBLING)
+@skipUnless(_readable_file(SITE_CONVERSATIONS), NO_SIBLING)
 def test_the_site_replay_bounds_are_this_service_s_bounds():
     """The site windows a replay to what this service accepts, and the window is
     the site's own literals (`demo/conversations.py:30-32`).

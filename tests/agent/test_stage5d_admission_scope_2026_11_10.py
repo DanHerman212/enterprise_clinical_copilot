@@ -165,11 +165,14 @@ def test_the_model_is_not_shown_the_admission_sentence(monkeypatch):
 
 
 def test_a_replayed_turn_is_not_shown_the_admission_sentence():
-    """The single-turn replay helper is the path a turn without tool calls takes."""
-    messages = graph.replayed_turns([{
-        "question": "/ehr For admission 90000069.",
-        "answer": "A summary.",
-    }])
+    """`replay_messages` strips the composed admission sentence even without tool calls."""
+    messages, _, _ = asyncio.run(graph.replay_messages(
+        None,
+        [{
+            "question": "/ehr For admission 90000069.",
+            "answer": "A summary.",
+        }],
+    ))
 
     assert messages[0].content == "/ehr"
 

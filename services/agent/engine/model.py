@@ -35,8 +35,6 @@ CALL_PROFILE_LOW = gateway.CALL_PROFILE_LOW
 CALL_PROFILE_MINIMAL = gateway.CALL_PROFILE_MINIMAL
 resolved_thinking_level = gateway.resolved_thinking_level
 
-HELPER_COMMANDS: frozenset[str] = frozenset({"summarize", "meds", "labs"})
-
 FORMATTING_PROFILES: dict[str, str] = {
     "summarize": CALL_PROFILE_LOW,
     "meds": CALL_PROFILE_LOW,
@@ -51,8 +49,6 @@ def command_model_and_profile(
     """Return `(effective_model, call_profile)` for a command route."""
     key = str(wire or "")
     target = model or GEMINI_MODEL
-    if key in HELPER_COMMANDS and target == GEMINI_MODEL:
-        return HELPER_MODEL, CALL_PROFILE_MINIMAL
     return target, FORMATTING_PROFILES.get(key, CALL_PROFILE_DEFAULT)
 
 
@@ -89,8 +85,7 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-HELPER_FIRST_TOKEN_TIMEOUT_S = 10.0
-STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
 FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 _RETRY_BASE_SECONDS = 1.5
@@ -126,7 +121,6 @@ async def ainvoke_with_retry(
     timeout_s: float | None = None,
     on_retry: Any = None,
     max_attempts: int = 3,
-    fallback_llm_factory: Callable[[], Any] | None = None,
 ) -> Any:
     """Invoke `llm.ainvoke` with capacity-backoff retry and optional per-attempt timeout."""
     attempts = max(1, int(max_attempts))
@@ -141,26 +135,7 @@ async def ainvoke_with_retry(
                 return await asyncio.wait_for(coro, timeout=timeout_s)
             return await coro
         except Exception as exc:
-            kind = gateway.classify_error(exc)
-            timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            if fallback_llm_factory is not None and (
-                timed_out or kind in (gateway.CAPACITY, gateway.TRANSPORT)
-            ):
-                logger.warning(
-                    "model ainvoke failed (%s); failing over to fallback model: %s",
-                    kind,
-                    exc,
-                )
-                return await ainvoke_with_retry(
-                    fallback_llm_factory(),
-                    messages,
-                    config=config,
-                    timeout_s=FALLBACK_AINVOKE_TIMEOUT_S,
-                    on_retry=on_retry,
-                    max_attempts=2,
-                    fallback_llm_factory=None,
-                )
-            if attempt >= attempts or kind != gateway.CAPACITY:
+            if attempt >= attempts or gateway.classify_error(exc) != gateway.CAPACITY:
                 raise
             ceiling = min(_RETRY_BASE_SECONDS * (2 ** (attempt - 1)), _RETRY_MAX_SECONDS)
             delay = ceiling * (0.5 + random.random())
@@ -298,14 +273,7 @@ async def consume_stream(
     return turn
 
 
-async def streamed_turn(
-    llm,
-    messages,
-    on_event,
-    *,
-    immediate: bool = False,
-    fallback_llm_factory: Callable[[], Any] | None = None,
-) -> AIMessage:
+async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
     pieces: list[str] = []
     turn: AIMessageChunk | None = None
@@ -350,11 +318,7 @@ async def streamed_turn(
             turn = await consume_stream(
                 llm,
                 messages,
-                first_token_timeout=(
-                    HELPER_FIRST_TOKEN_TIMEOUT_S
-                    if fallback_llm_factory is not None
-                    else STREAM_FIRST_TOKEN_TIMEOUT_S
-                ),
+                first_token_timeout=STREAM_FIRST_TOKEN_TIMEOUT_S,
                 chunk_timeout=STREAM_CHUNK_TIMEOUT_S,
                 on_text=_on_text,
                 on_thought=_on_thought if on_event is not None else None,
@@ -367,20 +331,6 @@ async def streamed_turn(
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            if fallback_llm_factory is not None and (
-                timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY)
-            ):
-                logger.warning(
-                    "streamed_turn failed (%s) before visible output; failing over to fallback model: %s",
-                    kind,
-                    exc,
-                )
-                return await streamed_turn(
-                    fallback_llm_factory(),
-                    messages,
-                    on_event,
-                    immediate=immediate,
-                )
             if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
                 logger.warning(
                     "streamed_turn hit transient %s before visible output; retrying once: %s",

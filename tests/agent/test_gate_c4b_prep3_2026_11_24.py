@@ -33,7 +33,7 @@ from services.mcp.runtime import timeout_chain
 
 
 def test_the_retry_ladder_finishes_inside_the_ask_deadline():
-    """Three attempts at 30 s, and room to spare before the question is cut off.
+    """Two attempts at 30 s, and room to spare before the question is cut off.
 
     The numbers are a budget, not a preference. At the values this replaced — 60 s and
     three retries — the worst case was 240 s inside a 110 s deadline, which is how
@@ -43,7 +43,7 @@ def test_the_retry_ladder_finishes_inside_the_ask_deadline():
     chain = timeout_chain()
 
     assert chain.model == 30.0
-    assert model_gateway.MODEL_MAX_RETRIES == 2
+    assert model_gateway.MODEL_MAX_RETRIES == 1
     ladder = (model_gateway.MODEL_MAX_RETRIES + 1) * chain.model
     assert ladder < chain.ask
     assert ladder <= chain.ask - 10

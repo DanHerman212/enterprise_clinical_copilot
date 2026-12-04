@@ -420,9 +420,7 @@ def _ehr_helper_llm(model: str) -> Any:
     """The client for background `/ehr` PubMed target and comparator extraction."""
     if extraction_llm_factory is not _DEFAULT_EXTRACTION_FACTORY:
         return extraction_llm_factory(model)
-    # Run background PubMed extraction on the primary model (`CALL_PROFILE_LOW`) so it
-    # does not compete with the fast `HELPER_MODEL` prose stream on capacity.
-    return model_turn.build_extraction_llm(model, call_profile=model_turn.CALL_PROFILE_LOW)
+    return model_turn.build_extraction_llm(model, call_profile=gateway.CALL_PROFILE_EXTRACTION)
 
 
 async def _readmission_comparators(
@@ -494,31 +492,6 @@ def _formatting_target(command: Command, model: str) -> tuple[str, str]:
 def _formatting_client(command: Command, model: str) -> Any:
     target_model, call_profile = _formatting_target(command, model)
     return model_turn.build_llm(target_model) if call_profile == model_turn.CALL_PROFILE_DEFAULT else model_turn.build_llm(target_model, call_profile=call_profile)
-
-
-_DEFAULT_FORMATTING_CLIENT = _formatting_client
-
-
-def _fallback_formatting_factory(
-    command: Command,
-    model: str,
-    config: dict[str, Any] | None = None,
-) -> Callable[[], Any] | None:
-    """Lazy primary-model fallback factory when `HELPER_MODEL` hits capacity or stalls."""
-    if _formatting_client is not _DEFAULT_FORMATTING_CLIENT:
-        return None
-    if _formatting_target(command, model)[0] != gateway.HELPER_MODEL or model != gateway.GEMINI_MODEL:
-        return None
-
-    def _build() -> Any:
-        client = model_turn.build_llm(
-            gateway.GEMINI_MODEL, call_profile=model_turn.CALL_PROFILE_LOW,
-        )
-        if config and callable(getattr(client, "with_config", None)):
-            return client.with_config(config)
-        return client
-
-    return _build
 
 
 @dataclass
@@ -623,21 +596,12 @@ async def _merge_predict_task(run: _CommandRun, predict_task: Any) -> None:
 
 
 async def _invoke_formatter(run: _CommandRun, llm: Any, messages: list[Any], config: dict[str, Any], *, timeout_s: float | None = None) -> Any:
-    fallback_factory = _fallback_formatting_factory(
-        run.command, run.model, config if run.stream_model else None,
-    )
     if run.stream_model:
         configured = llm.with_config(config) if config and callable(getattr(llm, "with_config", None)) else llm
-        return await model_turn.streamed_turn(
-            configured, messages, run.emit_stream_event, immediate=True,
-            fallback_llm_factory=fallback_factory,
-        )
+        return await model_turn.streamed_turn(configured, messages, run.emit_stream_event, immediate=True)
     cfg = config or None
     try:
-        return await model_turn.ainvoke_with_retry(
-            llm, messages, config=cfg, timeout_s=timeout_s, on_retry=None, max_attempts=3,
-            fallback_llm_factory=fallback_factory,
-        )
+        return await model_turn.ainvoke_with_retry(llm, messages, config=cfg, timeout_s=timeout_s, on_retry=None, max_attempts=3)
     except (TimeoutError, asyncio.TimeoutError) as exc:
         if timeout_s is None:
             raise

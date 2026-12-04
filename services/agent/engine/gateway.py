@@ -65,7 +65,7 @@ GEMINI_SAFETY_THRESHOLDS = {
 }
 
 MODEL_TIMEOUT_SECONDS = timeout_chain().model
-MODEL_MAX_RETRIES = 2
+MODEL_MAX_RETRIES = 1
 MODEL_MAX_ATTEMPTS = MODEL_MAX_RETRIES + 1
 
 CLINICAL_SAFETY_SETTINGS = {
@@ -498,6 +498,9 @@ def bind_profile(model: Any, profile_or_request: CallProfile | str | Mapping[str
     profile_ = profile_for(model)
     cp = _coerce_call_profile(profile_or_request, profile_)
     resolved = call_profile_parameters(profile_, cp)
+    if getattr(model, "gateway_profile", None) is not None and resolved:
+        inner = getattr(model, "_primary", model)
+        resolved = {k: v for k, v in resolved.items() if getattr(inner, k, None) != v}
     return binder(**resolved) if resolved else model
 
 
@@ -605,12 +608,13 @@ def _google_client(
     safety = (
         GEMINI_SAFETY_THRESHOLDS if safety_profile == SAFETY_SERVED else CLINICAL_SAFETY_SETTINGS
     )
+    is_gemini_4 = profile_.name.startswith("gemini-4")
     parameters: dict[str, Any] = {
         "model": profile_.wire_model,
         "project": config.PROJECT,
         "location": profile_.location,
         "vertexai": True,
-        "temperature": 0,
+        "temperature": (None if is_gemini_4 else 0),
         "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
         **construction_parameters(profile_, effort),
         "max_retries": MODEL_MAX_ATTEMPTS,
@@ -620,8 +624,12 @@ def _google_client(
     if extra and "thinking_level" in extra:
         parameters.pop("reasoning_effort", None)
     parameters.update(extra or {})
-    if profile_.name.startswith("gemini-4") and safety_profile == SAFETY_SERVED:
-        parameters.setdefault("include_thoughts", True)
+    if is_gemini_4:
+        low_or_extraction = (
+            safety_profile == SAFETY_EXTRACTION
+            or parameters.get("thinking_level") == THINKING_LOW
+        )
+        parameters.setdefault("include_thoughts", not low_or_extraction)
     return ChatGoogleGenerativeAI(**parameters)
 
 

@@ -643,11 +643,7 @@ def _google_client(
         parameters.pop("reasoning_effort", None)
     parameters.update(extra or {})
     if is_gemini_4:
-        low_or_extraction = (
-            safety_profile == SAFETY_EXTRACTION
-            or parameters.get("thinking_level") == THINKING_LOW
-        )
-        parameters.setdefault("include_thoughts", not low_or_extraction)
+        parameters.setdefault("include_thoughts", safety_profile == SAFETY_SERVED)
     return ChatGoogleGenerativeAI(**parameters)
 
 

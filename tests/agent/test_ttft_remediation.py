@@ -864,11 +864,11 @@ def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
 
 
 def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
-    """Hydrogen omits temperature, disables include_thoughts for LOW/extraction, and keeps it for default reasoning."""
+    """Hydrogen omits temperature, keeps include_thoughts=True for all served turns, and disables it for extraction."""
     cmd_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_LOW)
     cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
     assert cmd_inner.temperature is None
-    assert cmd_inner.include_thoughts is False
+    assert cmd_inner.include_thoughts is True
     assert cmd_inner.thinking_level == "low"
 
     ext_llm = model_turn.build_extraction_llm(

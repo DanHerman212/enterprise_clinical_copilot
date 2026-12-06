@@ -559,13 +559,14 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guard is 25s and fallback ainvoke bound is 35s."""
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
-    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 35.0
+    """Stream first-token guard is 12s, chunk guard is 20s, and fallback ainvoke bound is 22s."""
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 12.0
+    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 20.0
+    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 22.0
 
 
 def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
-    """A pre-output first-token timeout falls back cleanly once to `ainvoke` without a second stream retry."""
+    """A pre-output first-token timeout retries a fresh stream once before falling back to `ainvoke`."""
 
     class _TimeoutFallbackLLM:
         def __init__(self) -> None:
@@ -585,7 +586,7 @@ def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
     events: list[dict] = []
     reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
 
-    assert llm.used == ["astream", "ainvoke"]
+    assert llm.used == ["astream", "astream", "ainvoke"]
     assert model_turn.text_of(reply.content) == "Recovered via single fallback."
     assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
         "Recovered via single fallback."
@@ -669,7 +670,7 @@ def test_thought_headline_extractor_supports_headings_80_chars_clinical_words_an
     )
     assert model_turn.text_of(reply.content) == "Final answer."
     review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
-    assert review_labels == ["Synthesizing Clinical Findings"]
+    assert review_labels == ["Analyzing Clinical Evidence"]
 
 
 def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch):
@@ -980,10 +981,10 @@ def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
 
 
 def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
-    """Hydrogen pins temperature=0, keeps include_thoughts=True for all served turns, and disables it for extraction."""
+    """Hydrogen keeps native sampling (`temperature=None`) and `include_thoughts=True` on served turns, while extraction pins `temperature=0` and disables thoughts."""
     cmd_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_LOW)
     cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
-    assert cmd_inner.temperature == 0
+    assert cmd_inner.temperature is None
     assert cmd_inner.include_thoughts is True
     assert cmd_inner.thinking_level == "low"
 
@@ -998,7 +999,7 @@ def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
 
     ft_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_DEFAULT)
     ft_inner = getattr(ft_llm, "_primary", ft_llm)
-    assert ft_inner.temperature == 0
+    assert ft_inner.temperature is None
     assert ft_inner.include_thoughts is True
     assert ft_inner.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
 

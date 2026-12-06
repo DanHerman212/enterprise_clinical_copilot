@@ -56,15 +56,13 @@ def test_the_served_path_keeps_the_synthesis_level():
 # --------------------------------------------------------------------------------------
 
 
-def test_the_input_bound_is_five_and_the_reply_ceiling_is_the_client_default():
-    """Five since Stage 9A, and the number is the point rather than the ceiling.
+def test_the_input_bound_is_eight_and_the_reply_ceiling_is_the_client_default():
+    """Bounded to 8 aligned, age-compatible abstracts (up from 5 so primary cohorts fit).
 
-    Ten abstracts in PubMed's order was one rate-bearing cohort and nine that could not
-    produce a row, and the model proposed the wrong one (`90000090`, 2026-11-09). The
-    reply ceiling is unchanged: five abstracts fit comfortably in the client default,
-    which is what let the ceiling come back down from twice that.
+    Pre-extraction age and surgical-approach filtering keeps unrelated cohorts out of the
+    top slots while still fitting comfortably within the client output token ceiling.
     """
-    assert comparators.MAX_EXTRACTION_CANDIDATES == 5
+    assert comparators.MAX_EXTRACTION_CANDIDATES == 8
     assert comparators.COMPARATOR_REPLY_TOKENS == gateway.GEMINI_MAX_OUTPUT_TOKENS
 
 

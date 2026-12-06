@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import inspect
 import logging
 import re
 from typing import Any, Callable, Iterator
@@ -597,10 +598,22 @@ async def _merge_predict_task(run: _CommandRun, predict_task: Any) -> None:
 
 
 async def _invoke_formatter(run: _CommandRun, llm: Any, messages: list[Any], config: dict[str, Any], *, timeout_s: float | None = None) -> Any:
+    cfg = config or None
     if run.stream_model:
+        try:
+            sig = inspect.signature(model_turn.streamed_turn)
+            accepts_config = (
+                "config" in sig.parameters
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            )
+        except (TypeError, ValueError):
+            accepts_config = True
+        if accepts_config:
+            return await model_turn.streamed_turn(
+                llm, messages, run.emit_stream_event, immediate=True, config=cfg,
+            )
         configured = llm.with_config(config) if config and callable(getattr(llm, "with_config", None)) else llm
         return await model_turn.streamed_turn(configured, messages, run.emit_stream_event, immediate=True)
-    cfg = config or None
     try:
         return await model_turn.ainvoke_with_retry(llm, messages, config=cfg, timeout_s=timeout_s, on_retry=None, max_attempts=3)
     except (TimeoutError, asyncio.TimeoutError) as exc:
@@ -679,8 +692,9 @@ async def _run_summarize_branch(run: _CommandRun, llm: Any, config: dict[str, An
 
 async def _run_standard_branch(run: _CommandRun, llm: Any, config: dict[str, Any], outpatient: bool, predict_task: Any, sections: tuple[str, ...]) -> Any:
     await _merge_predict_task(run, predict_task)
-    stages.emit(run.on_event, stages.reviewing_event(cite_labels=cite_labels_from(run.evidence_state, run.recorded)))
     command = run.command
+    review_label = "Synthesizing Literature Findings" if command.wire == "literature" else None
+    stages.emit(run.on_event, stages.reviewing_event(cite_labels=cite_labels_from(run.evidence_state, run.recorded), label=review_label))
     instruction = meds_formatting_for(sections) if command.wire == "meds" else prompts.formatting_for(command.wire)
     format_session_block = "" if command.wire in ("meds", "labs") else run.prior_session_block
     format_messages = [

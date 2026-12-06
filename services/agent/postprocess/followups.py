@@ -527,7 +527,12 @@ def suggest(
     on_literature = literature or scope == "literature"
 
     if on_literature:
-        if not _literature_articles(state):
+        ran_literature_now = state.get("command") == "literature" or any(
+            isinstance(call, dict) and call.get("name") in routing.LITERATURE_TOOLS
+            for call in (state.get("tool_calls") or [])
+        )
+        lit_state = _view(state, replayed=False) if ran_literature_now else state
+        if not _literature_articles(lit_state):
             return []
         return _fit(_candidates(state=_view(state, replayed=True), scope=scope,
                                 question=question, outpatient=outpatient,

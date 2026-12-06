@@ -565,6 +565,15 @@ class _BudgetFallback:
             self.gateway_profile,
         )
 
+    def with_config(self, config: Any = None, **kwargs: Any) -> "_BudgetFallback":
+        if not callable(getattr(self._primary, "with_config", None)):
+            return self
+        return _BudgetFallback(
+            self._primary.with_config(config, **kwargs),
+            lambda: self._fallback_client().with_config(config, **kwargs),
+            self.gateway_profile,
+        )
+
     async def ainvoke(self, messages: Any, config: Any = None, **kwargs: Any) -> Any:
         try:
             return await _invoke(self._primary, messages, config, kwargs)
@@ -627,12 +636,17 @@ def _google_client(
         GEMINI_SAFETY_THRESHOLDS if safety_profile == SAFETY_SERVED else CLINICAL_SAFETY_SETTINGS
     )
     is_gemini_4 = profile_.name.startswith("gemini-4")
+    # Preserve Gemini 4's native sampling (`temperature=None`) on served turns while keeping
+    # extraction and legacy Flash/Pro models pinned to deterministic `temperature=0`.
+    temperature: float | None = (
+        None if (is_gemini_4 and safety_profile == SAFETY_SERVED) else 0
+    )
     parameters: dict[str, Any] = {
         "model": profile_.wire_model,
         "project": config.PROJECT,
         "location": profile_.location,
         "vertexai": True,
-        "temperature": 0,
+        "temperature": temperature,
         "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
         **construction_parameters(profile_, effort),
         "max_retries": MODEL_MAX_ATTEMPTS,

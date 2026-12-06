@@ -160,13 +160,38 @@ def compose_system_prompt(
     bound = set(allowed_tools or ())
     reads_notes = bool(bound & routing.PASSAGE_TOOLS) or "discharge_medications" in bound
     named = frozenset(domains or ())
-    single_domain = next(iter(named)) if len(named) == 1 else None
+    has_domains = bool(named)
     spokes = [
         CORE_HUB_PROMPT.rstrip(),
-        CHART_SPOKE.strip() if (not bound or reads_notes) else "",
-        MEDS_SPOKE.strip() if (not bound or reads_notes) and single_domain in (None, routing.DOMAIN_MEDICATIONS) else "",
-        LABS_SPOKE.strip() if (not bound or "get_lab_trends" in bound or lab_driver_question or has_labs) and single_domain in (None, routing.DOMAIN_LABS) else "",
-        RISK_SPOKE.strip() if (not bound or "predict_readmission" in bound or risk_driver_question or risk_score_question or has_prediction) and single_domain in (None, routing.DOMAIN_RISK) else "",
+        CHART_SPOKE.strip() if (
+            not bound
+            or (
+                reads_notes
+                and (
+                    not has_domains
+                    or bool(named & {routing.DOMAIN_CHART, routing.DOMAIN_CARE_PLAN, routing.DOMAIN_MEDICATIONS})
+                    or risk_driver_question
+                )
+            )
+        ) else "",
+        MEDS_SPOKE.strip() if (
+            not bound
+            or "discharge_medications" in bound
+            or (reads_notes and (not has_domains or routing.DOMAIN_MEDICATIONS in named))
+        ) else "",
+        LABS_SPOKE.strip() if (
+            not bound
+            or "get_lab_trends" in bound
+            or lab_driver_question
+            or (has_labs and (not has_domains or routing.DOMAIN_LABS in named))
+        ) else "",
+        RISK_SPOKE.strip() if (
+            not bound
+            or "predict_readmission" in bound
+            or risk_driver_question
+            or risk_score_question
+            or (has_prediction and (not has_domains or routing.DOMAIN_RISK in named))
+        ) else "",
         LITERATURE_SPOKE.strip() if (not bound or "search_literature" in bound or wants_literature or has_literature) else "",
     ]
     return "\n\n".join(part for part in spokes if part) + "\n"
@@ -421,7 +446,7 @@ WHICH CONDITION
 WHICH ANCHORS
 
 - `anchor_terms` are how a retrieved abstract will be recognised as being about this condition. They are the LITERATURE's words, not the chart's: the chart says "uterine leiomyoma" and the papers say "fibroids"; the chart says "cervical spondylosis" and the papers say "cervical spondylotic myelopathy".
-- Give 3 to 8, mixing the condition's name, its standard synonyms, and the index procedure's own noun ("hysterectomy", "hemiarthroplasty", "cervical fusion").
+- Give 3 to 8, mixing the condition's name, its standard synonyms, and the index procedure's own noun ("hysterectomy", "hemiarthroplasty", "anterior cervical discectomy and fusion").
 - A single word is allowed when it is a specific disease or operation noun: "fibroids", "myelopathy", "cirrhosis", "thoracentesis", "hysterectomy".
 - A single word is NEVER enough when it names a region, a symptom, a setting or a generic operation class: "hip", "knee", "spine", "pain", "joint", "surgery", "arthroplasty", "replacement", "fusion", "decompression". A paper about a different operation on the same region contains every one of them, which is exactly the substitution that must not happen.
 - Two words or more is always safe."""

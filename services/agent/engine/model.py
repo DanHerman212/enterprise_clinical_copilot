@@ -91,9 +91,9 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
-STREAM_CHUNK_TIMEOUT_S = 25.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 12.0
+STREAM_CHUNK_TIMEOUT_S = 20.0
+FALLBACK_AINVOKE_TIMEOUT_S = 22.0
 _RETRY_BASE_SECONDS = 1.5
 _RETRY_MAX_SECONDS = 20.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32
@@ -180,8 +180,13 @@ _HEADLINE_RE = re.compile(
 _META_HEADLINE_WORDS = frozenset({
     "prompt", "instruction", "instructions",
     "constraint", "constraints", "formatting",
-    "compliance", "adherence", "citation", "citations", "deliberation",
+    "compliance", "adherence", "deliberation",
 })
+_THOUGHT_MILESTONES: tuple[tuple[int, int, str], ...] = (
+    (80, 0, "Analyzing Clinical Evidence"),
+    (300, 1, "Synthesizing Clinical Findings"),
+    (650, 2, "Drafting Grounded Response"),
+)
 
 
 class ThoughtHeadlineExtractor:
@@ -245,8 +250,8 @@ async def consume_stream(
     turn: Any = None
     headlines = ThoughtHeadlineExtractor()
     thought_chars = 0
-    emitted_headline = False
-    fallback_thought_emitted = False
+    headlines_count = 0
+    emitted_milestones: set[str] = set()
     raw_stream = llm.astream(messages) if config is None else llm.astream(messages, config=config)
     stream = raw_stream.__aiter__()
     try:
@@ -273,16 +278,19 @@ async def consume_stream(
                     state.seen_thought = True
                     thought_chars += len(thought)
                     if on_thought is not None and not state.seen_output:
-                        for title in headlines.feed(thought):
-                            emitted_headline = True
+                        new_headlines = headlines.feed(thought)
+                        for title in new_headlines:
+                            headlines_count += 1
                             on_thought(title)
-                        if (
-                            not emitted_headline
-                            and not fallback_thought_emitted
-                            and thought_chars >= 120
-                        ):
-                            fallback_thought_emitted = True
-                            on_thought("Synthesizing Clinical Findings")
+                        if not new_headlines:
+                            for min_chars, max_headlines, label in _THOUGHT_MILESTONES:
+                                if (
+                                    thought_chars >= min_chars
+                                    and headlines_count <= max_headlines
+                                    and label not in emitted_milestones
+                                ):
+                                    emitted_milestones.add(label)
+                                    on_thought(label)
             if piece and on_text is not None:
                 on_text(piece)
     finally:
@@ -302,6 +310,7 @@ async def streamed_turn(
     *,
     immediate: bool = False,
     emit_deltas: bool = True,
+    config: dict[str, Any] | None = None,
 ) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
     pieces: list[str] = []
@@ -354,6 +363,7 @@ async def streamed_turn(
             turn = await consume_stream(
                 llm,
                 messages,
+                config=config,
                 first_token_timeout=STREAM_FIRST_TOKEN_TIMEOUT_S,
                 chunk_timeout=STREAM_CHUNK_TIMEOUT_S,
                 on_text=_on_text,
@@ -367,26 +377,37 @@ async def streamed_turn(
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
+            retryable = timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY)
+            if attempt == 0 and retryable:
                 logger.warning(
-                    "streamed_turn hit transient %s before visible output; retrying once: %s",
-                    kind,
+                    "streamed_turn hit %s before visible output; retrying fresh stream once: %s",
+                    "timeout" if timed_out else f"transient {kind}",
                     exc,
                 )
-                await asyncio.sleep(2.0)
+                emit(
+                    on_event,
+                    stages.reviewing_event(label="Refreshing Clinical Reasoning Stream"),
+                )
+                await asyncio.sleep(0.3 if timed_out else 1.5)
                 continue
-            if (
-                (timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY))
-                and callable(getattr(llm, "ainvoke", None))
-            ):
+            if retryable and callable(getattr(llm, "ainvoke", None)):
                 logger.warning(
                     "streamed_turn stalled or failed (%s) before visible output (%s); "
                     "falling back once to bounded ainvoke",
                     kind,
                     exc,
                 )
+                emit(
+                    on_event,
+                    stages.reviewing_event(label="Finalizing Clinical Synthesis"),
+                )
+                invoke_coro = (
+                    llm.ainvoke(messages)
+                    if config is None
+                    else llm.ainvoke(messages, config=config)
+                )
                 reply = await asyncio.wait_for(
-                    llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+                    invoke_coro, timeout=FALLBACK_AINVOKE_TIMEOUT_S
                 )
                 gateway.stamp(reply)
                 if emit_deltas and not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):

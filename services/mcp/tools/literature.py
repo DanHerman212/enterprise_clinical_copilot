@@ -293,8 +293,47 @@ async def _search(query: str, *, retmax: int, reldate_days: int) -> LiteratureRe
     return {"query": query, "returned": len(articles), "articles": articles}
 
 
+_PUBMED_EXPLICIT_SYNTAX = re.compile(r"\b(?:AND|OR|NOT)\b|[\[\"]")
+_LOW_SPECIFICITY_MODIFIERS = frozenset({
+    "acute", "uncomplicated", "complicated", "chronic", "recent",
+    "severe", "mild", "moderate", "recurrent", "bilateral",
+    "unilateral", "primary", "secondary",
+})
+
+
+def _relax_plain_keywords(query: str) -> str:
+    """Strip low-specificity modifier adjectives from plain-keyword queries if >= 2 tokens remain."""
+    normalized = " ".join(str(query or "").split())
+    if not normalized or _PUBMED_EXPLICIT_SYNTAX.search(normalized):
+        return ""
+    kept = [
+        token for token in normalized.split()
+        if token.lower().strip(",.;:") not in _LOW_SPECIFICITY_MODIFIERS
+    ]
+    if len(kept) < 2:
+        return ""
+    relaxed = " ".join(kept)
+    return relaxed if relaxed != normalized else ""
+
+
 async def _fetch(query: str, limit: int) -> LiteratureResult:
-    return await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
+    result = await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
+    if result.get("returned", 0) > 0 or result.get("degraded") or result.get("error"):
+        return result
+
+    wide_days = READMISSION_RECENCY_YEARS * 366
+    widened = await _search(query, retmax=limit, reldate_days=wide_days)
+    if widened.get("returned", 0) > 0 or widened.get("degraded") or widened.get("error"):
+        return {**widened, "query": query}
+
+    relaxed = _relax_plain_keywords(query)
+    if not relaxed:
+        return widened
+
+    relaxed_result = await _search(relaxed, retmax=limit, reldate_days=wide_days)
+    if relaxed_result.get("returned", 0) > 0 or relaxed_result.get("degraded") or relaxed_result.get("error"):
+        return {**relaxed_result, "query": query}
+    return widened
 
 
 READMISSION_OUTCOME_CLAUSE = (
@@ -386,7 +425,7 @@ def score_benchmark_candidate(
 
     rate_sentence = readmission_rate_sentence(abstract)
     states_rate = bool(rate_sentence)
-    horizon = bool(_THIRTY_DAY.search(rate_sentence or abstract))
+    horizon = bool(_THIRTY_DAY.search(rate_sentence) or _THIRTY_DAY.search(abstract))
 
     score = 0.0
     if states_rate:

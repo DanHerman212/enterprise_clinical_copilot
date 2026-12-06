@@ -419,8 +419,9 @@ def test_end_to_end_hop1_and_hop2_preserve_prefix_before_current_question(monkey
     assert len(seen_rounds) == 2
     hop1, hop2 = seen_rounds
 
-    # Exact prefix [SystemMessage, replayed HumanMessage, replayed AIMessage] is identical across hops
-    assert hop1[:3] == hop2[:3]
+    # Exact prefix [SystemMessage, replayed HumanMessage, replayed AIMessage, overlay, current question]
+    # is byte-for-byte identical across hops (KV-cache stability, no Hop-2 duplication).
+    assert hop1[:5] == hop2[:5]
     assert isinstance(hop1[0], SystemMessage)
     assert isinstance(hop1[1], HumanMessage)
     assert isinstance(hop1[2], AIMessage)
@@ -430,6 +431,463 @@ def test_end_to_end_hop1_and_hop2_preserve_prefix_before_current_question(monkey
     assert isinstance(hop1[4], HumanMessage) and hop1[4].content == "What was her potassium?"
 
     assert isinstance(hop2[3], HumanMessage) and "<session_evidence_state>" in hop2[3].content
+    assert "mmol/l" not in hop2[3].content.lower()
     assert isinstance(hop2[4], HumanMessage) and hop2[4].content == "What was her potassium?"
     assert isinstance(hop2[5], AIMessage) and hop2[5].tool_calls
     assert isinstance(hop2[6], ToolMessage)
+
+
+# ---------------------------------------------------------------------------
+# 4. Named route_after_agent coroutine & dead router_model removal
+# ---------------------------------------------------------------------------
+
+
+def test_build_graph_uses_named_route_after_agent_and_omits_router_model():
+    import dataclasses
+    import inspect
+
+    assert "router_model" not in {f.name for f in dataclasses.fields(graph._GraphRuntime)}
+
+    compiled = graph.build_graph(_box(), graph.GraphConfig(question="What happened?"))
+    agent_branches = compiled.builder.branches["agent"]
+    assert len(agent_branches) == 1
+    branch = next(iter(agent_branches.values())).path
+    branch_fn = getattr(branch, "afunc", None) or getattr(branch, "func", None)
+    assert branch_fn is not None
+    assert branch_fn.__name__ == "route_after_agent"
+    assert inspect.iscoroutinefunction(branch_fn)
+
+
+# ---------------------------------------------------------------------------
+# 5. Turn 2+ Hop-1 stage labels & _saw_current_turn_model_step
+# ---------------------------------------------------------------------------
+
+
+def test_saw_current_turn_model_step_distinguishes_prior_turns_from_current_hops():
+    t1_q = HumanMessage(content="turn 1 q")
+    t1_a = AIMessage(content="turn 1 a")
+    cur_q = HumanMessage(content="current q")
+    demand = HumanMessage(content=graph.prompts.RETRIEVAL_DEMAND)
+
+    assert graph._saw_current_turn_model_step({"messages": [SystemMessage(content="sys"), cur_q]}) is False
+    assert graph._saw_current_turn_model_step({"messages": [SystemMessage(content="sys"), t1_q, t1_a, cur_q]}) is False
+    assert graph._saw_current_turn_model_step({
+        "messages": [SystemMessage(content="sys"), t1_q, t1_a, cur_q, AIMessage(content="", tool_calls=[])],
+    }) is True
+    assert graph._saw_current_turn_model_step({
+        "messages": [SystemMessage(content="sys"), cur_q, AIMessage(content="draft"), demand],
+        "retrieval_demanded": True,
+    }) is True
+    assert graph._saw_current_turn_model_step({
+        "messages": [SystemMessage(content="sys"), cur_q],
+        "tool_calls": [{"name": "get_lab_trends", "args": {}, "response": {}}],
+    }) is True
+
+
+def test_turn2_hop1_emits_checking_or_planning_label_then_reviewing_on_hop2(monkeypatch):
+    class _TwoHopLitModel:
+        def __init__(self) -> None:
+            self.hop = 0
+
+        def bind_tools(self, tools, tool_choice=None):
+            return self
+
+        async def ainvoke(self, messages, **_kw):
+            self.hop += 1
+            if self.hop == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "search_literature", "args": {"query": "heart failure"}, "id": "l1"}],
+                )
+            return AIMessage(content="Studies report benefit ^[PMID: 24108298].")
+
+    box = _box()
+
+    async def _lit_call(name: str, arguments: dict) -> dict:
+        if name == "search_literature":
+            return {
+                "query": "heart failure",
+                "returned": 1,
+                "articles": [{"pmid": "24108298", "title": "HF", "journal": "JAMA", "pub_date": "2024", "abstract": "Benefit."}],
+            }
+        return EHR_SECTIONS
+
+    box.call = _lit_call
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _TwoHopLitModel())
+    events_pre_tool: list[dict] = []
+    pubmed_turn = {
+        "question": "/pubmed heart failure",
+        "answer": "Initial study ^[PMID: 11111111].",
+        "tool_calls": [
+            {
+                "name": "search_literature",
+                "args": {"query": "heart failure"},
+                "payload": {"returned": 1, "articles": [{"pmid": "11111111", "title": "Old", "journal": "J", "pub_date": "2023", "abstract": "A"}]},
+            }
+        ],
+    }
+    asyncio.run(
+        graph.ask(
+            box,
+            "What else does the published literature report on heart failure?",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[pubmed_turn],
+            intent="follow_up",
+            on_event=events_pre_tool.append,
+        )
+    )
+    review_labels = [e["label"] for e in events_pre_tool if e.get("stage") == stages.STAGE_REVIEWING]
+    assert review_labels == ["Planning Clinical Lookup", "Reviewing the Evidence"]
+
+    # When Turn 2+ already holds all needed evidence (synthesis turn), Hop 1 emits "Checking Session Evidence"
+    class _OneHopModel:
+        def bind_tools(self, tools, tool_choice=None):
+            return self
+
+        async def ainvoke(self, messages, **_kw):
+            return AIMessage(content="Patient stabilized after diuresis ^[1].")
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _OneHopModel())
+    events_synth: list[dict] = []
+    ehr_with_lit = {
+        "question": "/ehr For admission 90000069.",
+        "answer": "Stabilized after diuresis ^[1]. Benchmark rate is 2.5% ^[PMID: 24108298].",
+        "tool_calls": [
+            {"name": "rag_search_sections", "args": {"hadm_id": HADM}, "payload": EHR_SECTIONS},
+            {
+                "name": "predict_readmission",
+                "args": {"hadm_id": HADM},
+                "payload": {"hadm_id": HADM, "probability": 0.08, "threshold": 0.11, "decision": 0, "top_factors": []},
+            },
+            {
+                "name": "search_literature",
+                "args": {"query": "heart failure", "scope": "readmission"},
+                "payload": {
+                    "hadm_id": HADM,
+                    "returned": 1,
+                    "articles": [{"pmid": "24108298", "title": "HF Cohort", "journal": "JAMA", "pub_date": "2024", "abstract": "2.5%"}],
+                },
+            },
+        ],
+    }
+    asyncio.run(
+        graph.ask(
+            _box(),
+            "How does the peer reviewed medical research compare to the risk model?",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[ehr_with_lit],
+            on_event=events_synth.append,
+        )
+    )
+    synth_labels = [e["label"] for e in events_synth if e.get("stage") == stages.STAGE_REVIEWING]
+    assert synth_labels == ["Checking Session Evidence"]
+
+
+# ---------------------------------------------------------------------------
+# 6. Direct build_graph callers freeze turn_overlay on Hop 1 for Hop 2
+# ---------------------------------------------------------------------------
+
+
+def test_direct_build_graph_freezes_overlay_on_hop1_for_hop2(monkeypatch):
+    seen_rounds: list[list] = []
+
+    class _CapturingDirectModel:
+        def bind_tools(self, tools, tool_choice=None):
+            return self
+
+        async def ainvoke(self, messages, **_kw):
+            seen_rounds.append(list(messages))
+            if len(seen_rounds) == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "get_lab_trends", "args": {"analyte": "potassium"}, "id": "c1"}],
+                )
+            return AIMessage(content="Potassium fell ^[1].")
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _CapturingDirectModel())
+    cfg = graph.GraphConfig(model=model_gateway.GEMINI_MODEL, question="What was her potassium?")
+    compiled = graph.build_graph(_box(), cfg)
+    record = SessionEvidenceState(hadm_id=HADM)
+    record.ingest_tool_output("rag_search_sections", {"hadm_id": HADM}, EHR_SECTIONS)
+    initial_state = {
+        "messages": [
+            SystemMessage(content="sys"),
+            HumanMessage(content="/ehr"),
+            AIMessage(content="Stabilized ^[1]."),
+            HumanMessage(content="What was her potassium?"),
+        ],
+        "tool_calls": [],
+        "tool_attempts": 0,
+        "replayed_tool_calls": [EHR_TURN["tool_calls"][0]],
+        "evidence_state": record,
+        "retrieval_demanded": False,
+        "allowed_tools": cfg.allowed_tools or graph._freetext_allowed(False, False, question=cfg.question),
+        "question": cfg.question,
+        "hadm_id": HADM,
+    }
+    asyncio.run(compiled.ainvoke(initial_state))
+    assert len(seen_rounds) == 2
+    assert seen_rounds[0][3].content == seen_rounds[1][3].content
+    assert "mmol/l" not in seen_rounds[1][3].content.lower()
+
+
+# ---------------------------------------------------------------------------
+# 7. Literature tool unbinding, error retry, and additional-literature cues
+# ---------------------------------------------------------------------------
+
+
+def test_asks_for_additional_literature_and_search_literature_unbinding():
+    assert graph._asks_for_additional_literature("What else does the published literature report on HF?") is True
+    assert graph._asks_for_additional_literature("Are there other studies on diuretics?") is True
+    assert graph._asks_for_additional_literature("Show me additional literature beyond this") is True
+    assert graph._asks_for_additional_literature("How does the peer reviewed medical research compare to the risk model?") is False
+
+    allowed = frozenset({"search_literature", "rag_search", "rag_search_sections"})
+    # Successful search_literature spends search_literature on Hop 2
+    spent_ok = {
+        "tool_calls": [{"name": "search_literature", "args": {"query": "hf"}, "response": {"returned": 1, "articles": []}}],
+        "replayed_tool_calls": [],
+    }
+    assert "search_literature" not in graph._still_bound(allowed, spent_ok)
+
+    # Errored search_literature (e.g., patient_identifier_refused) MUST stay bound for retry
+    errored = {
+        "tool_calls": [{"name": "search_literature", "args": {"query": "90000069"}, "response": {"error": "patient_identifier_refused"}}],
+        "replayed_tool_calls": [],
+    }
+    assert "search_literature" in graph._still_bound(allowed, errored)
+    assert graph._ready_for_direct_answer(errored, graph.GraphConfig(wants_literature=True, question="Search literature")) is False
+    assert graph._ready_for_direct_answer(spent_ok, graph.GraphConfig(wants_literature=True, question="Search literature")) is True
+
+    # Declared follow-up asking "What else..." does not bind discharge_medications or get_lab_trends
+    followup_lit_allowed = graph._freetext_allowed(
+        False, True, declared_follow_up=True, intent="follow_up",
+        question="What else does the published literature report on heart failure?",
+    )
+    assert followup_lit_allowed == routing.LITERATURE_QUESTION_TOOLS
+    assert "discharge_medications" not in followup_lit_allowed
+    assert "get_lab_trends" not in followup_lit_allowed
+
+
+def test_post_search_literature_hop2_unbinds_tools_and_streams_live(monkeypatch):
+    recorded_bindings: list[list[str]] = []
+    call_log: list[tuple[bool, bool]] = []
+
+    class _BoundWrapper:
+        def __init__(self, owner, names: list[str]) -> None:
+            self._owner = owner
+            self._names = names
+
+        async def astream(self, messages):
+            recorded_bindings.append(self._names)
+            yield AIMessageChunk(
+                content="",
+                tool_call_chunks=[{"name": "search_literature", "args": '{"query": "heart failure"}', "id": "lit1", "index": 0}],
+            )
+
+    class _LitStreamModel:
+        def bind_tools(self, tools, tool_choice=None):
+            return _BoundWrapper(self, sorted(t.name for t in tools))
+
+        async def astream(self, messages):
+            recorded_bindings.append([])
+            yield AIMessageChunk(content="Published studies report reduced readmissions ^[PMID: 24108298].")
+
+    box = _box()
+
+    async def _lit_call(name: str, arguments: dict) -> dict:
+        if name == "search_literature":
+            return {
+                "query": "heart failure",
+                "returned": 1,
+                "articles": [{"pmid": "24108298", "title": "HF study", "journal": "JAMA", "pub_date": "2024", "abstract": "Benefit."}],
+            }
+        return EHR_SECTIONS
+
+    box.call = _lit_call
+
+    orig_call_model = graph._call_model
+
+    async def _spy_call_model(client, msgs, cfg, *, immediate: bool, emit_deltas: bool = True):
+        call_log.append((immediate, emit_deltas))
+        return await orig_call_model(client, msgs, cfg, immediate=immediate, emit_deltas=emit_deltas)
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _LitStreamModel())
+    monkeypatch.setattr(graph, "_call_model", _spy_call_model)
+
+    events: list[dict] = []
+    pubmed_turn = {
+        "question": "/pubmed heart failure",
+        "answer": "Initial study ^[PMID: 11111111].",
+        "tool_calls": [
+            {
+                "name": "search_literature",
+                "args": {"query": "heart failure"},
+                "payload": {"returned": 1, "articles": [{"pmid": "11111111", "title": "Old", "journal": "J", "pub_date": "2023", "abstract": "A"}]},
+            }
+        ],
+    }
+    asyncio.run(
+        graph.ask(
+            box,
+            "What else does the published literature report on heart failure?",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[pubmed_turn],
+            intent="follow_up",
+            prose_stream=True,
+            on_event=events.append,
+        )
+    )
+    assert call_log == [(False, False), (True, True)]
+    assert recorded_bindings[0] == sorted(routing.LITERATURE_QUESTION_TOOLS)
+    assert recorded_bindings[1] == []  # Unbound chat_model on Hop 2!
+    deltas = "".join(e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA)
+    assert "Published studies report reduced readmissions" in deltas
+
+
+# ---------------------------------------------------------------------------
+# 8. /pubmed skips MCP chart re-fetching on replay_messages
+# ---------------------------------------------------------------------------
+
+
+def test_pubmed_command_skips_mcp_chart_rehydration_in_replay(monkeypatch):
+    called_tools: list[str] = []
+    box = _box()
+
+    async def _recording_call(name: str, arguments: dict) -> dict:
+        called_tools.append(name)
+        if name == "search_literature":
+            return {"query": "sepsis", "returned": 1, "articles": [{"pmid": "24108298", "title": "Sepsis", "journal": "J", "pub_date": "2024", "abstract": "Text."}]}
+        raise AssertionError(f"Unexpected MCP chart re-fetch for /pubmed: {name}")
+
+    box.call = _recording_call
+
+    class _CmdModel:
+        async def ainvoke(self, messages, **_kw):
+            return AIMessage(content="Literature synthesis ^[PMID: 24108298].")
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _CmdModel())
+
+    unhydrated_ehr_turn = {
+        "question": "/ehr For admission 90000069.",
+        "answer": "Patient stabilized ^[1].",
+        "tool_calls": [
+            {"name": "rag_search_sections", "args": {"hadm_id": HADM}, "payload": None},
+            {"name": "predict_readmission", "args": {"hadm_id": HADM}, "payload": None},
+        ],
+    }
+
+    state = asyncio.run(
+        graph.ask(
+            box,
+            "sepsis",
+            question_kind="literature",
+            topic="sepsis",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[unhydrated_ehr_turn],
+        )
+    )
+    assert called_tools == ["search_literature"]
+    assert "Literature synthesis" in graph.final_text(state)
+
+
+def test_turn2_synthesis_unbinds_tools_on_hop1_and_streams_live(monkeypatch):
+    recorded_bindings: list[list[str]] = []
+
+    class _BoundWrapper:
+        def __init__(self, names: list[str]) -> None:
+            self._names = names
+
+        async def astream(self, messages):
+            recorded_bindings.append(self._names)
+            yield AIMessageChunk(content="Estimate exceeds 2.5% ^[PMID: 24108298].")
+
+    class _SynthModel:
+        def bind_tools(self, tools, tool_choice=None):
+            return _BoundWrapper(sorted(t.name for t in tools))
+
+        async def astream(self, messages):
+            recorded_bindings.append([])
+            yield AIMessageChunk(content="Estimate exceeds 2.5% ^[PMID: 24108298].")
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _SynthModel())
+    events: list[dict] = []
+    ehr_with_lit = {
+        "question": "/ehr For admission 90000069.",
+        "answer": "Stabilized after diuresis ^[1]. Benchmark rate is 2.5% ^[PMID: 24108298].",
+        "tool_calls": [
+            {"name": "rag_search_sections", "args": {"hadm_id": HADM}, "payload": EHR_SECTIONS},
+            {
+                "name": "predict_readmission",
+                "args": {"hadm_id": HADM},
+                "payload": {"hadm_id": HADM, "probability": 0.08, "threshold": 0.11, "decision": 0, "top_factors": []},
+            },
+            {
+                "name": "search_literature",
+                "args": {"query": "heart failure", "scope": "readmission"},
+                "payload": {
+                    "hadm_id": HADM,
+                    "returned": 1,
+                    "articles": [{"pmid": "24108298", "title": "HF Cohort", "journal": "JAMA", "pub_date": "2024", "abstract": "2.5%"}],
+                },
+            },
+        ],
+    }
+    asyncio.run(
+        graph.ask(
+            _box(),
+            "How does the peer reviewed medical research for readmission risk compare to the risk model?",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[ehr_with_lit],
+            prose_stream=True,
+            on_event=events.append,
+        )
+    )
+    assert recorded_bindings == [[]]
+    assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == ["Checking Session Evidence"]
+    assert "".join(e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA) == "Estimate exceeds 2.5% ^[PMID: 24108298]."
+
+
+def test_meds_command_still_rehydrates_missing_replay_payloads(monkeypatch):
+    called_tools: list[str] = []
+    box = _box()
+
+    async def _recording_call(name: str, arguments: dict) -> dict:
+        called_tools.append(name)
+        if name == "rag_search_sections":
+            return EHR_SECTIONS
+        if name == "discharge_medications":
+            return MEDS_PAYLOAD
+        return {}
+
+    box.call = _recording_call
+
+    class _MedsExtractModel:
+        async def ainvoke(self, messages, **_kw):
+            return AIMessage(content='{"medications": [{"medication": "Furosemide", "dosage": "40 mg", "frequency": "daily", "route": "PO", "setting": "discharge"}]}')
+
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _MedsExtractModel())
+    unhydrated_ehr_turn = {
+        "question": "/ehr For admission 90000069.",
+        "answer": "Patient stabilized ^[1].",
+        "tool_calls": [
+            {"name": "rag_search_sections", "args": {"hadm_id": HADM}, "payload": None},
+        ],
+    }
+    state = asyncio.run(
+        graph.ask(
+            box,
+            "What medications was she discharged on?",
+            question_kind="meds",
+            hadm_id=HADM,
+            model=model_gateway.GEMINI_MODEL,
+            turns=[unhydrated_ehr_turn],
+        )
+    )
+    assert called_tools == ["rag_search_sections", "discharge_medications"]
+    assert [c["name"] for c in state["replayed_tool_calls"]] == ["rag_search_sections"]

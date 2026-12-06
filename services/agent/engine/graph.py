@@ -8,7 +8,7 @@ import logging
 import operator
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Mapping, TypedDict
+from typing import Annotated, Any, Callable, Mapping, NotRequired, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
@@ -58,6 +58,7 @@ class AgentState(TypedDict):
     encounter_type: str | None
     is_outpatient: bool | None
     evidence_state: Any
+    turn_overlay: NotRequired[str]
 
 
 RECURSION_LIMIT = 25
@@ -142,7 +143,12 @@ def _freetext_allowed(
     question: str = "", intent: str | None = None, domains: frozenset[str] | None = None,
 ) -> frozenset[str]:
     """The tools the reasoning loop may call on this turn."""
-    allowed = set(routing.LITERATURE_QUESTION_TOOLS if (wants_literature and not declared_follow_up) else routing.FREETEXT_TOOLS)
+    domains = (routing.question_domains(question, intent=intent) if question else frozenset()) if domains is None else domains
+    use_lit_tools = wants_literature and (
+        not declared_follow_up
+        or not (domains & {routing.DOMAIN_MEDICATIONS, routing.DOMAIN_LABS})
+    )
+    allowed = set(routing.LITERATURE_QUESTION_TOOLS if use_lit_tools else routing.FREETEXT_TOOLS)
     if wants_literature and declared_follow_up:
         allowed.add("search_literature")
     if (risk_driver_question or risk_score_question) and not declared_follow_up:
@@ -151,7 +157,6 @@ def _freetext_allowed(
         allowed.discard("get_lab_trends")
     if routing.asks_for_the_whole_panel(question):
         allowed.add("get_lab_trends")
-    domains = (routing.question_domains(question, intent=intent) if question else frozenset()) if domains is None else domains
     return routing.narrow_to_domains(frozenset(allowed), domains)
 
 
@@ -241,14 +246,45 @@ async def _prefetch_labs(
     return recorded
 
 
+_ADDITIONAL_LITERATURE_CUES: tuple[str, ...] = (
+    "what else",
+    "anything else",
+    "other stud",
+    "more stud",
+    "additional stud",
+    "additional literature",
+    "more literature",
+    "beyond",
+    "further stud",
+    "new search",
+)
+
+
+def _asks_for_additional_literature(question: str) -> bool:
+    """Whether the question explicitly asks to search for further studies beyond session records."""
+    text = " ".join(str(question or "").lower().split())
+    return any(cue in text for cue in _ADDITIONAL_LITERATURE_CUES)
+
+
+def _call_succeeded(call: Mapping[str, Any]) -> bool:
+    """Whether a recorded tool call completed without an error payload."""
+    response = call.get("response")
+    return not (isinstance(response, dict) and response.get("error"))
+
+
 def _still_bound(allowed: frozenset[str], state: AgentState) -> frozenset[str]:
     """The tools still worth binding, given what this turn and its replay have run."""
-    spent = {str(c.get("name")) for c in state.get("tool_calls") or [] if routing.spends_turn_allowance(str(c.get("name")), c.get("args") or {})}
+    spent = {
+        str(c.get("name"))
+        for c in state.get("tool_calls") or []
+        if routing.spends_turn_allowance(str(c.get("name")), c.get("args") or {})
+        or (str(c.get("name")) == "search_literature" and _call_succeeded(c))
+    }
     replayed = [c for c in state.get("replayed_tool_calls") or [] if isinstance(c, dict)]
     declared = bool(state.get("follow_up_declared") or state.get("risk_driver_question"))
     return frozenset(
         name for name in allowed
-        if not (name in ONCE_PER_TURN and name in spent)
+        if not ((name in ONCE_PER_TURN or name == "search_literature") and name in spent)
         and not (name in routing.ONCE_PER_TRANSCRIPT_TOOLS and _fulfilled_by_replay(name, replayed))
         and not (declared and _redundant_on_declared_turn(name, state))
     )
@@ -390,9 +426,55 @@ class _GraphRuntime:
     cfg: GraphConfig
     allowed: frozenset[str]
     chat_model: Any
-    router_model: Any
     llm: Any
     llm_retrieving: Any
+
+
+def _session_covers_question(state: AgentState, cfg: GraphConfig) -> bool:
+    """Whether replayed session evidence already covers every domain this question asks about."""
+    if not state.get("replayed_tool_calls") or not (cfg.question or "").strip():
+        return False
+    record = state.get("evidence_state")
+    if record is None:
+        return False
+    if not _session_holds_evidence(
+        state,
+        wants_literature=cfg.wants_literature,
+        risk_driver_question=cfg.risk_driver_question,
+        risk_score_question=cfg.risk_score_question,
+    ):
+        return False
+    domains = cfg.domains if cfg.domains is not None else routing.question_domains(cfg.question, intent=cfg.intent)
+    if cfg.wants_literature or routing.DOMAIN_LITERATURE in domains:
+        if _asks_for_additional_literature(cfg.question):
+            return False
+        if not (getattr(record, "literature", None) or state.get("thread_literature")):
+            return False
+    if cfg.risk_score_question or cfg.risk_driver_question or routing.DOMAIN_RISK in domains or routing.mentions_readmission(cfg.question):
+        if getattr(record, "prediction", None) is None:
+            return False
+        if cfg.risk_driver_question and not cfg.lab_driver_question and not getattr(record, "checked_sections", None):
+            return False
+    if routing.DOMAIN_MEDICATIONS in domains:
+        items = list((getattr(record, "items", {}) or {}).values())
+        has_meds = any(str(getattr(i, "source_tool", "")) == "discharge_medications" for i in items)
+        has_notes = any(str(getattr(i, "source_tool", "")) in routing.NOTE_SEARCH_TOOLS for i in items)
+        if not (has_meds and has_notes):
+            return False
+    if routing.DOMAIN_LABS in domains or cfg.lab_driver_question:
+        if not getattr(record, "checked_labs", None):
+            return False
+        if routing.asks_for_the_whole_panel(cfg.question) and not _fulfilled_by_replay(
+            "get_lab_trends", state.get("replayed_tool_calls") or []
+        ):
+            return False
+    if routing.DOMAIN_CHART in domains or routing.DOMAIN_CARE_PLAN in domains:
+        if not getattr(record, "checked_sections", None):
+            return False
+    if not domains and not cfg.wants_literature and not cfg.risk_score_question and not cfg.risk_driver_question:
+        if not cfg.follow_up_declared:
+            return False
+    return True
 
 
 def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
@@ -402,14 +484,19 @@ def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
     calls = state.get("tool_calls") or []
     if (state.get("retrieval_demanded") and not calls) or _unqueried_analytes(state):
         return False
-    if not calls or cfg.wants_literature:
-        return False
-    return any(
-        c.get("name") in routing.FREETEXT_TOOLS
-        and not (isinstance(c.get("response"), dict) and c["response"].get("error"))
-        and (c.get("name") != "rag_search_sections" or bool((c.get("response") or {}).get("passages")))
-        for c in calls
-    )
+    if calls:
+        if cfg.wants_literature:
+            if any(c.get("name") in routing.LITERATURE_TOOLS and _call_succeeded(c) for c in calls):
+                return True
+            if _asks_for_additional_literature(cfg.question) or not _session_holds_evidence(state, wants_literature=True):
+                return False
+        return any(
+            c.get("name") in routing.FREETEXT_TOOLS
+            and _call_succeeded(c)
+            and (c.get("name") != "rag_search_sections" or bool((c.get("response") or {}).get("passages")))
+            for c in calls
+        )
+    return _session_covers_question(state, cfg)
 
 
 def _is_pre_tool_hop(state: AgentState, cfg: GraphConfig, remaining: frozenset[str]) -> bool:
@@ -420,6 +507,8 @@ def _is_pre_tool_hop(state: AgentState, cfg: GraphConfig, remaining: frozenset[s
         return True
     if state.get("tool_calls") or cfg.manifest_answers_question:
         return False
+    if cfg.wants_literature and _asks_for_additional_literature(cfg.question):
+        return True
     return not _session_holds_evidence(
         state,
         wants_literature=cfg.wants_literature,
@@ -501,13 +590,19 @@ def _route_after_agent(state: AgentState, cfg: GraphConfig, allowed: frozenset[s
     return "demand_retrieval" if _still_bound(allowed, state) else END
 
 
+def _saw_current_turn_model_step(state: AgentState) -> bool:
+    """Whether this turn has already run a model round or prefetched/demanded retrieval."""
+    if state.get("tool_calls") or state.get("retrieval_demanded"):
+        return True
+    for message in reversed(state.get("messages") or []):
+        if isinstance(message, AIMessage):
+            return True
+        if isinstance(message, HumanMessage) and message.content != prompts.RETRIEVAL_DEMAND:
+            return False
+    return False
+
+
 async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
-    seen_model_turn = any(isinstance(m, AIMessage) for m in state["messages"])
-    stages.emit(
-        rt.cfg.on_event,
-        stages.reviewing_event(cite_labels=cite_labels_from(state.get("evidence_state"), state.get("tool_calls")))
-        if seen_model_turn else stages.planning_event(rt.cfg.question_kind),
-    )
     spent = max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
     answering_llm = rt.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else _bound_for(state, rt)
     remaining = _still_bound(rt.allowed, state)
@@ -517,10 +612,22 @@ async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
         and bool(_tools(rt.toolbox, allowed=remaining))
         and _is_pre_tool_hop(state, rt.cfg, remaining)
     )
+    cites = cite_labels_from(state.get("evidence_state"), state.get("tool_calls"))
+    if _saw_current_turn_model_step(state):
+        stage_event = stages.reviewing_event(cite_labels=cites)
+    elif any(isinstance(m, AIMessage) for m in state["messages"]):
+        stage_event = stages.reviewing_event(
+            cite_labels=cites,
+            label="Planning Clinical Lookup" if pre_tool_hop else "Checking Session Evidence",
+        )
+    else:
+        stage_event = stages.planning_event(rt.cfg.question_kind)
+    stages.emit(rt.cfg.on_event, stage_event)
     force_tool = bool(state.get("retrieval_demanded")) and not state.get("tool_calls")
     can_stream_prose = (not force_tool) and not pre_tool_hop
     conversation = list(state["messages"])
-    overlay = _working_memory(state, rt.allowed)
+    has_frozen_overlay = "turn_overlay" in state and state["turn_overlay"] is not None
+    overlay = state["turn_overlay"] if has_frozen_overlay else _working_memory(state, rt.allowed)
     if overlay:
         conversation = _with_overlay(conversation, overlay)
     response = await _call_model(
@@ -541,7 +648,10 @@ async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
         )
     if spent >= MAX_TOOL_CALLS_PER_TURN:
         response = _budget_exhausted_turn(response)
-    return {"messages": [response], "tool_calls": [], "tool_attempts": 0}
+    result: dict[str, Any] = {"messages": [response], "tool_calls": [], "tool_attempts": 0}
+    if not has_frozen_overlay:
+        result["turn_overlay"] = overlay
+    return result
 
 
 async def _run_tool_step(state: AgentState, rt: _GraphRuntime) -> dict:
@@ -572,10 +682,9 @@ def build_graph(toolbox: MCPToolbox, config: GraphConfig | None = None):
     )
     freetext_tools = _tools(toolbox, allowed=allowed)
     chat_model = model_gateway.build_llm(cfg.model, call_profile=model_gateway.CALL_PROFILE_LOW)
-    router_model = chat_model
     llm = chat_model.bind_tools(freetext_tools)
     llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
-    rt = _GraphRuntime(toolbox, cfg, allowed, chat_model, router_model, llm, llm_retrieving)
+    rt = _GraphRuntime(toolbox, cfg, allowed, chat_model, llm, llm_retrieving)
 
     async def agent_node(state: AgentState) -> dict:
         return await _run_agent_step(state, rt)
@@ -586,12 +695,15 @@ def build_graph(toolbox: MCPToolbox, config: GraphConfig | None = None):
     async def demand_retrieval_node(_state: AgentState) -> dict:
         return {"messages": [HumanMessage(content=prompts.RETRIEVAL_DEMAND)], "retrieval_demanded": True}
 
+    async def route_after_agent(state: AgentState) -> str:
+        return _route_after_agent(state, cfg, allowed)
+
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
     graph.add_node("demand_retrieval", demand_retrieval_node)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", lambda s: _route_after_agent(s, cfg, allowed), {"tools": "tools", "demand_retrieval": "demand_retrieval", END: END})
+    graph.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "demand_retrieval": "demand_retrieval", END: END})
     graph.add_edge("tools", "agent")
     graph.add_edge("demand_retrieval", "agent")
     return graph.compile()
@@ -742,7 +854,20 @@ async def _ask_command(toolbox: MCPToolbox, spec: TurnSpec) -> dict:
     command_name, command_meta = turn_scope(spec.question_kind, spec.hadm_id, spec.turns, spec.run_tag, spec.intent, model=spec.model)
     with _turn_span_with_id(command_name, command_meta) as (root_span, trace_id):
         replay_state: dict = {}
-        _, replayed_calls, _ = await replay_messages(toolbox, spec.turns, hadm_id=spec.hadm_id, record_sink=replay_state, administrative=administrative_values(spec.admission_context))
+        replay_kwargs: dict[str, Any] = {
+            "hadm_id": spec.hadm_id,
+            "record_sink": replay_state,
+            "administrative": administrative_values(spec.admission_context),
+        }
+        try:
+            replay_params = inspect.signature(replay_messages).parameters
+            if "hydrate_missing" in replay_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in replay_params.values()
+            ):
+                replay_kwargs["hydrate_missing"] = spec.question_kind != "literature"
+        except (TypeError, ValueError):
+            pass
+        _, replayed_calls, _ = await replay_messages(toolbox, spec.turns, **replay_kwargs)
         command_state = await run_command(
             toolbox, routing.command_for(spec.question_kind), spec.hadm_id,
             topic=spec.topic, question=spec.question, model=spec.model, on_event=spec.on_event,
@@ -838,6 +963,8 @@ async def ask(
             "replay_positions": replayed_positions, "question": question, "allowed_tools": allowed,
             "follow_up_declared": follow_up, "risk_driver_question": risk_driver,
         }
+        initial_overlay = _working_memory(graph_payload, allowed)
+        graph_payload["turn_overlay"] = initial_overlay
         state = await graph.ainvoke(graph_payload, config=config)
         served = model_gateway.served_model(final_message(state)) or model
         _stamp_turn_outcome(state, root_span, trace_meta, trace_id, encounter_type=effective_enc, served=served, thinking=trace_meta.get("thinking_level"))
@@ -852,13 +979,14 @@ async def ask(
 async def replay_messages(
     toolbox: MCPToolbox, turns: list[dict[str, Any]] | None, hadm_id: int | None = None,
     *, record_sink: dict | None = None, administrative: Mapping[str, str] | None = None,
+    hydrate_missing: bool = True,
 ) -> tuple[list[BaseMessage], list[RecordedToolCall], list[dict]]:
     """The earlier conversation, as the messages the model would have seen."""
     messages, calls, thread_articles, seen_pmids = [], [], [], set()
     record = session_evidence.SessionEvidenceState(hadm_id=hadm_id) if hadm_id is not None else None
     pending = [((ti, ci), c) for ti, t in enumerate(turns or []) for ci, c in enumerate(t.get("tool_calls") or []) if isinstance(c, dict) and c.get("payload") is None]
     resolved: dict[tuple[int, int], Any] = {}
-    if pending:
+    if pending and hydrate_missing:
         for (ti, _ci), call in pending:
             logger.info("re-resolving %r for replayed turn %d from deterministic corpus", call.get("name"), ti)
         payloads = await asyncio.gather(*(cached_read(toolbox, str(c.get("name") or ""), dict(c.get("args") or {}), hadm_id=hadm_id) for _k, c in pending))

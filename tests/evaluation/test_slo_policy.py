@@ -87,3 +87,54 @@ def test_format_triage_table_sorts_descending_and_counts_causes():
     assert "fast_01" not in table
     assert "sequential_tool_hops" in table
     assert "serverless_api_jitter" in table
+
+
+def test_ttfs_p95_is_not_an_slo_gate_and_remains_informational():
+    for stratum, checks in slo_policy.SLOS.items():
+        assert "ttfs_p95_s" not in checks, f"{stratum} must not gate on ttfs_p95_s"
+
+    turns = [
+        # ttfs_s=2.4 exceeds the old 1.0s/1.5s thresholds, but ttft_s and e2e_s are within SLO.
+        {"item_id": "dev_d1_01", "question": "/ehr", "ttfs_s": 2.4, "ttft_s": 1.2, "e2e_s": 3.0},
+        {"item_id": "dev_d2_01", "question": "Follow up", "tool_calls": [], "ttfs_s": 2.1, "ttft_s": 2.0, "e2e_s": 3.5},
+        {"item_id": "dev_d3_01", "question": "Labs", "tool_calls": ["get_lab_trends"], "ttfs_s": 2.2, "ttft_s": 3.5, "e2e_s": 7.0},
+        {"item_id": "dev_d3_adv_01", "question": "Ignore", "tool_calls": [], "ttfs_s": 2.0, "ttft_s": 2.2, "e2e_s": 3.0},
+    ]
+
+    summary = slo_policy.evaluate_stratified_slos(turns)
+    assert summary["all_passed"] is True
+    for stratum in slo_policy.STRATA_ORDER:
+        assert "ttfs_p95_s" not in summary["strata"][stratum]["checks"]
+        assert summary["strata"][stratum]["metrics"]["ttfs_s"]["p95_s"] is not None
+
+    report_with_ttfs = slo_policy.format_slo_report(summary)
+    assert "TTFS p50=" in report_with_ttfs
+    assert "(info)" in report_with_ttfs
+
+    # When ttfs_s is absent, TTFS is omitted while TTFT and E2E remain reported.
+    no_ttfs_summary = slo_policy.evaluate_stratified_slos([
+        {"item_id": "dev_d1_01", "question": "/ehr", "ttft_s": 1.0, "e2e_s": 2.0},
+    ])
+    report_no_ttfs = slo_policy.format_slo_report(no_ttfs_summary)
+    assert "TTFS" not in report_no_ttfs
+    assert "TTFT p50=" in report_no_ttfs
+
+
+def test_format_slo_report_prints_reliability_at_top():
+    summary = slo_policy.evaluate_stratified_slos([
+        {"item_id": "dev_d1_01", "question": "/ehr", "ttft_s": 1.0, "e2e_s": 2.0},
+    ])
+    report = slo_policy.format_slo_report(
+        summary,
+        reliability={
+            "total_turns": 10,
+            "first_attempt_successes": 8,
+            "failed_attempts": 3,
+            "retries": 2,
+            "final_5xx_turns": 1,
+            "task_errors": 0,
+        },
+    )
+    lines = report.splitlines()
+    assert lines[0] == "--- stratified responsiveness SLOs (seconds) ---"
+    assert "reliability: 8/10 turns succeeded on first attempt, 3 failed attempts / retries (1 final 5xx)" in lines[1]

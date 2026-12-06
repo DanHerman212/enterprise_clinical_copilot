@@ -632,7 +632,7 @@ def _google_client(
         "project": config.PROJECT,
         "location": profile_.location,
         "vertexai": True,
-        "temperature": (None if is_gemini_4 else 0),
+        "temperature": 0,
         "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
         **construction_parameters(profile_, effort),
         "max_retries": MODEL_MAX_ATTEMPTS,

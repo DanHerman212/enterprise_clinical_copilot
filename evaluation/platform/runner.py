@@ -180,6 +180,7 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
     backoff_delays = (5.0, 15.0)
     attempts = len(backoff_delays) + 1
     last_error: Exception | None = None
+    failed_attempts: list[dict[str, Any]] = []
     pooled = _get_pooled_client(httpx, timeout)
     refreshed_auth = False
 
@@ -192,25 +193,46 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
     for attempt in range(attempts):
         if attempt:
             time.sleep(backoff_delays[attempt - 1])
+        started = time.monotonic()
         try:
             response = _post()
+            if response.status_code == 401 and not refreshed_auth:
+                clear_fn = getattr(
+                    sys.modules.get("evaluation.platform.http_auth"),
+                    "clear_token_cache",
+                    None,
+                )
+                if callable(clear_fn):
+                    clear_fn()
+                from evaluation.platform.http_auth import identity_token as refresh_token  # noqa: PLC0415
+
+                headers = {"Authorization": f"Bearer {refresh_token(AGENT_URL)}"}
+                refreshed_auth = True
+                response = _post()
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            elapsed = time.monotonic() - started
+            if attempt + 1 < attempts:
+                failed_attempts.append({
+                    "attempt": attempt + 1,
+                    "status": None,
+                    "error": type(exc).__name__,
+                    "elapsed_s": round(elapsed, 3),
+                })
             last_error = exc
             continue
-        if response.status_code == 401 and not refreshed_auth:
-            clear_fn = getattr(
-                sys.modules.get("evaluation.platform.http_auth"),
-                "clear_token_cache",
-                None,
-            )
-            if callable(clear_fn):
-                clear_fn()
-            from evaluation.platform.http_auth import identity_token as refresh_token  # noqa: PLC0415
-
-            headers = {"Authorization": f"Bearer {refresh_token(AGENT_URL)}"}
-            refreshed_auth = True
-            response = _post()
         if response.status_code in (502, 503, 504) and attempt + 1 < attempts:
+            elapsed = time.monotonic() - started
+            try:
+                err_body = response.json()
+                err_msg = err_body.get("error") if isinstance(err_body, dict) else None
+            except ValueError:
+                err_msg = None
+            failed_attempts.append({
+                "attempt": attempt + 1,
+                "status": response.status_code,
+                "error": str(err_msg or f"http_{response.status_code}"),
+                "elapsed_s": round(elapsed, 3),
+            })
             last_error = httpx.HTTPStatusError(
                 f"gateway status {response.status_code}",
                 request=response.request, response=response)
@@ -219,7 +241,11 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
             payload = response.json()
         except ValueError:
             payload = {"error": f"non-JSON response ({response.status_code})"}
+        if not isinstance(payload, dict):
+            payload = {"error": f"non-dict response ({response.status_code})"}
         payload.setdefault("status", response.status_code)
+        payload["retry_count"] = len(failed_attempts)
+        payload["failed_attempts"] = list(failed_attempts)
         return payload
     raise last_error if last_error is not None else RuntimeError(
         "the agent made no response and no error")

@@ -559,39 +559,117 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guard is tightened to 10s so hung streams recover quickly."""
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 10.0
+    """Stream first-token guard is 25s and fallback ainvoke bound is 35s."""
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
+    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 35.0
 
 
-def test_stream_first_token_timeout_retries_fresh_stream_before_ainvoke(monkeypatch):
-    """A pre-output first-token timeout opens one fresh astream before falling back to ainvoke."""
+def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
+    """A pre-output first-token timeout falls back cleanly once to `ainvoke` without a second stream retry."""
 
-    class _RetrySucceedsLLM:
+    class _TimeoutFallbackLLM:
         def __init__(self) -> None:
             self.used: list[str] = []
 
         async def astream(self, _messages):
-            attempt = sum(1 for u in self.used if u == "astream")
             self.used.append("astream")
-            if attempt == 0:
-                await asyncio.sleep(0.2)
-                yield AIMessageChunk(content="too late")
-            yield AIMessageChunk(content="Fresh stream worked.")
+            await asyncio.sleep(0.2)
+            yield AIMessageChunk(content="too late")
 
         async def ainvoke(self, _messages):
             self.used.append("ainvoke")
-            return AIMessage(content="Should not run")
+            return AIMessage(content="Recovered via single fallback.")
 
     monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
-    llm = _RetrySucceedsLLM()
+    llm = _TimeoutFallbackLLM()
     events: list[dict] = []
     reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
 
-    assert llm.used == ["astream", "astream"]
-    assert model_turn.text_of(reply.content) == "Fresh stream worked."
+    assert llm.used == ["astream", "ainvoke"]
+    assert model_turn.text_of(reply.content) == "Recovered via single fallback."
     assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
-        "Fresh stream worked."
+        "Recovered via single fallback."
     ]
+
+
+def test_streamed_turn_emit_deltas_false_suppresses_all_answer_deltas(monkeypatch):
+    """`emit_deltas=False` never emits `answer_delta` across immediate, buffered, leftover, or fallback paths."""
+
+    class _ThoughtAndProseLLM:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Evaluating Labs**\n"}])
+            yield AIMessageChunk(content="First sentence. ")
+            yield AIMessageChunk(content="Second sentence.")
+
+    events_imm: list[dict] = []
+    reply_imm = asyncio.run(
+        model_turn.streamed_turn(_ThoughtAndProseLLM(), [], events_imm.append, immediate=True, emit_deltas=False)
+    )
+    assert model_turn.text_of(reply_imm.content) == "First sentence. Second sentence."
+    assert [e for e in events_imm if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
+    assert [e["label"] for e in events_imm if e.get("stage") == stages.STAGE_REVIEWING] == ["Evaluating Labs"]
+
+    events_buf: list[dict] = []
+    reply_buf = asyncio.run(
+        model_turn.streamed_turn(_ThoughtAndProseLLM(), [], events_buf.append, immediate=False, emit_deltas=False)
+    )
+    assert model_turn.text_of(reply_buf.content) == "First sentence. Second sentence."
+    assert [e for e in events_buf if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
+
+    class _ShortBraceLeftoverLLM:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="{short}")
+
+    events_leftover: list[dict] = []
+    reply_leftover = asyncio.run(
+        model_turn.streamed_turn(_ShortBraceLeftoverLLM(), [], events_leftover.append, immediate=True, emit_deltas=False)
+    )
+    assert model_turn.text_of(reply_leftover.content) == "{short}"
+    assert [e for e in events_leftover if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
+
+    class _TimeoutFallbackLLM:
+        async def astream(self, _messages):
+            await asyncio.sleep(0.2)
+            yield AIMessageChunk(content="never")
+
+        async def ainvoke(self, _messages):
+            return AIMessage(content="Fallback prose.")
+
+    monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
+    events_fallback: list[dict] = []
+    reply_fallback = asyncio.run(
+        model_turn.streamed_turn(_TimeoutFallbackLLM(), [], events_fallback.append, immediate=True, emit_deltas=False)
+    )
+    assert model_turn.text_of(reply_fallback.content) == "Fallback prose."
+    assert [e for e in events_fallback if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
+
+
+def test_thought_headline_extractor_supports_headings_80_chars_clinical_words_and_120_char_fallback():
+    """Headlines accept 4-80 chars, ##/### headings, clinical words, and 120-char plain-thought fallback."""
+    long_clinical = "Reviewing Anticoagulation Therapy and Renal Dosing Adjustments Over Stay"
+    assert 60 < len(long_clinical) <= 80
+
+    extractor = model_turn.ThoughtHeadlineExtractor()
+    assert extractor.feed(f"**{long_clinical}**\n") == [long_clinical]
+    assert extractor.feed("## Checking ACC/AHA Guidelines\nDetails.\n") == ["Checking ACC/AHA Guidelines"]
+    assert extractor.feed("### Evaluating Organ System Function\nDetails.\n") == ["Evaluating Organ System Function"]
+    assert extractor.feed("**Applying Rule-Out Criteria**\n") == ["Applying Rule-Out Criteria"]
+    assert extractor.feed("**Analyzing Prompt Instructions**\n") == []
+
+    class _PlainThoughtsNoHeadlineLLM:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "x" * 70}])
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "y" * 70}])
+            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "z" * 70}])
+            yield AIMessageChunk(content="Final answer.")
+
+    events: list[dict] = []
+    reply = asyncio.run(
+        model_turn.streamed_turn(_PlainThoughtsNoHeadlineLLM(), [], events.append, immediate=True)
+    )
+    assert model_turn.text_of(reply.content) == "Final answer."
+    review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
+    assert review_labels == ["Synthesizing Clinical Findings"]
 
 
 def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch):
@@ -902,10 +980,10 @@ def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
 
 
 def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
-    """Hydrogen omits temperature, keeps include_thoughts=True for all served turns, and disables it for extraction."""
+    """Hydrogen pins temperature=0, keeps include_thoughts=True for all served turns, and disables it for extraction."""
     cmd_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_LOW)
     cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
-    assert cmd_inner.temperature is None
+    assert cmd_inner.temperature == 0
     assert cmd_inner.include_thoughts is True
     assert cmd_inner.thinking_level == "low"
 
@@ -913,14 +991,14 @@ def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
         "gemini-4-hydrogen", call_profile=gateway.CALL_PROFILE_EXTRACTION,
     )
     ext_inner = getattr(ext_llm, "_primary", ext_llm)
-    assert ext_inner.temperature is None
+    assert ext_inner.temperature == 0
     assert ext_inner.include_thoughts is False
     assert ext_inner.thinking_level == "low"
     assert ext_inner.response_mime_type == "application/json"
 
     ft_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_DEFAULT)
     ft_inner = getattr(ft_llm, "_primary", ft_llm)
-    assert ft_inner.temperature is None
+    assert ft_inner.temperature == 0
     assert ft_inner.include_thoughts is True
     assert ft_inner.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
 

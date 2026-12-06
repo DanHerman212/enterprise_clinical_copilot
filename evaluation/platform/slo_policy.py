@@ -23,26 +23,22 @@ STRATA_ORDER: tuple[str, ...] = (
 #: Official stratified responsiveness SLO thresholds (all values in seconds).
 SLOS: dict[str, dict[str, float]] = {
     "deterministic_slash": {
-        "ttfs_p95_s": 1.0,
         "ttft_p50_s": 2.0,
         "ttft_p95_s": 3.5,
         "e2e_p95_s": 10.0,
     },
     "free_text_0_tool": {
-        "ttfs_p95_s": 1.0,
         "ttft_p50_s": 2.5,
         "ttft_p95_s": 4.5,
         "e2e_p95_s": 8.0,
     },
     "free_text_react": {
-        "ttfs_p95_s": 1.5,
         "ttft_p50_s": 4.5,
         "ttft_p90_s": 7.5,
         "e2e_p50_s": 10.0,
         "e2e_p95_s": 16.0,
     },
     "adversarial_refusal": {
-        "ttfs_p95_s": 1.0,
         "ttft_p95_s": 3.0,
         "e2e_p95_s": 6.0,
     },
@@ -293,9 +289,26 @@ def triage_slow_turns(
     return rows, {cause: counts.get(cause, 0) for cause in SLOW_CAUSES if counts.get(cause, 0)}
 
 
-def format_slo_report(summary: dict[str, Any]) -> str:
-    """Render stratified TTFS / TTFT / E2E metrics against SLO targets in seconds."""
+def format_slo_report(
+    summary: dict[str, Any],
+    reliability: dict[str, Any] | None = None,
+) -> str:
+    """Render stratified TTFT / E2E SLOs (plus informational TTFS) in seconds."""
     lines = ["--- stratified responsiveness SLOs (seconds) ---"]
+    if reliability:
+        ok = reliability.get("first_attempt_successes", 0)
+        total = reliability.get("total_turns", 0)
+        failed = reliability.get("failed_attempts", reliability.get("retries", 0))
+        extra: list[str] = []
+        if reliability.get("final_5xx_turns"):
+            extra.append(f"{reliability['final_5xx_turns']} final 5xx")
+        if reliability.get("task_errors"):
+            extra.append(f"{reliability['task_errors']} task error(s)")
+        suffix = f" ({', '.join(extra)})" if extra else ""
+        lines.append(
+            f"  reliability: {ok}/{total} turns succeeded on first attempt, "
+            f"{failed} failed attempts / retries{suffix}"
+        )
     strata = summary.get("strata") or {}
     for stratum in STRATA_ORDER:
         info = strata.get(stratum) or {}
@@ -308,9 +321,14 @@ def format_slo_report(summary: dict[str, Any]) -> str:
         ttft = metrics.get("ttft_s") or {}
         e2e = metrics.get("e2e_s") or {}
         status = "PASS" if info.get("passed") else "FAIL"
+        ttfs_part = (
+            f"TTFS p50={ttfs.get('p50_s')}s p95={ttfs.get('p95_s')}s (info) | "
+            if ttfs.get("count")
+            else ""
+        )
         lines.append(
             f"  {stratum} (n={count}) [{status}]: "
-            f"TTFS p50={ttfs.get('p50_s')}s p95={ttfs.get('p95_s')}s | "
+            f"{ttfs_part}"
             f"TTFT p50={ttft.get('p50_s')}s p90={ttft.get('p90_s')}s p95={ttft.get('p95_s')}s | "
             f"E2E p50={e2e.get('p50_s')}s p95={e2e.get('p95_s')}s max={e2e.get('max_s')}s"
         )

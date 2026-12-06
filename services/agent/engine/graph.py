@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import operator
@@ -334,9 +335,12 @@ def _unqueried_analytes(state: AgentState) -> list[str]:
 
 
 def _with_overlay(conversation: list[BaseMessage], overlay: str) -> list[BaseMessage]:
-    """Place the overlay immediately before the message the model is answering."""
+    """Place the overlay immediately before the current turn's `HumanMessage`."""
     message = HumanMessage(content=overlay)
-    return [*conversation[:-1], message, conversation[-1]] if conversation and isinstance(conversation[-1], HumanMessage) else [*conversation, message]
+    for idx in range(len(conversation) - 1, -1, -1):
+        if isinstance(conversation[idx], HumanMessage):
+            return [*conversation[:idx], message, *conversation[idx:]]
+    return [*conversation, message]
 
 
 @dataclass(frozen=True)
@@ -416,12 +420,25 @@ def _use_router_for_step(state: AgentState, cfg: GraphConfig, remaining: frozens
         return True
     if state.get("tool_calls") or cfg.manifest_answers_question:
         return False
-    return not _session_holds_evidence(
+    if not _session_holds_evidence(
         state,
         wants_literature=cfg.wants_literature,
         risk_driver_question=cfg.risk_driver_question,
         risk_score_question=cfg.risk_score_question,
-    )
+    ):
+        return True
+    if (_unqueried_analytes(state) or cfg.lab_driver_question) and "get_lab_trends" in remaining:
+        return True
+    record = state.get("evidence_state")
+    checked_sections = getattr(record, "checked_sections", None) or ()
+    if (
+        cfg.domains
+        and (routing.DOMAIN_MEDICATIONS in cfg.domains or "meds" in cfg.domains)
+        and "discharge_medications" in remaining
+        and "discharge_medications" not in checked_sections
+    ):
+        return True
+    return False
 
 
 def _bound_for(state: AgentState, rt: _GraphRuntime) -> Any:
@@ -454,8 +471,35 @@ def _is_malformed_tool_call(msg: Any) -> bool:
     )
 
 
-async def _call_model(client: Any, msgs: list[BaseMessage], cfg: GraphConfig, *, immediate: bool) -> AIMessage:
+async def _call_model(
+    client: Any,
+    msgs: list[BaseMessage],
+    cfg: GraphConfig,
+    *,
+    immediate: bool,
+    emit_deltas: bool = True,
+) -> AIMessage:
     if cfg.prose_stream and cfg.on_event is not None:
+        if not emit_deltas:
+            try:
+                sig = inspect.signature(_streamed_turn)
+                accepts_emit_deltas = (
+                    "emit_deltas" in sig.parameters
+                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                )
+            except (TypeError, ValueError):
+                accepts_emit_deltas = True
+            if accepts_emit_deltas:
+                return await _streamed_turn(
+                    client, msgs, cfg.on_event, immediate=immediate, emit_deltas=False,
+                )
+
+            def _filtered_on_event(event: dict[str, Any]) -> None:
+                if isinstance(event, dict) and event.get("stage") == stages.STAGE_ANSWER_DELTA:
+                    return
+                cfg.on_event(event)
+
+            return await _streamed_turn(client, msgs, _filtered_on_event, immediate=immediate)
         return await _streamed_turn(client, msgs, cfg.on_event, immediate=immediate)
     return await client.ainvoke(msgs)
 
@@ -485,6 +529,7 @@ async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
     spent = max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
     answering_llm = rt.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else _bound_for(state, rt)
     remaining = _still_bound(rt.allowed, state)
+    using_router = (answering_llm is not rt.chat_model) and _use_router_for_step(state, rt.cfg, remaining)
     can_stream_prose = (not state["retrieval_demanded"]) and (
         spent >= MAX_TOOL_CALLS_PER_TURN
         or answering_llm is rt.chat_model
@@ -494,13 +539,22 @@ async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
     overlay = _working_memory(state, rt.allowed)
     if overlay:
         conversation = _with_overlay(conversation, overlay)
-    response = await _call_model(answering_llm, conversation, rt.cfg, immediate=can_stream_prose)
+    response = await _call_model(
+        answering_llm, conversation, rt.cfg,
+        immediate=can_stream_prose, emit_deltas=not using_router,
+    )
     if _is_malformed_tool_call(response) and answering_llm is not rt.chat_model:
         logger.warning("agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance")
-        response = await _call_model(answering_llm, [*conversation, HumanMessage(content=prompts.MALFORMED_TOOL_CALL_RETRY)], rt.cfg, immediate=can_stream_prose)
+        response = await _call_model(
+            answering_llm, [*conversation, HumanMessage(content=prompts.MALFORMED_TOOL_CALL_RETRY)],
+            rt.cfg, immediate=can_stream_prose, emit_deltas=not using_router,
+        )
     if _is_malformed_tool_call(response):
         logger.warning("agent_node falling back to unbound model after MALFORMED_FUNCTION_CALL")
-        response = await _call_model(rt.chat_model, [*conversation, HumanMessage(content=prompts.UNBOUND_FALLBACK_RETRY)], rt.cfg, immediate=True)
+        response = await _call_model(
+            rt.chat_model, [*conversation, HumanMessage(content=prompts.UNBOUND_FALLBACK_RETRY)],
+            rt.cfg, immediate=True, emit_deltas=True,
+        )
     if spent >= MAX_TOOL_CALLS_PER_TURN:
         response = _budget_exhausted_turn(response)
     return {"messages": [response], "tool_calls": [], "tool_attempts": 0}

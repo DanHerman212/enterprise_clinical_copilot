@@ -426,12 +426,12 @@ def test_the_comparator_prompt_accepts_a_sub_cohort_and_requires_its_qualifier()
 
 
 def test_the_extraction_client_is_temperature_zero():
-    """Non-Gemini-4 extraction clients pin temperature=0; Gemini 4 omits custom temperature per API spec."""
+    """All extraction clients (including Gemini 4) pin temperature=0."""
     llm_legacy = model_gateway.build_extraction_llm("gemini-3.8-flash")
     assert llm_legacy.temperature == 0
 
     llm_hydrogen = model_gateway.build_extraction_llm(model_gateway.gateway.DEFAULT_PROFILE_NAME)
-    assert llm_hydrogen.temperature is None
+    assert llm_hydrogen.temperature == 0
 
 
 def test_the_extraction_client_turns_the_consumer_filters_off():

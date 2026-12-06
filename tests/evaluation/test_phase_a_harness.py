@@ -588,3 +588,162 @@ def test_a_repeated_marker_across_turns_is_not_a_numbering_defect():
     # And no competing numbering survives in the raw block.
     raw = prompt.split("RAW TOOL EVIDENCE")[1]
     assert '"cite": "^[' not in raw
+
+
+# -------------------------------------------- 7. retry & failed-attempt governance
+
+
+def _patch_http_ask(monkeypatch, post_fn):
+    import sys
+    import httpx
+    from evaluation.platform import runner
+
+    monkeypatch.setattr(runner, "AGENT_URL", "https://agent.example")
+    monkeypatch.setattr(runner, "validate_body", lambda body: None)
+    monkeypatch.setitem(
+        sys.modules,
+        "evaluation.platform.http_auth",
+        type("M", (), {"identity_token": staticmethod(lambda url: "token")}),
+    )
+
+    class _Client:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            return post_fn()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    monkeypatch.setattr(runner.time, "sleep", lambda seconds: None)
+    return runner
+
+
+def test_http_ask_records_zero_retries_on_first_attempt_success(monkeypatch):
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"answer": "ok"}
+
+    runner = _patch_http_ask(monkeypatch, lambda: _Resp())
+    payload = runner.http_ask(question="q", hadm_id=90000015, run_tag="t")
+    assert payload["retry_count"] == 0
+    assert payload["failed_attempts"] == []
+    assert payload["status"] == 200
+
+
+def test_http_ask_records_failed_attempts_across_timeout_and_502(monkeypatch):
+    import httpx
+
+    req = httpx.Request("POST", "https://agent.example/ask")
+    calls = {"n": 0}
+
+    class _Resp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.request = req
+
+        def json(self):
+            return self._body
+
+    def _post():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("read timed out")
+        if calls["n"] == 2:
+            return _Resp(503, {"error": "upstream_unavailable"})
+        return _Resp(200, {"answer": "recovered"})
+
+    runner = _patch_http_ask(monkeypatch, _post)
+    payload = runner.http_ask(question="q", hadm_id=90000015, run_tag="t")
+
+    assert payload["answer"] == "recovered"
+    assert payload["retry_count"] == 2
+    assert len(payload["failed_attempts"]) == 2
+    assert payload["failed_attempts"][0]["attempt"] == 1
+    assert payload["failed_attempts"][0]["status"] is None
+    assert payload["failed_attempts"][0]["error"] == "ReadTimeout"
+    assert isinstance(payload["failed_attempts"][0]["elapsed_s"], float)
+    assert payload["failed_attempts"][1]["attempt"] == 2
+    assert payload["failed_attempts"][1]["status"] == 503
+    assert payload["failed_attempts"][1]["error"] == "upstream_unavailable"
+
+
+def test_http_ask_includes_retry_metadata_on_final_502_error_return(monkeypatch):
+    import httpx
+
+    req = httpx.Request("POST", "https://agent.example/ask")
+
+    class _Resp:
+        status_code = 502
+        request = req
+
+        def json(self):
+            return {"error": "agent_failed"}
+
+    runner = _patch_http_ask(monkeypatch, lambda: _Resp())
+    payload = runner.http_ask(question="q", hadm_id=90000015, run_tag="t")
+
+    assert payload["status"] == 502
+    assert payload["error"] == "agent_failed"
+    assert payload["retry_count"] == 2
+    assert [entry["attempt"] for entry in payload["failed_attempts"]] == [1, 2]
+    assert all(entry["status"] == 502 for entry in payload["failed_attempts"])
+
+
+def test_task_carries_turn_retry_counts_and_failed_attempts():
+    failed_t2 = [{"attempt": 1, "status": 502, "error": "agent_failed", "elapsed_s": 1.25}]
+    _, output = _run_task(
+        ["/ehr", "And her labs?"],
+        [
+            {"answer": "a", "status": 200, "retry_count": 0, "failed_attempts": []},
+            {"answer": "b", "status": 200, "retry_count": 1, "failed_attempts": failed_t2},
+        ],
+    )
+    assert output["turn_retry_counts"] == [0, 1]
+    assert output["turn_failed_attempts"] == [[], failed_t2]
+
+
+def test_run_evals_reliability_totals_counts_first_attempt_and_failures():
+    from types import SimpleNamespace
+    from evaluation.platform import run_evals
+
+    outcomes = [
+        SimpleNamespace(
+            output={
+                "turn_responses": ["a", "b"],
+                "turn_statuses": [200, 200],
+                "turn_retry_counts": [0, 2],
+                "turn_failed_attempts": [[], [{"attempt": 1}, {"attempt": 2}]],
+            },
+            error=None,
+        ),
+        SimpleNamespace(
+            output={
+                "turn_responses": ["err"],
+                "turn_statuses": [502],
+                "turn_retry_counts": [2],
+                "turn_failed_attempts": [[{"attempt": 1}, {"attempt": 2}]],
+            },
+            error=None,
+        ),
+        SimpleNamespace(output={}, error="ReadTimeout"),
+    ]
+    rel = run_evals._reliability_totals(outcomes)
+    assert rel["total_turns"] == 4
+    assert rel["first_attempt_successes"] == 1
+    assert rel["retries"] == 4
+    assert rel["final_5xx_turns"] == 1
+    assert rel["task_errors"] == 1
+    assert rel["failed_attempts"] == 6
+    assert rel["turns_with_retries"] == 2
+    line = run_evals._format_reliability_line(rel)
+    assert "1/4 turns succeeded on first attempt" in line
+    assert "6 failed attempts / retries" in line

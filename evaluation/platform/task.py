@@ -448,6 +448,17 @@ def make_task(ask: Ask, *, run_tag: str,
             for response in responses
         ]
         turn_errors = [str(response.get("error") or "") for response in responses]
+        turn_failed_attempts: list[list[dict[str, Any]]] = [
+            list(response.get("failed_attempts"))
+            if isinstance(response.get("failed_attempts"), list) else []
+            for response in responses
+        ]
+        turn_retry_counts: list[int] = [
+            int(rc) if isinstance((rc := response.get("retry_count")), int)
+            and not isinstance(rc, bool)
+            else len(turn_failed_attempts[idx])
+            for idx, response in enumerate(responses)
+        ]
         # The thread's tool results in the order they ran, with no numbering: the
         # per-turn `sources` list is the only place a marker's number is stated.
         tool_evidence: list[dict[str, Any]] = []
@@ -470,6 +481,8 @@ def make_task(ask: Ask, *, run_tag: str,
             turn_meds_dropped=meds_dropped,
             turn_statuses=turn_statuses,
             turn_errors=turn_errors,
+            turn_retry_counts=turn_retry_counts,
+            turn_failed_attempts=turn_failed_attempts,
             turn_1_verified=verified[0],
             tool_evidence=tool_evidence,
             session_id=session_id,
@@ -494,6 +507,9 @@ def make_task(ask: Ask, *, run_tag: str,
             output.turn_2_trace_id = turn_traces[1]
             output.turn2_trace = turn_traces[1]
 
-        return output.model_dump()
+        dumped = output.model_dump()
+        dumped.setdefault("turn_retry_counts", turn_retry_counts)
+        dumped.setdefault("turn_failed_attempts", turn_failed_attempts)
+        return dumped
 
     return task

@@ -91,9 +91,9 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 10.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
-FALLBACK_AINVOKE_TIMEOUT_S = 25.0
+FALLBACK_AINVOKE_TIMEOUT_S = 35.0
 _RETRY_BASE_SECONDS = 1.5
 _RETRY_MAX_SECONDS = 20.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32
@@ -173,10 +173,13 @@ def deliberation_text(chunk: Any) -> str:
     return "".join(parts)
 
 
-_HEADLINE_RE = re.compile(r"\*\*([^*]{4,60})\*\*")
+_HEADLINE_RE = re.compile(
+    r"\*\*([^*]{4,80})\*\*|^[ \t]*#{2,3}[ \t]+(.{4,80})$",
+    re.MULTILINE,
+)
 _META_HEADLINE_WORDS = frozenset({
-    "prompt", "instruction", "instructions", "guideline", "guidelines",
-    "constraint", "constraints", "formatting", "rule", "rules", "system",
+    "prompt", "instruction", "instructions",
+    "constraint", "constraints", "formatting",
     "compliance", "adherence", "citation", "citations", "deliberation",
 })
 
@@ -196,8 +199,9 @@ class ThoughtHeadlineExtractor:
         last_end = 0
         for match in _HEADLINE_RE.finditer(self._buffer):
             last_end = match.end()
-            title = " ".join(match.group(1).split()).strip(" .:-")
-            if not (4 <= len(title) <= 60):
+            raw = match.group(1) or match.group(2) or ""
+            title = " ".join(raw.split()).strip(" .:-*")
+            if not (4 <= len(title) <= 80):
                 continue
             words = {w.lower().strip(".,:-()") for w in title.split()}
             if words & _META_HEADLINE_WORDS:
@@ -210,8 +214,8 @@ class ThoughtHeadlineExtractor:
         if last_end:
             self._buffer = self._buffer[last_end:]
         elif len(self._buffer) > 256:
-            # Keep only a tail that could hold an unclosed `**heading`
-            idx = self._buffer.rfind("**")
+            # Keep only a tail that could hold an unclosed `**heading` or `#` heading
+            idx = max(self._buffer.rfind("**"), self._buffer.rfind("\n#"))
             self._buffer = self._buffer[idx:] if idx != -1 else self._buffer[-64:]
         return emitted
 
@@ -240,6 +244,9 @@ async def consume_stream(
     state = progress if progress is not None else StreamProgress()
     turn: Any = None
     headlines = ThoughtHeadlineExtractor()
+    thought_chars = 0
+    emitted_headline = False
+    fallback_thought_emitted = False
     raw_stream = llm.astream(messages) if config is None else llm.astream(messages, config=config)
     stream = raw_stream.__aiter__()
     try:
@@ -264,9 +271,18 @@ async def consume_stream(
                 thought = deliberation_text(chunk)
                 if thought:
                     state.seen_thought = True
+                    thought_chars += len(thought)
                     if on_thought is not None and not state.seen_output:
                         for title in headlines.feed(thought):
+                            emitted_headline = True
                             on_thought(title)
+                        if (
+                            not emitted_headline
+                            and not fallback_thought_emitted
+                            and thought_chars >= 120
+                        ):
+                            fallback_thought_emitted = True
+                            on_thought("Synthesizing Clinical Findings")
             if piece and on_text is not None:
                 on_text(piece)
     finally:
@@ -279,7 +295,14 @@ async def consume_stream(
     return turn
 
 
-async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
+async def streamed_turn(
+    llm,
+    messages,
+    on_event,
+    *,
+    immediate: bool = False,
+    emit_deltas: bool = True,
+) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
     pieces: list[str] = []
     turn: AIMessageChunk | None = None
@@ -288,6 +311,8 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
 
     def _flush_immediate(piece: str) -> None:
         nonlocal decided_streaming
+        if not emit_deltas:
+            return
         if decided_streaming:
             emit(on_event, stages.answer_delta_event(piece))
             return
@@ -312,7 +337,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
 
     def _on_text(piece: str) -> None:
         pieces.append(piece)
-        if immediate and not _turn_has_tools():
+        if emit_deltas and immediate and not _turn_has_tools():
             _flush_immediate(piece)
 
     def _on_thought(title: str) -> None:
@@ -342,18 +367,6 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            if (
-                attempt == 0
-                and timed_out
-                and not progress.seen_output
-                and not progress.seen_thought
-            ):
-                logger.warning(
-                    "streamed_turn hit first-token timeout before output/thoughts; "
-                    "retrying once with fresh stream: %s",
-                    exc,
-                )
-                continue
             if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
                 logger.warning(
                     "streamed_turn hit transient %s before visible output; retrying once: %s",
@@ -376,7 +389,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                     llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
                 )
                 gateway.stamp(reply)
-                if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
+                if emit_deltas and not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
                     piece = text_of(getattr(reply, "content", None))
                     if piece and '"evidence_found"' not in piece:
                         emit(on_event, stages.answer_delta_event(piece))
@@ -387,7 +400,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
         raise RuntimeError("the model returned no chunks")
 
     gateway.stamp(turn)
-    if not (has_tool_call(turn) or bool(getattr(turn, "tool_calls", None))):
+    if emit_deltas and not (has_tool_call(turn) or bool(getattr(turn, "tool_calls", None))):
         if immediate and prefix_buf:
             leftover = "".join(prefix_buf)
             if "evidence_found" not in leftover:

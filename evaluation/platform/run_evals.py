@@ -387,6 +387,7 @@ def run(datasets: tuple[str, ...], *, run_name: str,
         summary[dataset_name] = {
             "items": len(items), **stats, "cost": costs,
             "stratified_slos": costs.get("stratified_slos"),
+            "reliability": costs.get("reliability") or _reliability_totals(experiment.item_results),
             "signals": _signal_totals(experiment.item_results,
                                       costs.get("trace_signals")),
             "dataset_run_id": experiment.dataset_run_id,
@@ -557,8 +558,9 @@ def _record_costs(client: Any, outcomes: list[Any], *,
             if isinstance(value, (int, float)):
                 turn_latencies_s.append(round(float(value), 3))
 
+    reliability = _reliability_totals(outcomes)
     stratified_slos = slo_policy.evaluate_stratified_slos(slo_turns)
-    print(slo_policy.format_slo_report(stratified_slos), flush=True)
+    print(slo_policy.format_slo_report(stratified_slos, reliability=reliability), flush=True)
 
     scenarios = len(agent_priced)
     p50_s = _percentile(turn_latencies_s, 50)
@@ -579,6 +581,7 @@ def _record_costs(client: Any, outcomes: list[Any], *,
         "turn_latency_p95_s": round(p95_s, 3) if p95_s is not None else None,
         "turn_latency_max_s": (round(max(turn_latencies_s), 3) if turn_latencies_s else None),
         "stratified_slos": stratified_slos,
+        "reliability": reliability,
         # Per item, per turn: which guardrails fired, how the comparison pass ended, how
         # many medication rows were withheld. Read from the traces rather than from the
         # answers, because the comparison pass's own verdict is not on the wire at all.
@@ -645,6 +648,101 @@ def _signal_totals(outcomes: list[Any],
         # run and must not be reported as one.
         "turns_with_trace_signals": traced_turns,
     }
+
+
+def _reliability_totals(outcomes: list[Any]) -> dict[str, Any]:
+    """Count first-attempt turn successes, retries, and unhandled task failures."""
+    total_turns = 0
+    first_attempt_successes = 0
+    total_retries = 0
+    final_5xx_turns = 0
+    task_errors = 0
+    turns_with_retries = 0
+
+    for outcome in outcomes:
+        output = getattr(outcome, "output", None)
+        if output is None and isinstance(outcome, dict):
+            output = outcome.get("output")
+        output = output or {}
+        error = getattr(outcome, "error", None)
+        if error is None and isinstance(outcome, dict):
+            error = outcome.get("error")
+
+        statuses = output.get("turn_statuses") or []
+        retry_counts = output.get("turn_retry_counts") or []
+        failed_per_turn = output.get("turn_failed_attempts") or []
+        responses = output.get("turn_responses") or []
+        n_turns = max(
+            len(statuses) if isinstance(statuses, list) else 0,
+            len(retry_counts) if isinstance(retry_counts, list) else 0,
+            len(failed_per_turn) if isinstance(failed_per_turn, list) else 0,
+            len(responses) if isinstance(responses, list) else 0,
+        )
+
+        if n_turns == 0 and error:
+            total_turns += 1
+            task_errors += 1
+            continue
+
+        for idx in range(n_turns):
+            total_turns += 1
+            status = statuses[idx] if isinstance(statuses, list) and idx < len(statuses) else None
+            failed_list = (
+                failed_per_turn[idx]
+                if isinstance(failed_per_turn, list)
+                and idx < len(failed_per_turn)
+                and isinstance(failed_per_turn[idx], list)
+                else []
+            )
+            raw_retries = (
+                retry_counts[idx]
+                if isinstance(retry_counts, list) and idx < len(retry_counts)
+                else None
+            )
+            retries = (
+                int(raw_retries)
+                if isinstance(raw_retries, int) and not isinstance(raw_retries, bool)
+                else len(failed_list)
+            )
+            retries = max(retries, len(failed_list))
+            total_retries += retries
+            if retries > 0:
+                turns_with_retries += 1
+            is_5xx = isinstance(status, int) and not isinstance(status, bool) and status >= 500
+            if is_5xx:
+                final_5xx_turns += 1
+            if retries == 0 and not is_5xx:
+                first_attempt_successes += 1
+
+        if error and n_turns > 0:
+            task_errors += 1
+
+    return {
+        "total_turns": total_turns,
+        "first_attempt_successes": first_attempt_successes,
+        "failed_attempts": total_retries + final_5xx_turns + task_errors,
+        "retries": total_retries,
+        "final_5xx_turns": final_5xx_turns,
+        "task_errors": task_errors,
+        "turns_with_retries": turns_with_retries,
+    }
+
+
+def _format_reliability_line(reliability: dict[str, Any]) -> str:
+    """Format the summary reliability line consistently across sections."""
+    ok = reliability.get("first_attempt_successes", 0)
+    total = reliability.get("total_turns", 0)
+    failed = reliability.get("failed_attempts", reliability.get("retries", 0))
+    extra: list[str] = []
+    if reliability.get("final_5xx_turns"):
+        extra.append(f"{reliability['final_5xx_turns']} final 5xx")
+    if reliability.get("task_errors"):
+        extra.append(f"{reliability['task_errors']} task error(s)")
+    suffix = f" ({', '.join(extra)})" if extra else ""
+    return (
+        f"reliability: {ok}/{total} turns succeeded on first attempt, "
+        f"{failed} failed attempts / retries{suffix}"
+    )
 
 
 def _print_item_report(outcomes: list[Any], *, dataset_name: str, run_name: str,
@@ -790,6 +888,9 @@ def main(argv: list[str] | None = None) -> int:
     print("\n=== STEP 8 SUMMARY ===")
     for name, stats in summary.items():
         print(f"  {name}: {stats}")
+        reliability = stats.get("reliability") or {}
+        if reliability:
+            print(f"    {_format_reliability_line(reliability)}", flush=True)
         signals = stats.get("signals") or {}
         if signals:
             # Reported above the price because it is the first thing a reader checks on
@@ -823,7 +924,13 @@ def main(argv: list[str] | None = None) -> int:
                 f"thinking={cost.get('judge_thinking_tokens', 0)}", flush=True)
         if stats.get("stratified_slos"):
             from evaluation.platform import slo_policy
-            print(slo_policy.format_slo_report(stats["stratified_slos"]), flush=True)
+            print(
+                slo_policy.format_slo_report(
+                    stats["stratified_slos"],
+                    reliability=stats.get("reliability"),
+                ),
+                flush=True,
+            )
     return 0
 
 

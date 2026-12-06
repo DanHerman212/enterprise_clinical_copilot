@@ -145,19 +145,23 @@ def test_call_model_passes_emit_deltas_false_only_when_disabled(monkeypatch):
     assert modern_calls == [(False, False), (True, True)]
 
 
-def test_router_hop_passes_emit_deltas_false_and_suppresses_draft_deltas(monkeypatch):
-    """On a router hop (`router_model` bound), `_call_model` receives `emit_deltas=False`
-    and never emits discarded prose drafts as `answer_delta`, while Hop 2 synthesis
-    on `chat_model` emits deltas and unbound malformed fallback passes `emit_deltas=True`.
+def test_pre_tool_hop_passes_emit_deltas_false_and_suppresses_draft_deltas(monkeypatch):
+    """On a pre-tool hop (`_is_pre_tool_hop` True), `_call_model` receives `emit_deltas=False`
+    so discarded drafts never emit `answer_delta`, while Hop 2 synthesis on `chat_model`
+    emits deltas cleanly without cross-model `thought_signature` mismatch.
     """
-    call_log: list[tuple[str, bool, bool]] = []
+    call_log: list[tuple[bool, bool]] = []
 
-    class _BoundLLM:
-        def __init__(self, role: str) -> None:
-            self.role = role
+    class _UnifiedModel:
+        def __init__(self) -> None:
+            self.hop = 0
+
+        def bind_tools(self, tools, tool_choice=None):
+            return self
 
         async def astream(self, messages):
-            if self.role == "router":
+            self.hop += 1
+            if self.hop == 1:
                 yield AIMessageChunk(
                     content="",
                     tool_call_chunks=[
@@ -167,58 +171,43 @@ def test_router_hop_passes_emit_deltas_false_and_suppresses_draft_deltas(monkeyp
             else:
                 yield AIMessageChunk(content="Potassium fell from 4.9 to 3.8 mmol/L ^[1].")
 
-    class _RoleModel:
-        def __init__(self, role: str) -> None:
-            self.role = role
-
-        def bind_tools(self, tools, tool_choice=None):
-            return _BoundLLM(self.role)
-
-        async def astream(self, messages):
-            yield AIMessageChunk(content="Potassium fell from 4.9 to 3.8 mmol/L ^[1].")
-
-    def _build_llm(model_name: str, **_kw):
-        if model_name == model_gateway.FAST_COMMAND_MODEL:
-            return _RoleModel("router")
-        return _RoleModel("chat")
-
     orig_call_model = graph._call_model
 
     async def _spy_call_model(client, msgs, cfg, *, immediate: bool, emit_deltas: bool = True):
-        role = getattr(client, "role", "unknown")
-        call_log.append((role, immediate, emit_deltas))
+        call_log.append((immediate, emit_deltas))
         return await orig_call_model(client, msgs, cfg, immediate=immediate, emit_deltas=emit_deltas)
 
-    monkeypatch.setattr(model_gateway, "build_llm", _build_llm)
+    stub = _UnifiedModel()
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: stub)
     monkeypatch.setattr(graph, "_call_model", _spy_call_model)
 
     events: list[dict] = []
     state = asyncio.run(
         graph.ask(
             _box(),
-            "What was her potassium?",
+            "What happened during her stay?",
             hadm_id=HADM,
             model=model_gateway.GEMINI_MODEL,
-            turns=[EHR_TURN],
+            turns=[],
             prose_stream=True,
             on_event=events.append,
         )
     )
 
     assert call_log == [
-        ("router", False, False),
-        ("chat", True, True),
+        (False, False),
+        (True, True),
     ]
     deltas = [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA]
     assert deltas == ["Potassium fell from 4.9 to 3.8 mmol/L ^[1]."]
     assert "Potassium" in graph.final_text(state)
 
 
-def test_router_draft_prose_never_leaks_answer_delta(monkeypatch):
-    """If the router hop produces text instead of a tool call before `demand_retrieval`,
+def test_pre_tool_draft_prose_never_leaks_answer_delta(monkeypatch):
+    """If a pre-tool hop produces text instead of a tool call before `demand_retrieval`,
     that discarded draft prose must NEVER be emitted as `answer_delta`.
     """
-    class _DraftThenToolRouter:
+    class _DraftThenToolModel:
         def __init__(self) -> None:
             self.calls = 0
 
@@ -228,29 +217,19 @@ def test_router_draft_prose_never_leaks_answer_delta(monkeypatch):
         async def astream(self, messages):
             self.calls += 1
             if self.calls == 1:
-                yield AIMessageChunk(content="Discarded router draft prose.")
-            else:
+                yield AIMessageChunk(content="Discarded pre-tool draft prose.")
+            elif self.calls == 2:
                 yield AIMessageChunk(
                     content="",
                     tool_call_chunks=[
                         {"name": "rag_search", "args": '{"query": "course"}', "id": "c_r", "index": 0}
                     ],
                 )
+            else:
+                yield AIMessageChunk(content="Final verified answer ^[1].")
 
-    class _Chat:
-        def bind_tools(self, tools, tool_choice=None):
-            return self
-
-        async def astream(self, messages):
-            yield AIMessageChunk(content="Final verified answer ^[1].")
-
-    router = _DraftThenToolRouter()
-    chat = _Chat()
-    monkeypatch.setattr(
-        model_gateway,
-        "build_llm",
-        lambda name, **_kw: router if name == model_gateway.FAST_COMMAND_MODEL else chat,
-    )
+    model = _DraftThenToolModel()
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: model)
 
     events: list[dict] = []
     state = asyncio.run(
@@ -266,7 +245,7 @@ def test_router_draft_prose_never_leaks_answer_delta(monkeypatch):
     )
 
     deltas = "".join(e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA)
-    assert "Discarded router draft prose" not in deltas
+    assert "Discarded pre-tool draft prose" not in deltas
     assert deltas == "Final verified answer ^[1]."
     assert "Final verified answer" in graph.final_text(state)
 
@@ -281,13 +260,6 @@ def test_unbound_fallback_after_malformed_tool_call_passes_emit_deltas_true(monk
         def bind_tools(self, *_a, **_kw):
             return _StubBound()
 
-    class _StubRouter:
-        def bind_tools(self, *_a, **_kw):
-            return _StubBound()
-
-    def _build_llm(model_name: str, **_kw):
-        return _StubRouter() if model_name == model_gateway.FAST_COMMAND_MODEL else _StubChat()
-
     malformed = AIMessage(content="", response_metadata={"finish_reason": "MALFORMED_FUNCTION_CALL"})
     responses = [malformed, malformed, AIMessage(content="Recovered answer.")]
 
@@ -295,138 +267,74 @@ def test_unbound_fallback_after_malformed_tool_call_passes_emit_deltas_true(monk
         call_log.append((immediate, emit_deltas))
         return responses.pop(0)
 
-    monkeypatch.setattr(model_gateway, "build_llm", _build_llm)
+    monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _StubChat())
     monkeypatch.setattr(graph, "_call_model", _fake_call_model)
-
-    record_ehr = SessionEvidenceState(hadm_id=HADM)
-    record_ehr.ingest_tool_output("rag_search_sections", {"hadm_id": HADM}, EHR_SECTIONS)
 
     cfg = graph.GraphConfig(
         model=model_gateway.GEMINI_MODEL,
-        question="What was her potassium?",
-        lab_driver_question=True,
-        domains=frozenset({routing.DOMAIN_LABS}),
+        question="What happened during her stay?",
     )
     rt = graph.build_graph(_box(), cfg)
     state = {
-        "messages": [SystemMessage(content="sys"), HumanMessage(content="What was her potassium?")],
+        "messages": [SystemMessage(content="sys"), HumanMessage(content="What happened during her stay?")],
         "tool_calls": [],
-        "replayed_tool_calls": [{"name": "rag_search_sections", "args": {"hadm_id": HADM}, "response": EHR_SECTIONS}],
-        "evidence_state": record_ehr,
+        "replayed_tool_calls": [],
+        "evidence_state": None,
         "tool_attempts": 0,
-        "retrieval_demanded": False,
-        "allowed_tools": graph._freetext_allowed(False, False, True, question=cfg.question),
+        "retrieval_demanded": True,
+        "allowed_tools": graph._freetext_allowed(False, False, False, question=cfg.question),
         "question": cfg.question,
         "hadm_id": HADM,
     }
     asyncio.run(rt.ainvoke(state))
     assert call_log == [
-        (False, False),  # initial router attempt
-        (False, False),  # malformed retry on router
+        (False, False),  # initial pre-tool attempt
+        (False, False),  # malformed retry on bound model
         (True, True),    # unbound fallback on chat_model
     ]
 
 
 # ---------------------------------------------------------------------------
-# 2. Turn 2+ lab/med follow-ups after /ehr route Hop 1 to router_model
+# 2. Pre-tool hop detection and unified model family
 # ---------------------------------------------------------------------------
 
 
-def test_use_router_for_step_routes_unfetched_lab_and_med_followups_on_hop1():
+def test_is_pre_tool_hop_and_turn2_unified_model(monkeypatch):
     record_ehr = SessionEvidenceState(hadm_id=HADM)
     record_ehr.ingest_tool_output("rag_search_sections", {"hadm_id": HADM}, EHR_SECTIONS)
 
-    # Lab follow-up after /ehr -> Hop 1 uses router
-    lab_cfg = graph.GraphConfig(
-        model=model_gateway.GEMINI_MODEL,
-        question="What was her potassium?",
-        lab_driver_question=True,
-        domains=frozenset({routing.DOMAIN_LABS}),
-    )
-    lab_state = {
-        "question": "What was her potassium?",
-        "tool_calls": [],
-        "retrieval_demanded": False,
-        "evidence_state": record_ehr,
-        "allowed_tools": frozenset({"get_lab_trends", "rag_search"}),
-    }
-    assert graph._use_router_for_step(lab_state, lab_cfg, frozenset({"get_lab_trends", "rag_search"})) is True
+    cfg = graph.GraphConfig(model=model_gateway.GEMINI_MODEL, question="What happened?")
+    allowed = frozenset({"get_lab_trends", "rag_search"})
 
-    # Med follow-up after /ehr (DOMAIN_MEDICATIONS and "meds" alias both accepted) -> Hop 1 uses router
-    for domain_val in (routing.DOMAIN_MEDICATIONS, "meds"):
-        med_cfg = graph.GraphConfig(
-            model=model_gateway.GEMINI_MODEL,
-            question="What medications was she discharged on?",
-            domains=frozenset({domain_val}),
-        )
-        med_state = {
-            "question": med_cfg.question,
-            "tool_calls": [],
-            "retrieval_demanded": False,
-            "evidence_state": record_ehr,
-            "allowed_tools": frozenset({"discharge_medications", "rag_search"}),
-        }
-        assert graph._use_router_for_step(
-            med_state, med_cfg, frozenset({"discharge_medications", "rag_search"})
-        ) is True
-
-    # Once discharge_medications is already in checked_sections -> Hop 1 does NOT use router
-    record_with_meds = SessionEvidenceState(hadm_id=HADM)
-    record_with_meds.ingest_tool_output("discharge_medications", {"hadm_id": HADM}, MEDS_PAYLOAD)
-    assert graph._use_router_for_step(
-        {**med_state, "evidence_state": record_with_meds},
-        med_cfg,
-        frozenset({"discharge_medications", "rag_search"}),
-    ) is False
-
-    # Hop 2 (tool_calls non-empty) -> False
-    assert graph._use_router_for_step(
-        {**lab_state, "tool_calls": [{"name": "get_lab_trends", "response": LABS_POTASSIUM}]},
-        lab_cfg,
+    assert graph._is_pre_tool_hop({"tool_calls": [], "retrieval_demanded": False}, cfg, allowed) is True
+    assert graph._is_pre_tool_hop({"tool_calls": [], "retrieval_demanded": True, "evidence_state": record_ehr}, cfg, allowed) is True
+    assert graph._is_pre_tool_hop({"tool_calls": [], "retrieval_demanded": False, "evidence_state": record_ehr}, cfg, allowed) is False
+    assert graph._is_pre_tool_hop(
+        {"tool_calls": [{"name": "get_lab_trends", "response": LABS_POTASSIUM}], "retrieval_demanded": False},
+        cfg,
         frozenset({"rag_search"}),
     ) is False
 
-    # manifest_answers_question=True -> False
-    assert graph._use_router_for_step(
-        lab_state,
-        graph.GraphConfig(
-            model=model_gateway.GEMINI_MODEL,
-            question=lab_cfg.question,
-            lab_driver_question=True,
-            manifest_answers_question=True,
-        ),
-        frozenset({"get_lab_trends"}),
-    ) is False
-
-
-def test_turn2_med_followup_after_ehr_routes_hop1_to_router_model(monkeypatch):
+    # Even if Hop 1 tool fails, Hop 2 with tools bound stays on GEMINI_MODEL cleanly
     models_used: list[str] = []
 
-    class _Model:
+    class _UnifiedMultiHop:
         def __init__(self, model_name: str) -> None:
             self.model_name = model_name
 
         def bind_tools(self, tools, tool_choice=None):
-            return _Bound(self.model_name)
+            return self
 
         async def ainvoke(self, messages, **_kw):
             models_used.append(self.model_name)
-            return AIMessage(content="Discharged on Furosemide 40 mg PO daily ^[2].")
-
-    class _Bound:
-        def __init__(self, model_name: str) -> None:
-            self.model_name = model_name
-
-        async def ainvoke(self, messages, **_kw):
-            models_used.append(self.model_name)
-            if self.model_name == model_gateway.FAST_COMMAND_MODEL:
+            if len(models_used) == 1:
                 return AIMessage(
                     content="",
                     tool_calls=[{"name": "discharge_medications", "args": {"hadm_id": HADM}, "id": "call_m1"}],
                 )
             return AIMessage(content="Discharged on Furosemide 40 mg PO daily ^[2].")
 
-    monkeypatch.setattr(model_gateway, "build_llm", lambda name, **_kw: _Model(name))
+    monkeypatch.setattr(model_gateway, "build_llm", lambda name, **_kw: _UnifiedMultiHop(name))
 
     state = asyncio.run(
         graph.ask(
@@ -438,7 +346,7 @@ def test_turn2_med_followup_after_ehr_routes_hop1_to_router_model(monkeypatch):
         )
     )
 
-    assert models_used == [model_gateway.FAST_COMMAND_MODEL, model_gateway.GEMINI_MODEL]
+    assert models_used == [model_gateway.GEMINI_MODEL, model_gateway.GEMINI_MODEL]
     assert [c["name"] for c in state["tool_calls"]] == ["discharge_medications"]
 
 

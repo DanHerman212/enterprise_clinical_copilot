@@ -399,9 +399,9 @@ def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
     """Whether tools can be unbound so the model streams prose live."""
     if cfg.manifest_answers_question:
         return True
-    if state.get("retrieval_demanded") or _unqueried_analytes(state):
-        return False
     calls = state.get("tool_calls") or []
+    if (state.get("retrieval_demanded") and not calls) or _unqueried_analytes(state):
+        return False
     if not calls or cfg.wants_literature:
         return False
     return any(
@@ -412,33 +412,20 @@ def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
     )
 
 
-def _use_router_for_step(state: AgentState, cfg: GraphConfig, remaining: frozenset[str]) -> bool:
-    """Whether this hop should route through the fast tool-selection model."""
+def _is_pre_tool_hop(state: AgentState, cfg: GraphConfig, remaining: frozenset[str]) -> bool:
+    """Whether `_route_after_agent` requires a tool call before accepting a prose reply."""
     if not remaining:
         return False
-    if state.get("retrieval_demanded"):
+    if state.get("retrieval_demanded") and not state.get("tool_calls"):
         return True
     if state.get("tool_calls") or cfg.manifest_answers_question:
         return False
-    if not _session_holds_evidence(
+    return not _session_holds_evidence(
         state,
         wants_literature=cfg.wants_literature,
         risk_driver_question=cfg.risk_driver_question,
         risk_score_question=cfg.risk_score_question,
-    ):
-        return True
-    if (_unqueried_analytes(state) or cfg.lab_driver_question) and "get_lab_trends" in remaining:
-        return True
-    record = state.get("evidence_state")
-    checked_sections = getattr(record, "checked_sections", None) or ()
-    if (
-        cfg.domains
-        and (routing.DOMAIN_MEDICATIONS in cfg.domains or "meds" in cfg.domains)
-        and "discharge_medications" in remaining
-        and "discharge_medications" not in checked_sections
-    ):
-        return True
-    return False
+    )
 
 
 def _bound_for(state: AgentState, rt: _GraphRuntime) -> Any:
@@ -448,18 +435,13 @@ def _bound_for(state: AgentState, rt: _GraphRuntime) -> Any:
     remaining = _still_bound(rt.allowed, state)
     if not remaining:
         return rt.chat_model
-    use_router = _use_router_for_step(state, rt.cfg, remaining)
-    base_model = rt.router_model if use_router else rt.chat_model
+    force_tool = bool(state.get("retrieval_demanded")) and not state.get("tool_calls")
     if remaining == rt.allowed:
-        if state["retrieval_demanded"]:
-            return rt.llm_retrieving
-        if base_model is rt.chat_model:
-            return rt.llm
-        return rt.router_model.bind_tools(_tools(rt.toolbox, allowed=remaining))
+        return rt.llm_retrieving if force_tool else rt.llm
     tools = _tools(rt.toolbox, allowed=remaining)
     if not tools:
         return rt.chat_model
-    return base_model.bind_tools(tools, tool_choice="any") if state["retrieval_demanded"] else base_model.bind_tools(tools)
+    return rt.chat_model.bind_tools(tools, tool_choice="any") if force_tool else rt.chat_model.bind_tools(tools)
 
 
 def _is_malformed_tool_call(msg: Any) -> bool:
@@ -529,25 +511,27 @@ async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
     spent = max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
     answering_llm = rt.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else _bound_for(state, rt)
     remaining = _still_bound(rt.allowed, state)
-    using_router = (answering_llm is not rt.chat_model) and _use_router_for_step(state, rt.cfg, remaining)
-    can_stream_prose = (not state["retrieval_demanded"]) and (
-        spent >= MAX_TOOL_CALLS_PER_TURN
-        or answering_llm is rt.chat_model
-        or not _use_router_for_step(state, rt.cfg, remaining)
+    pre_tool_hop = (
+        spent < MAX_TOOL_CALLS_PER_TURN
+        and not _ready_for_direct_answer(state, rt.cfg)
+        and bool(_tools(rt.toolbox, allowed=remaining))
+        and _is_pre_tool_hop(state, rt.cfg, remaining)
     )
+    force_tool = bool(state.get("retrieval_demanded")) and not state.get("tool_calls")
+    can_stream_prose = (not force_tool) and not pre_tool_hop
     conversation = list(state["messages"])
     overlay = _working_memory(state, rt.allowed)
     if overlay:
         conversation = _with_overlay(conversation, overlay)
     response = await _call_model(
         answering_llm, conversation, rt.cfg,
-        immediate=can_stream_prose, emit_deltas=not using_router,
+        immediate=can_stream_prose, emit_deltas=not pre_tool_hop,
     )
     if _is_malformed_tool_call(response) and answering_llm is not rt.chat_model:
         logger.warning("agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance")
         response = await _call_model(
             answering_llm, [*conversation, HumanMessage(content=prompts.MALFORMED_TOOL_CALL_RETRY)],
-            rt.cfg, immediate=can_stream_prose, emit_deltas=not using_router,
+            rt.cfg, immediate=can_stream_prose, emit_deltas=not pre_tool_hop,
         )
     if _is_malformed_tool_call(response):
         logger.warning("agent_node falling back to unbound model after MALFORMED_FUNCTION_CALL")
@@ -588,15 +572,9 @@ def build_graph(toolbox: MCPToolbox, config: GraphConfig | None = None):
     )
     freetext_tools = _tools(toolbox, allowed=allowed)
     chat_model = model_gateway.build_llm(cfg.model, call_profile=model_gateway.CALL_PROFILE_LOW)
-    if cfg.model == model_gateway.GEMINI_MODEL and freetext_tools:
-        router_model = model_gateway.build_llm(
-            model_gateway.FAST_COMMAND_MODEL,
-            call_profile=model_gateway.CALL_PROFILE_ZERO,
-        )
-    else:
-        router_model = chat_model
+    router_model = chat_model
     llm = chat_model.bind_tools(freetext_tools)
-    llm_retrieving = router_model.bind_tools(freetext_tools, tool_choice="any")
+    llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
     rt = _GraphRuntime(toolbox, cfg, allowed, chat_model, router_model, llm, llm_retrieving)
 
     async def agent_node(state: AgentState) -> dict:

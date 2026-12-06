@@ -1166,8 +1166,8 @@ def test_tool_bound_followup_streams_prose_live_when_evidence_held(monkeypatch):
     ]
 
 
-def test_build_graph_routes_tool_selection_to_flash_zero_and_synthesis_to_hydrogen(monkeypatch):
-    """Turn-1 tool selection uses `FAST_COMMAND_MODEL` (`CALL_PROFILE_ZERO`), while synthesis uses `GEMINI_MODEL` (`CALL_PROFILE_LOW`)."""
+def test_build_graph_uses_unified_chat_model_for_tool_signature_compatibility(monkeypatch):
+    """All free-text hops stay on the same model family (`GEMINI_MODEL`, `CALL_PROFILE_LOW`) so `thought_signature` stays valid across multi-hop tool calls."""
     built: list[tuple[str, str | None]] = []
 
     class _StubModel:
@@ -1192,28 +1192,23 @@ def test_build_graph_routes_tool_selection_to_flash_zero_and_synthesis_to_hydrog
     monkeypatch.setattr(model_turn, "build_llm", _build)
     cfg = graph.GraphConfig(model=gateway.GEMINI_MODEL, question="Why was the patient admitted?")
     allowed = frozenset({"rag_search_sections"})
-    rt_chat = _StubModel(gateway.GEMINI_MODEL)
-    rt_router = _StubModel(gateway.FAST_COMMAND_MODEL)
 
-    # Verify build_graph builds both chat_model (low) and router_model (zero)
     graph.build_graph(_Box(), cfg)
     assert built == [
         (gateway.GEMINI_MODEL, gateway.CALL_PROFILE_LOW),
-        (gateway.FAST_COMMAND_MODEL, gateway.CALL_PROFILE_ZERO),
     ]
 
-    # Verify _use_router_for_step selects router pre-tool & during retrieval_demanded, and chat_model post-tool
     pre_tool_state = {"tool_calls": [], "retrieval_demanded": False, "replayed_tool_calls": []}
-    assert graph._use_router_for_step(pre_tool_state, cfg, allowed) is True
+    assert graph._is_pre_tool_hop(pre_tool_state, cfg, allowed) is True
 
     demanded_state = {"tool_calls": [], "retrieval_demanded": True, "replayed_tool_calls": []}
-    assert graph._use_router_for_step(demanded_state, cfg, allowed) is True
+    assert graph._is_pre_tool_hop(demanded_state, cfg, allowed) is True
 
     post_tool_state = {
         "tool_calls": [{"name": "rag_search_sections", "response": {"returned": 1, "passages": [{"id": "p1"}]}}],
         "retrieval_demanded": False,
         "replayed_tool_calls": [],
     }
-    assert graph._use_router_for_step(post_tool_state, cfg, allowed) is False
+    assert graph._is_pre_tool_hop(post_tool_state, cfg, allowed) is False
 
 

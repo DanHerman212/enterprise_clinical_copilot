@@ -559,8 +559,39 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guards allow healthy medium-thinking turns to begin streaming without premature abort."""
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
+    """Stream first-token guard is tightened to 10s so hung streams recover quickly."""
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 10.0
+
+
+def test_stream_first_token_timeout_retries_fresh_stream_before_ainvoke(monkeypatch):
+    """A pre-output first-token timeout opens one fresh astream before falling back to ainvoke."""
+
+    class _RetrySucceedsLLM:
+        def __init__(self) -> None:
+            self.used: list[str] = []
+
+        async def astream(self, _messages):
+            attempt = sum(1 for u in self.used if u == "astream")
+            self.used.append("astream")
+            if attempt == 0:
+                await asyncio.sleep(0.2)
+                yield AIMessageChunk(content="too late")
+            yield AIMessageChunk(content="Fresh stream worked.")
+
+        async def ainvoke(self, _messages):
+            self.used.append("ainvoke")
+            return AIMessage(content="Should not run")
+
+    monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
+    llm = _RetrySucceedsLLM()
+    events: list[dict] = []
+    reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
+
+    assert llm.used == ["astream", "astream"]
+    assert model_turn.text_of(reply.content) == "Fresh stream worked."
+    assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
+        "Fresh stream worked."
+    ]
 
 
 def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch):
@@ -1001,4 +1032,110 @@ def test_comparators_bounded_records_langfuse_spans_on_completion_and_timeout(mo
     assert outcome == routing.OUTCOME_EXTRACTION_DEGRADED
     assert recorded_spans[-1][0] == "comparators.pipeline"
     assert recorded_spans[-1][1][-1]["timed_out"] is True
+
+
+def test_tool_bound_followup_streams_prose_live_when_evidence_held(monkeypatch):
+    """When tools remain bound on a follow-up with session evidence, prose streams live (`immediate=True`)."""
+    recorded_immediate: list[bool] = []
+
+    class _ToolBoundFollowupLLM:
+        def bind_tools(self, *_a, **_kw):
+            return self
+
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="Potassium ")
+            yield AIMessageChunk(content="was normal.")
+
+    class _FakeTool:
+        name = "get_lab_trends"
+        description = "Get lab trends"
+        input_schema = {"type": "object", "properties": {}}
+
+    class _Box:
+        _tools = {"get_lab_trends": _FakeTool()}
+
+    async def _spy_streamed_turn(llm, msgs, on_event, *, immediate: bool = False):
+        recorded_immediate.append(immediate)
+        return await model_turn.streamed_turn(llm, msgs, on_event, immediate=immediate)
+
+    monkeypatch.setattr(model_turn, "build_llm", lambda *_a, **_kw: _ToolBoundFollowupLLM())
+    monkeypatch.setattr(graph, "_streamed_turn", _spy_streamed_turn)
+
+    events: list[dict] = []
+    cfg = graph.GraphConfig(
+        model="test-model",
+        prose_stream=True,
+        on_event=events.append,
+        follow_up_declared=True,
+        question="What was the potassium?",
+    )
+    compiled = graph.build_graph(_Box(), cfg)
+    state = {
+        "messages": [HumanMessage(content="What was the potassium?")],
+        "hadm_id": 90000015,
+        "tool_calls": [],
+        "replayed_tool_calls": [{"name": "get_lab_trends", "arguments": {}, "response": {"returned": 1}}],
+        "tool_attempts": 0,
+        "retrieval_demanded": False,
+        "allowed_tools": cfg.allowed_tools,
+        "question": cfg.question,
+    }
+    asyncio.run(compiled.ainvoke(state))
+    assert recorded_immediate == [True]
+    assert [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == [
+        "Potassium ",
+        "was normal.",
+    ]
+
+
+def test_build_graph_routes_tool_selection_to_flash_zero_and_synthesis_to_hydrogen(monkeypatch):
+    """Turn-1 tool selection uses `FAST_COMMAND_MODEL` (`CALL_PROFILE_ZERO`), while synthesis uses `GEMINI_MODEL` (`CALL_PROFILE_LOW`)."""
+    built: list[tuple[str, str | None]] = []
+
+    class _StubModel:
+        def __init__(self, role: str) -> None:
+            self.role = role
+
+        def bind_tools(self, *_a, **_kw):
+            return self
+
+    class _FakeTool:
+        name = "rag_search_sections"
+        description = "Search discharge sections"
+        input_schema = {"type": "object", "properties": {}}
+
+    class _Box:
+        _tools = {"rag_search_sections": _FakeTool()}
+
+    def _build(model_name: str, *, call_profile: str | None = None, **_kw):
+        built.append((model_name, call_profile))
+        return _StubModel(model_name)
+
+    monkeypatch.setattr(model_turn, "build_llm", _build)
+    cfg = graph.GraphConfig(model=gateway.GEMINI_MODEL, question="Why was the patient admitted?")
+    allowed = frozenset({"rag_search_sections"})
+    rt_chat = _StubModel(gateway.GEMINI_MODEL)
+    rt_router = _StubModel(gateway.FAST_COMMAND_MODEL)
+
+    # Verify build_graph builds both chat_model (low) and router_model (zero)
+    graph.build_graph(_Box(), cfg)
+    assert built == [
+        (gateway.GEMINI_MODEL, gateway.CALL_PROFILE_LOW),
+        (gateway.FAST_COMMAND_MODEL, gateway.CALL_PROFILE_ZERO),
+    ]
+
+    # Verify _use_router_for_step selects router pre-tool & during retrieval_demanded, and chat_model post-tool
+    pre_tool_state = {"tool_calls": [], "retrieval_demanded": False, "replayed_tool_calls": []}
+    assert graph._use_router_for_step(pre_tool_state, cfg, allowed) is True
+
+    demanded_state = {"tool_calls": [], "retrieval_demanded": True, "replayed_tool_calls": []}
+    assert graph._use_router_for_step(demanded_state, cfg, allowed) is True
+
+    post_tool_state = {
+        "tool_calls": [{"name": "rag_search_sections", "response": {"returned": 1, "passages": [{"id": "p1"}]}}],
+        "retrieval_demanded": False,
+        "replayed_tool_calls": [],
+    }
+    assert graph._use_router_for_step(post_tool_state, cfg, allowed) is False
+
 

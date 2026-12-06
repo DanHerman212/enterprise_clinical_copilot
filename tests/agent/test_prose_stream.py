@@ -238,7 +238,7 @@ def test_formatting_turn_falls_back_to_ainvoke_on_first_token_timeout(monkeypatc
         llm, [], _on_ev, immediate=True,
     ))
 
-    assert llm.used == ["astream", "ainvoke"]
+    assert llm.used == ["astream", "astream", "ainvoke"]
     assert announced == ["Recovered via blocking invoke."]
     assert text_of(reply.content) == "Recovered via blocking invoke."
 
@@ -269,7 +269,7 @@ def test_formatting_turn_falls_back_on_pre_first_chunk_transport_error():
         llm, [], _on_ev, immediate=True,
     ))
 
-    assert llm.used == ["astream", "ainvoke"]
+    assert llm.used == ["astream", "astream", "ainvoke"]
     assert announced == ["Fallback prose."]
     assert text_of(reply.content) == "Fallback prose."
 
@@ -328,7 +328,7 @@ def test_free_text_streamed_turn_falls_back_to_ainvoke_on_timeout(monkeypatch):
         llm, [], events.append, immediate=True,
     ))
 
-    assert llm.used == ["astream", "ainvoke"]
+    assert llm.used == ["astream", "astream", "ainvoke"]
     assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
         "Free-text fallback prose."
     ]

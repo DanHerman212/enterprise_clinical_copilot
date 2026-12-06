@@ -91,9 +91,9 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 10.0
 STREAM_CHUNK_TIMEOUT_S = 25.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+FALLBACK_AINVOKE_TIMEOUT_S = 25.0
 _RETRY_BASE_SECONDS = 1.5
 _RETRY_MAX_SECONDS = 20.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32
@@ -305,9 +305,14 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
             emit(on_event, stages.answer_delta_event(joined))
             prefix_buf.clear()
 
+    def _turn_has_tools() -> bool:
+        return turn is not None and (
+            has_tool_call(turn) or bool(getattr(turn, "tool_calls", None))
+        )
+
     def _on_text(piece: str) -> None:
         pieces.append(piece)
-        if immediate:
+        if immediate and not _turn_has_tools():
             _flush_immediate(piece)
 
     def _on_thought(title: str) -> None:
@@ -337,6 +342,18 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+            if (
+                attempt == 0
+                and timed_out
+                and not progress.seen_output
+                and not progress.seen_thought
+            ):
+                logger.warning(
+                    "streamed_turn hit first-token timeout before output/thoughts; "
+                    "retrying once with fresh stream: %s",
+                    exc,
+                )
+                continue
             if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
                 logger.warning(
                     "streamed_turn hit transient %s before visible output; retrying once: %s",
@@ -370,7 +387,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
         raise RuntimeError("the model returned no chunks")
 
     gateway.stamp(turn)
-    if not has_tool_call(turn):
+    if not (has_tool_call(turn) or bool(getattr(turn, "tool_calls", None))):
         if immediate and prefix_buf:
             leftover = "".join(prefix_buf)
             if "evidence_found" not in leftover:

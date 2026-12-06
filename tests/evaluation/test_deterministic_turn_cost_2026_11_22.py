@@ -79,7 +79,7 @@ def test_the_zeroed_usage_states_every_count_rather_than_leaving_them_unset():
         "input": 0, "cached": 0, "output": 0, "cache_write": 0,
         "thinking": 0, "total": 0, "billable_input": 0, "billable_output": 0,
     }
-    assert usage["latency_ms"] == 2500.0
+    assert usage["e2e_s"] == 2.5
     assert usage["signals"] == {"deterministic_turn": True}
 
 

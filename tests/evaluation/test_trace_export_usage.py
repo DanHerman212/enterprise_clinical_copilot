@@ -276,3 +276,75 @@ def test_the_reasoning_split_langfuse_stores_is_priced_as_output(monkeypatch):
     assert usage["billable_output"] == 4092
     assert usage["cost_usd"] == pytest.approx(0.01636575)
     assert usage["unattributed"] is False
+
+
+def test_ttft_s_and_ttfs_s_are_extracted_in_seconds(monkeypatch):
+    monkeypatch.setattr(trace_export.time, "sleep", lambda _s: None)
+    trace_with_s = _Trace([_generation(FLASH, tokens_in=100, tokens_out=50)])
+    trace_with_s.metadata = {"ttfs_s": 0.042, "ttft_s": 1.85}
+    trace_with_ms = _Trace([_generation(FLASH, tokens_in=100, tokens_out=50)])
+    trace_with_ms.metadata = {"pre_llm_ms": 120, "ttft_ms": 2201}
+    trace_without = _Trace([_generation(FLASH, tokens_in=100, tokens_out=50)])
+
+    u_s = trace_export.turn_usage(_Client({"t": trace_with_s}), "t", turn=1)
+    assert u_s["ttfs_s"] == 0.042
+    assert u_s["ttft_s"] == 1.85
+
+    u_ms = trace_export.turn_usage(_Client({"t": trace_with_ms}), "t", turn=1)
+    assert u_ms["ttfs_s"] == 0.12
+    assert u_ms["ttft_s"] == 2.201
+
+    u_none = trace_export.turn_usage(_Client({"t": trace_without}), "t", turn=1)
+    assert u_none["ttfs_s"] is None
+    assert u_none["ttft_s"] is None
+
+
+def test_latency_buckets_s_partitions_trace_into_five_seconds_buckets(monkeypatch):
+    monkeypatch.setattr(trace_export.time, "sleep", lambda _s: None)
+    from types import SimpleNamespace
+
+    gen1 = SimpleNamespace(
+        type="GENERATION",
+        model="gemini-4-hydrogen",
+        start_time="2026-12-06T10:00:00.100Z",
+        completion_start_time="2026-12-06T10:00:03.600Z",
+        end_time="2026-12-06T10:00:04.100Z",
+        usage_details={"input": 4000, "input_cache_read": 0, "output": 20, "output_reasoning": 300},
+    )
+    tool1 = SimpleNamespace(
+        type="SPAN",
+        name="tool.rag_search_sections",
+        start_time="2026-12-06T10:00:04.150Z",
+        end_time="2026-12-06T10:00:04.550Z",
+    )
+    gen2 = SimpleNamespace(
+        type="GENERATION",
+        model="gemini-4-hydrogen",
+        start_time="2026-12-06T10:00:04.600Z",
+        completion_start_time="2026-12-06T10:00:06.600Z",
+        end_time="2026-12-06T10:00:07.800Z",
+        usage_details={"input": 1000, "input_cache_read": 4500, "output": 180, "output_reasoning": 250},
+    )
+    trace = SimpleNamespace(
+        timestamp="2026-12-06T10:00:00.000Z",
+        latency=8.0,
+        metadata={"ttfs_s": 0.05, "ttft_s": 6.6},
+        observations=[gen1, tool1, gen2],
+        scores=[],
+    )
+
+    usage = trace_export.turn_usage(_Client({"t": trace}), "t", turn=1)
+    assert usage["e2e_s"] == 8.0
+    assert usage["ttfs_s"] == 0.05
+    assert usage["ttft_s"] == 6.6
+    buckets = usage["buckets_s"]
+    assert buckets["pre_call_s"] == 0.1
+    assert buckets["llm_reasoning_s"] == 6.0  # gen1 total 4.0s + gen2 wait 2.0s
+    assert buckets["tool_exec_s"] == 0.4
+    assert buckets["synthesis_stream_s"] == 1.2
+    assert buckets["post_process_s"] == 0.3
+    assert buckets["tool_names"] == ["rag_search_sections"]
+    assert buckets["parallel_batch_size"] == 1
+    assert len(buckets["hops"]) == 2
+    assert buckets["hops"][1]["thought_tokens"] == 250
+    assert buckets["hops"][1]["cached_tokens"] == 4500

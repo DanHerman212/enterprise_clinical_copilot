@@ -395,7 +395,7 @@ def test_the_record_carries_the_identity_and_the_steps(caplog):
     assert record["trace"] == "abc123"
     assert record["outcome"] == "ok"
     assert record["question_chars"] == len("What do the notes say?")
-    assert record["duration_ms"] == 910
+    assert record["duration_s"] == 0.91
     assert [stage["stage"] for stage in record["stages"]] == ["planning", "tool"]
     assert record["tool_calls"] == ["rag_search"]
     # The names, so the line says which guard acted and not only that one did.

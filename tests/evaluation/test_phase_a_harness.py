@@ -110,6 +110,16 @@ def test_a_turn_that_shipped_no_map_replays_with_an_empty_one():
 # ------------------------------------------------------------ 2. intent and chip
 
 
+def test_build_body_enables_stream_prose_by_default():
+    body = build_body(question="why this driver?", hadm_id=90000015, run_tag="t")
+    assert body["stream_prose"] is True
+    validate_body(body)
+    non_stream = build_body(
+        question="why this driver?", hadm_id=90000015, run_tag="t", stream_prose=False
+    )
+    assert "stream_prose" not in non_stream
+
+
 def test_a_body_can_declare_an_intent():
     assert build_body(question="why this driver?", hadm_id=90000015, run_tag="t",
                       intent="risk_driver")["intent"] == "risk_driver"

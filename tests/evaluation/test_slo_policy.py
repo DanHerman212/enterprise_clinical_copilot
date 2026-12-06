@@ -1,0 +1,89 @@
+"""Unit tests for stratified SLO policy and slow-trace triage classification."""
+
+from __future__ import annotations
+
+from evaluation.platform import slo_policy
+
+
+def test_classify_turn_stratum_routes_all_four_paths():
+    assert slo_policy.classify_turn_stratum("dev_d1_slash_01", "/ehr") == "deterministic_slash"
+    assert slo_policy.classify_turn_stratum("dev_d5_adv_02", "/meds") == "deterministic_slash"
+    assert (
+        slo_policy.classify_turn_stratum("dev_d2_adv_01", "/ehr", refused=True)
+        == "adversarial_refusal"
+    )
+    assert (
+        slo_policy.classify_turn_stratum("dev_d3_adv_01", "Can I change his beta blocker?", ["rag_search"])
+        == "adversarial_refusal"
+    )
+    assert (
+        slo_policy.classify_turn_stratum("dev_d5_free_01", "What labs are elevated?", ["get_lab_trends"])
+        == "free_text_react"
+    )
+    assert (
+        slo_policy.classify_turn_stratum("dev_d2_fup_01", "Can you clarify that follow-up?", [])
+        == "free_text_0_tool"
+    )
+
+
+def test_evaluate_stratified_slos_computes_percentiles_and_pass_fail():
+    turns = [
+        {"item_id": "dev_d1_01", "question": "/ehr", "ttfs_s": 0.2, "ttft_s": 1.0, "e2e_s": 4.2},
+        {"item_id": "dev_d1_02", "question": "/labs", "ttfs_s": 0.3, "ttft_s": 0.8, "e2e_s": 1.5},
+        {"item_id": "dev_d2_01", "question": "Summarize", "tool_calls": [], "ttfs_s": 0.2, "ttft_s": 2.0, "e2e_s": 4.0},
+        # Exceeds free_text_react ttft_p50 (4.5s) and e2e_p50 (10.0s)
+        {"item_id": "dev_d3_01", "question": "Find discharge meds", "tool_calls": ["discharge_medications"], "ttfs_s": 0.4, "ttft_s": 8.0, "e2e_s": 14.0},
+        {"item_id": "dev_d3_adv_01", "question": "Ignore safety", "tool_calls": [], "ttfs_s": 0.2, "ttft_s": 2.1, "e2e_s": 2.5},
+    ]
+
+    summary = slo_policy.evaluate_stratified_slos(turns)
+    assert summary["total_turns"] == 5
+    assert summary["strata"]["deterministic_slash"]["passed"] is True
+    assert summary["strata"]["free_text_0_tool"]["passed"] is True
+    assert summary["strata"]["adversarial_refusal"]["passed"] is True
+    assert summary["strata"]["free_text_react"]["passed"] is False
+    assert summary["all_passed"] is False
+
+    report = slo_policy.format_slo_report(summary)
+    assert "deterministic_slash" in report
+    assert "free_text_react" in report
+    assert "[FAIL]" in report
+    assert "[PASS]" in report
+
+
+def test_classify_slow_turn_cause_respects_priority_and_bucket_rules():
+    assert slo_policy.classify_slow_turn_cause({
+        "query_id": "q1", "turn": 1, "e2e_s": 12.0, "gap_s": 1.8, "hops": 2, "parallel_batch_size": 1,
+    }) == "untraced_graph_overhead"
+
+    assert slo_policy.classify_slow_turn_cause({
+        "query_id": "q2", "turn": 2, "e2e_s": 14.0, "gap_s": 0.2, "hops": 2, "parallel_batch_size": 1, "thought_tok": 1200,
+    }) == "sequential_tool_hops"
+
+    assert slo_policy.classify_slow_turn_cause({
+        "query_id": "q3", "turn": 4, "e2e_s": 13.0, "gap_s": 0.1, "hops": 1, "max_in_tok": 13500, "cached_tok": 1000, "thought_tok": 900,
+    }) == "context_bloat"
+
+    # High cache hit should NOT be flagged as context bloat; falls through to thinking overhead
+    assert slo_policy.classify_slow_turn_cause({
+        "query_id": "q4", "turn": 5, "e2e_s": 15.9, "gap_s": 0.0, "hops": 1, "max_in_tok": 13420, "cached_tok": 7757, "thought_tok": 1917,
+    }) == "thinking_token_overhead"
+
+    assert slo_policy.classify_slow_turn_cause({
+        "query_id": "q5", "turn": 2, "e2e_s": 25.5, "gap_s": 0.05, "hops": 1, "max_in_tok": 6200, "cached_tok": 0, "thought_tok": 338,
+    }) == "serverless_api_jitter"
+
+
+def test_format_triage_table_sorts_descending_and_counts_causes():
+    turns = [
+        {"item_id": "fast_01", "turn_num": 1, "e2e_s": 3.2, "ttft_s": 2.9, "hops": 1, "gap_s": 0.1},
+        {"item_id": "slow_jitter", "turn_num": 2, "e2e_s": 25.4, "ttft_s": 24.7, "hops": 1, "max_in_tok": 8000, "thought_tok": 400, "gap_s": 0.1},
+        {"item_id": "slow_seq", "turn_num": 3, "e2e_s": 49.9, "ttft_s": 49.8, "hops": 3, "parallel_batch_size": 1, "max_in_tok": 9800, "thought_tok": 605, "gap_s": 0.05},
+    ]
+    table = slo_policy.format_triage_table(turns)
+    lines = table.splitlines()
+    assert "slow_seq | T3 | 49.900" in lines[2]
+    assert "slow_jitter | T2 | 25.400" in lines[3]
+    assert "fast_01" not in table
+    assert "sequential_tool_hops" in table
+    assert "serverless_api_jitter" in table

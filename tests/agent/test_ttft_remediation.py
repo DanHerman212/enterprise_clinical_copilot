@@ -37,9 +37,11 @@ def test_record_execution_computes_ttft_pre_llm_and_llm_ttft(caplog):
             outcome="ok",
         )
 
-    assert record["pre_llm_ms"] == 450
-    assert record["ttft_ms"] == 2950
-    assert record["llm_ttft_ms"] == 2500
+    assert record["ttfs_s"] == 0.002
+    assert record["pre_llm_s"] == 0.45
+    assert record["ttft_s"] == 2.95
+    assert record["llm_ttft_s"] == 2.5
+    assert record["duration_s"] == 3.4
     assert set(record) == set(observability.RECORD_FIELDS)
     assert json.loads(caplog.records[0].getMessage()) == record
 
@@ -655,7 +657,7 @@ def test_ehr_late_predict_result_does_not_overwrite_reviewing_stage(monkeypatch)
 
 
 def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypatch):
-    """`record_turn_timing` stamps timing metadata and numeric `ttft_ms` score best-effort."""
+    """`record_turn_timing` stamps timing metadata and numeric `ttfs_s`/`ttft_s` scores best-effort."""
 
     class _FakeSpan:
         def __init__(self, *, fail_update: bool = False, fail_score: bool = False):
@@ -675,60 +677,64 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
                 raise RuntimeError("score_trace failed")
             self.score_calls.append(kwargs)
 
-    # Streaming turn with ttft_ms present stamps both metadata and NUMERIC score
+    # Streaming turn with ttfs_s & ttft_s present stamps metadata and both NUMERIC scores
     span = _FakeSpan()
     observability.record_turn_timing(
-        ttft_ms=2450,
-        pre_llm_ms=650,
-        llm_ttft_ms=1800,
-        duration_ms=4100,
+        ttfs_s=0.015,
+        ttft_s=2.45,
+        pre_llm_s=0.65,
+        llm_ttft_s=1.8,
+        duration_s=4.1,
         trace_id="lf-trace-1",
         span=span,
     )
     assert span.metadata_calls == [{
-        "ttft_ms": 2450,
+        "ttfs_s": 0.015,
         "ttft_s": 2.45,
-        "pre_llm_ms": 650,
-        "llm_ttft_ms": 1800,
-        "duration_ms": 4100,
+        "pre_llm_s": 0.65,
+        "llm_ttft_s": 1.8,
+        "duration_s": 4.1,
     }]
-    assert span.score_calls == [{
-        "name": "ttft_s",
-        "value": 2.45,
-        "data_type": "NUMERIC",
-    }]
+    assert span.score_calls == [
+        {"name": "ttfs_s", "value": 0.015, "data_type": "NUMERIC"},
+        {"name": "ttft_s", "value": 2.45, "data_type": "NUMERIC"},
+    ]
 
-    # Non-streaming or timed-out turn (ttft_ms=None) stamps metadata without scoring ttft_s
+    # Non-streaming or timed-out turn (ttft_s=None) stamps metadata and skips ttft_s score
     no_ttft_span = _FakeSpan()
     observability.record_turn_timing(
-        ttft_ms=None,
-        pre_llm_ms=700,
-        llm_ttft_ms=None,
-        duration_ms=5200,
+        ttfs_s=0.02,
+        ttft_s=None,
+        pre_llm_s=0.7,
+        llm_ttft_s=None,
+        duration_s=5.2,
         trace_id="lf-trace-2",
         span=no_ttft_span,
     )
     assert no_ttft_span.metadata_calls == [{
-        "ttft_ms": None,
+        "ttfs_s": 0.02,
         "ttft_s": None,
-        "pre_llm_ms": 700,
-        "llm_ttft_ms": None,
-        "duration_ms": 5200,
+        "pre_llm_s": 0.7,
+        "llm_ttft_s": None,
+        "duration_s": 5.2,
     }]
-    assert no_ttft_span.score_calls == []
+    assert no_ttft_span.score_calls == [
+        {"name": "ttfs_s", "value": 0.02, "data_type": "NUMERIC"},
+    ]
 
     # Rule 1 sink invariant: span update / score_trace exceptions never raise
     broken_span = _FakeSpan(fail_update=True, fail_score=True)
     observability.record_turn_timing(
-        ttft_ms=1234,
-        pre_llm_ms=200,
-        llm_ttft_ms=1034,
-        duration_ms=1500,
+        ttfs_s=0.01,
+        ttft_s=1.234,
+        pre_llm_s=0.2,
+        llm_ttft_s=1.034,
+        duration_s=1.5,
         trace_id="lf-trace-3",
         span=broken_span,
     )
 
-    # StageLog.record forwards computed ttft_ms / pre_llm_ms / llm_ttft_ms / duration_ms
+    # StageLog.record forwards computed ttfs_s / ttft_s / pre_llm_s / llm_ttft_s / duration_s
     captured: list[dict[str, Any]] = []
     monkeypatch.setattr(
         observability,
@@ -744,10 +750,11 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
     record = log.record("t-1", "/ehr", "ok", langfuse_trace_id="lf-trace-4")
     assert len(captured) == 1
     assert captured[0] == {
-        "ttft_ms": 2100,
-        "pre_llm_ms": 500,
-        "llm_ttft_ms": 1600,
-        "duration_ms": record["duration_ms"],
+        "ttfs_s": 0.0,
+        "ttft_s": 2.1,
+        "pre_llm_s": 0.5,
+        "llm_ttft_s": 1.6,
+        "duration_s": record["duration_s"],
         "trace_id": "lf-trace-4",
     }
 

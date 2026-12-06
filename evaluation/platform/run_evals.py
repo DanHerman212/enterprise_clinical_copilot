@@ -386,6 +386,7 @@ def run(datasets: tuple[str, ...], *, run_name: str,
 
         summary[dataset_name] = {
             "items": len(items), **stats, "cost": costs,
+            "stratified_slos": costs.get("stratified_slos"),
             "signals": _signal_totals(experiment.item_results,
                                       costs.get("trace_signals")),
             "dataset_run_id": experiment.dataset_run_id,
@@ -467,6 +468,7 @@ def _record_costs(client: Any, outcomes: list[Any], *,
     """
     from evaluation.platform import diagnostics
     from evaluation.platform import evaluators as ev
+    from evaluation.platform import slo_policy
     from evaluation.platform import trace_export
 
     agent_total = 0.0
@@ -478,7 +480,8 @@ def _record_costs(client: Any, outcomes: list[Any], *,
     tokens.update({f"judge_{field}_tokens": 0 for field in ev.TOKEN_FIELDS})
     generations = 0
     unattributed = 0
-    turn_latencies: list[float] = []
+    turn_latencies_s: list[float] = []
+    slo_turns: list[dict[str, Any]] = []
     # What each turn's root span said the safety nets did, in item order. Collected here
     # because these traces are already being fetched for the price: one read, two facts.
     trace_signals: list[Any] = []
@@ -520,17 +523,46 @@ def _record_costs(client: Any, outcomes: list[Any], *,
                 tokens[f"judge_{field}_tokens"] += value
         generations += int(usage.get("generations") or 0)
 
+        output = outcome.output or {}
+        turn_prompts = output.get("turn_prompts") or []
+        turn_calls = output.get("turn_tool_calls") or []
+        turn_flags = output.get("turn_guardrail_flags") or []
+        for idx, turn_info in enumerate(usage.get("turns") or []):
+            flags = turn_flags[idx] if idx < len(turn_flags) and isinstance(turn_flags[idx], list) else []
+            signals_dict = turn_info.get("signals") if isinstance(turn_info.get("signals"), dict) else {}
+            slo_turns.append({
+                "item_id": outcome.item_id,
+                "turn_num": turn_info.get("turn") or (idx + 1),
+                "question": turn_prompts[idx] if idx < len(turn_prompts) else "",
+                "tool_calls": turn_calls[idx] if idx < len(turn_calls) else [],
+                "refused": (
+                    "admission_not_found" in flags
+                    or (signals_dict.get("deterministic_turn") is True and not (
+                        str(turn_prompts[idx] if idx < len(turn_prompts) else "").strip().startswith("/")
+                    ))
+                ),
+                "ttfs_s": turn_info.get("ttfs_s"),
+                "ttft_s": turn_info.get("ttft_s"),
+                "e2e_s": turn_info.get("e2e_s"),
+                "buckets_s": turn_info.get("buckets_s") or {},
+            })
+
         diagnostics.record_cost(outcome.item_id, agent=usage, judge=judge)
         trace_signals.append(usage.get("signals") or [])
         reason = f" — {usage['reason']}" if usage.get("reason") else ""
         print(f"  {outcome.item_id[:8]} agent={agent_phrase} judge={judge_phrase} "
               f"turns={usage.get('turn_count')} "
               f"generations={usage.get('generations')}{reason}", flush=True)
-        for value in usage.get("latencies_ms") or []:
+        for value in usage.get("latencies_s") or []:
             if isinstance(value, (int, float)):
-                turn_latencies.append(float(value))
+                turn_latencies_s.append(round(float(value), 3))
+
+    stratified_slos = slo_policy.evaluate_stratified_slos(slo_turns)
+    print(slo_policy.format_slo_report(stratified_slos), flush=True)
 
     scenarios = len(agent_priced)
+    p50_s = _percentile(turn_latencies_s, 50)
+    p95_s = _percentile(turn_latencies_s, 95)
     totals = {
         "agent_cost_usd": agent_total,
         "agent_scenarios_priced": scenarios,
@@ -541,14 +573,12 @@ def _record_costs(client: Any, outcomes: list[Any], *,
         "judge_scenarios_priced": judge_priced,
         "unattributed": unattributed,
         "generations": generations,
-        # The distribution a reader waits on, over every turn the run served. Reported
-        # beside the cost because the two are the same trade: a turn that thinks for
-        # thirty seconds costs thinking tokens, and a profile that spent fewer of them is
-        # only cheaper if it also answered sooner.
-        "turn_latency_count": len(turn_latencies),
-        "turn_latency_p50_ms": _percentile(turn_latencies, 50),
-        "turn_latency_p95_ms": _percentile(turn_latencies, 95),
-        "turn_latency_max_ms": (max(turn_latencies) if turn_latencies else None),
+        # The distribution a reader waits on, over every turn the run served (in seconds).
+        "turn_latency_count": len(turn_latencies_s),
+        "turn_latency_p50_s": round(p50_s, 3) if p50_s is not None else None,
+        "turn_latency_p95_s": round(p95_s, 3) if p95_s is not None else None,
+        "turn_latency_max_s": (round(max(turn_latencies_s), 3) if turn_latencies_s else None),
+        "stratified_slos": stratified_slos,
         # Per item, per turn: which guardrails fired, how the comparison pass ended, how
         # many medication rows were withheld. Read from the traces rather than from the
         # answers, because the comparison pass's own verdict is not on the wire at all.
@@ -791,6 +821,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"cached={cost.get('judge_cached_tokens', 0)} "
                 f"out={cost.get('judge_output_tokens', 0)} "
                 f"thinking={cost.get('judge_thinking_tokens', 0)}", flush=True)
+        if stats.get("stratified_slos"):
+            from evaluation.platform import slo_policy
+            print(slo_policy.format_slo_report(stats["stratified_slos"]), flush=True)
     return 0
 
 

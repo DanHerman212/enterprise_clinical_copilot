@@ -183,48 +183,53 @@ def record_turn_signals(
         logger.warning("could not record the turn's safety signals", exc_info=True)
 
 
-def record_turn_timing(
-    *,
-    ttft_ms: int | None,
-    pre_llm_ms: int | None,
-    llm_ttft_ms: int | None,
-    duration_ms: int | None,
-    trace_id: str = "",
-    span=None,
-) -> None:
-    """Stamp turn timing metadata on the root span and a numeric `ttft_s` score on the trace."""
-    ttft_s = round(ttft_ms / 1000.0, 2) if ttft_ms is not None else None
-    span = span or current_turn_span()
-    if span is not None:
-        try:
-            span.update(metadata={
-                "ttft_ms": ttft_ms,
-                "ttft_s": ttft_s,
-                "pre_llm_ms": pre_llm_ms,
-                "llm_ttft_ms": llm_ttft_ms,
-                "duration_ms": duration_ms,
-            })
-        except Exception:  # noqa: BLE001 — rule 1
-            logger.warning("could not record turn timing metadata", exc_info=True)
-
-    if ttft_s is None:
+def _score_numeric(span: Any, trace_id: str, name: str, value: float | None) -> None:
+    """Attach one numeric score to a Langfuse trace/span best-effort."""
+    if value is None:
         return
-
     try:
         score_trace = getattr(span, "score_trace", None) if span is not None else None
         if callable(score_trace):
-            score_trace(name="ttft_s", value=ttft_s, data_type="NUMERIC")
+            score_trace(name=name, value=value, data_type="NUMERIC")
         elif configured() and trace_id:
             import langfuse
 
             langfuse.get_client().create_score(
                 trace_id=trace_id,
-                name="ttft_s",
-                value=ttft_s,
+                name=name,
+                value=value,
                 data_type="NUMERIC",
             )
     except Exception:  # noqa: BLE001 — rule 1
-        logger.warning("could not record ttft_s score on langfuse trace", exc_info=True)
+        logger.warning("could not record %s score on langfuse trace", name, exc_info=True)
+
+
+def record_turn_timing(
+    *,
+    ttfs_s: float | None = None,
+    ttft_s: float | None = None,
+    pre_llm_s: float | None = None,
+    llm_ttft_s: float | None = None,
+    duration_s: float | None = None,
+    trace_id: str = "",
+    span=None,
+) -> None:
+    """Stamp seconds-based turn timing metadata on the root span and score ttfs_s/ttft_s."""
+    span = span or current_turn_span()
+    if span is not None:
+        try:
+            span.update(metadata={
+                "ttfs_s": ttfs_s,
+                "ttft_s": ttft_s,
+                "pre_llm_s": pre_llm_s,
+                "llm_ttft_s": llm_ttft_s,
+                "duration_s": duration_s,
+            })
+        except Exception:  # noqa: BLE001 — rule 1
+            logger.warning("could not record turn timing metadata", exc_info=True)
+
+    _score_numeric(span, trace_id, "ttfs_s", ttfs_s)
+    _score_numeric(span, trace_id, "ttft_s", ttft_s)
 
 
 def record_turn_tools(tool_calls: list[dict] | None, *, replayed: int = 0,
@@ -446,10 +451,11 @@ RECORD_FIELDS = (
     "filtered",
     "tokens",
     "question_chars",
-    "duration_ms",
-    "ttft_ms",
-    "pre_llm_ms",
-    "llm_ttft_ms",
+    "duration_s",
+    "ttfs_s",
+    "ttft_s",
+    "pre_llm_s",
+    "llm_ttft_s",
     "stages",
     "tool_calls",
     "tool_errors",
@@ -462,36 +468,67 @@ RECORD_FIELDS = (
 )
 
 
-def _stage_latencies(stages: list[dict]) -> tuple[int | None, int | None, int | None]:
-    """Extract (ttft_ms, pre_llm_ms, llm_ttft_ms) from recorded execution stages."""
+def _ms_to_s(value: int | float | None) -> float | None:
+    """Convert milliseconds to seconds rounded to 3 decimal places."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(float(value) / 1000.0, 3)
+
+
+def _stage_ms(stage: Any) -> float | None:
+    if not isinstance(stage, dict):
+        return None
+    ms = stage.get("ms")
+    if not isinstance(ms, bool) and isinstance(ms, (int, float)):
+        return float(ms)
+    sec = stage.get("s")
+    if not isinstance(sec, bool) and isinstance(sec, (int, float)):
+        return float(sec) * 1000.0
+    return None
+
+
+def _stage_latencies(
+    stages: list[dict],
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Extract (ttfs_s, ttft_s, pre_llm_s, llm_ttft_s) in seconds from recorded stages."""
+    ttfs_ms = next(
+        (
+            ms
+            for s in stages
+            if isinstance(s, dict)
+            and s.get("stage") != "answer_delta"
+            and (ms := _stage_ms(s)) is not None
+        ),
+        None,
+    )
     ttft_ms = next(
         (
-            int(s["ms"])
+            ms
             for s in stages
             if isinstance(s, dict)
             and s.get("stage") == "answer_delta"
-            and isinstance(s.get("ms"), (int, float))
+            and (ms := _stage_ms(s)) is not None
         ),
         None,
     )
     pre_llm_ms = next(
         (
-            int(s["ms"])
+            ms
             for s in stages
             if isinstance(s, dict)
             and s.get("stage") == "reviewing"
-            and isinstance(s.get("ms"), (int, float))
+            and (ms := _stage_ms(s)) is not None
         ),
         None,
     )
     if pre_llm_ms is None:
         pre_llm_ms = next(
             (
-                int(s["ms"])
+                ms
                 for s in stages
                 if isinstance(s, dict)
                 and s.get("stage") == "planning"
-                and isinstance(s.get("ms"), (int, float))
+                and (ms := _stage_ms(s)) is not None
             ),
             None,
         )
@@ -500,7 +537,12 @@ def _stage_latencies(stages: list[dict]) -> tuple[int | None, int | None, int | 
         if ttft_ms is not None and pre_llm_ms is not None and ttft_ms >= pre_llm_ms
         else None
     )
-    return ttft_ms, pre_llm_ms, llm_ttft_ms
+    return (
+        _ms_to_s(ttfs_ms),
+        _ms_to_s(ttft_ms),
+        _ms_to_s(pre_llm_ms),
+        _ms_to_s(llm_ttft_ms),
+    )
 
 
 def record_execution(
@@ -508,7 +550,8 @@ def record_execution(
     trace: str,
     question: str,
     stages: list[dict],
-    duration_ms: int,
+    duration_ms: int | None = None,
+    duration_s: float | None = None,
     outcome: str,
     finish_reason: str | None = None,
     filtered: list[str] | None = None,
@@ -528,7 +571,12 @@ def record_execution(
 ) -> dict:
     """Log one execution as a single structured line, and return the record."""
     stage_list = list(stages)
-    ttft_ms, pre_llm_ms, llm_ttft_ms = _stage_latencies(stage_list)
+    ttfs_s, ttft_s, pre_llm_s, llm_ttft_s = _stage_latencies(stage_list)
+    resolved_duration_s = (
+        round(float(duration_s), 3)
+        if duration_s is not None and not isinstance(duration_s, bool)
+        else _ms_to_s(duration_ms)
+    )
     record = {
         "event": "agent_execution",
         "trace": trace,
@@ -540,10 +588,11 @@ def record_execution(
         "filtered": filtered,
         "tokens": tokens,
         "question_chars": len(question or ""),
-        "duration_ms": duration_ms,
-        "ttft_ms": ttft_ms,
-        "pre_llm_ms": pre_llm_ms,
-        "llm_ttft_ms": llm_ttft_ms,
+        "duration_s": resolved_duration_s,
+        "ttfs_s": ttfs_s,
+        "ttft_s": ttft_s,
+        "pre_llm_s": pre_llm_s,
+        "llm_ttft_s": llm_ttft_s,
         "stages": stage_list,
         "tool_calls": [name for name in tool_calls],
         "tool_errors": list(tool_errors),

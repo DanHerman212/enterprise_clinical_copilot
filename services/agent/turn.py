@@ -362,8 +362,11 @@ class StageLog:
             duration_ms=self.duration_ms, outcome=outcome, intent=self.intent, **kwargs,
         )
         observability.record_turn_timing(
-            ttft_ms=record.get("ttft_ms"), pre_llm_ms=record.get("pre_llm_ms"),
-            llm_ttft_ms=record.get("llm_ttft_ms"), duration_ms=record.get("duration_ms"),
+            ttfs_s=record.get("ttfs_s"),
+            ttft_s=record.get("ttft_s"),
+            pre_llm_s=record.get("pre_llm_s"),
+            llm_ttft_s=record.get("llm_ttft_s"),
+            duration_s=record.get("duration_s"),
             trace_id=str(record.get("langfuse_trace_id") or ""),
         )
         return record

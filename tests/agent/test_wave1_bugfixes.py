@@ -292,7 +292,15 @@ def test_guardrail_abbreviation_safe_split_and_post_guard_recompaction():
     assert payload["citation_map"] == {"1": 2}
 
 
-def test_rag_search_rejects_bool_top_k():
+def test_rag_search_targets_pertinent_results_and_rejects_bool_top_k():
+    from services.mcp.retrieval import chunking
+
+    assert "pertinent_results" in chunking.INDEX_SECTIONS
+    assert "pertinent_results" in retrieval._sections_for_query("What were the admission labs?")
+    assert retrieval._parse_datapoint_id("MT-2626-DS_pertinent_results_1") == (
+        "MT-2626-DS",
+        "pertinent_results",
+    )
     bad = retrieval._search(90000015, "admission labs", top_k=True)
     assert bad["error"] == "bad_request"
 

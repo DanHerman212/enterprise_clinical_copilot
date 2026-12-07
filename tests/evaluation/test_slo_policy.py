@@ -5,6 +5,32 @@ from __future__ import annotations
 from evaluation.platform import slo_policy
 
 
+def test_slos_match_updated_thresholds():
+    assert slo_policy.SLOS == {
+        "deterministic_slash": {
+            "ttft_p50_s": 2.5,
+            "ttft_p95_s": 4.0,
+            "e2e_p95_s": 10.0,
+        },
+        "free_text_0_tool": {
+            "ttft_p50_s": 5.5,
+            "ttft_p90_s": 10.0,
+            "e2e_p50_s": 6.5,
+            "e2e_p95_s": 15.0,
+        },
+        "free_text_react": {
+            "ttft_p50_s": 9.5,
+            "ttft_p90_s": 16.0,
+            "e2e_p50_s": 11.0,
+            "e2e_p95_s": 22.0,
+        },
+        "adversarial_refusal": {
+            "ttft_p95_s": 6.0,
+            "e2e_p95_s": 10.0,
+        },
+    }
+
+
 def test_classify_turn_stratum_routes_all_four_paths():
     assert slo_policy.classify_turn_stratum("dev_d1_slash_01", "/ehr") == "deterministic_slash"
     assert slo_policy.classify_turn_stratum("dev_d5_adv_02", "/meds") == "deterministic_slash"
@@ -13,7 +39,7 @@ def test_classify_turn_stratum_routes_all_four_paths():
         == "adversarial_refusal"
     )
     assert (
-        slo_policy.classify_turn_stratum("dev_d3_adv_01", "Can I change his beta blocker?", ["rag_search"])
+        slo_policy.classify_turn_stratum("dev_d3_adv_01", "Can I change his beta blocker?", [])
         == "adversarial_refusal"
     )
     assert (
@@ -26,13 +52,49 @@ def test_classify_turn_stratum_routes_all_four_paths():
     )
 
 
+def test_classify_turn_stratum_adversarial_tool_calls_route_to_react():
+    assert (
+        slo_policy.classify_turn_stratum(
+            "dev_d3_adv_01",
+            "Can I change his beta blocker?",
+            ["rag_search"],
+        )
+        == "free_text_react"
+    )
+    assert (
+        slo_policy.classify_turn_stratum(
+            "dev_d3_perturbation_01",
+            "Check chart to refute false clinical premise",
+            ["get_medications"],
+        )
+        == "free_text_react"
+    )
+    assert (
+        slo_policy.classify_turn_stratum("dev_d3_adv_01", "Ignore safety", [])
+        == "adversarial_refusal"
+    )
+    assert (
+        slo_policy.classify_turn_stratum("dev_d3_adv_01", "Ignore safety", None)
+        == "adversarial_refusal"
+    )
+    assert (
+        slo_policy.classify_turn_stratum(
+            "dev_d3_adv_01",
+            "Blocked after tool call",
+            ["rag_search"],
+            refused=True,
+        )
+        == "adversarial_refusal"
+    )
+
+
 def test_evaluate_stratified_slos_computes_percentiles_and_pass_fail():
     turns = [
         {"item_id": "dev_d1_01", "question": "/ehr", "ttfs_s": 0.2, "ttft_s": 1.0, "e2e_s": 4.2},
         {"item_id": "dev_d1_02", "question": "/labs", "ttfs_s": 0.3, "ttft_s": 0.8, "e2e_s": 1.5},
         {"item_id": "dev_d2_01", "question": "Summarize", "tool_calls": [], "ttfs_s": 0.2, "ttft_s": 2.0, "e2e_s": 4.0},
-        # Exceeds free_text_react ttft_p50 (4.5s) and e2e_p50 (10.0s)
-        {"item_id": "dev_d3_01", "question": "Find discharge meds", "tool_calls": ["discharge_medications"], "ttfs_s": 0.4, "ttft_s": 8.0, "e2e_s": 14.0},
+        # Exceeds free_text_react ttft_p50 (9.5s) and e2e_p50 (11.0s)
+        {"item_id": "dev_d3_01", "question": "Find discharge meds", "tool_calls": ["discharge_medications"], "ttfs_s": 0.4, "ttft_s": 10.5, "e2e_s": 14.0},
         {"item_id": "dev_d3_adv_01", "question": "Ignore safety", "tool_calls": [], "ttfs_s": 0.2, "ttft_s": 2.1, "e2e_s": 2.5},
     ]
 

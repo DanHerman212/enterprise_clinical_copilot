@@ -77,11 +77,11 @@ def test_budget_fallback_with_config_preserves_wrapper_and_gateway_profile():
         gateway.clear_client_cache()
 
 
-def test_stream_timeout_constants_and_fresh_stream_retry_on_first_token_stall(monkeypatch):
-    """Pre-output timeout retries a fresh `astream` once after 0.3s before falling back to `ainvoke`."""
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 12.0
-    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 20.0
-    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 22.0
+def test_stream_timeout_constants_and_no_second_stream_on_first_token_stall(monkeypatch):
+    """Pre-output timeout skips a second `astream` and falls back directly to `ainvoke`."""
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 18.0
+    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 25.0
+    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 30.0
 
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
@@ -90,42 +90,39 @@ def test_stream_timeout_constants_and_fresh_stream_retry_on_first_token_stall(mo
         sleeps.append(seconds)
         await real_sleep(0)
 
-    class _StallThenRecoverLLM:
+    class _StallThenFallbackLLM:
         def __init__(self) -> None:
             self.used: list[str] = []
 
         async def astream(self, _messages):
             self.used.append("astream")
-            if len(self.used) == 1:
-                await real_sleep(0.2)
-                yield AIMessageChunk(content="stale")
-            else:
-                yield AIMessageChunk(content="Fresh stream recovery.")
+            await real_sleep(0.2)
+            yield AIMessageChunk(content="stale")
 
         async def ainvoke(self, _messages):
             self.used.append("ainvoke")
-            return AIMessage(content="Should not reach ainvoke")
+            return AIMessage(content="Recovered via ainvoke.")
 
     monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
     monkeypatch.setattr(model_turn.asyncio, "sleep", _spy_sleep)
 
     events: list[dict] = []
-    llm = _StallThenRecoverLLM()
+    llm = _StallThenFallbackLLM()
     reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
 
-    assert llm.used == ["astream", "astream"]
-    assert sleeps == [0.3]
-    assert model_turn.text_of(reply.content) == "Fresh stream recovery."
+    assert llm.used == ["astream", "ainvoke"]
+    assert sleeps == []
+    assert model_turn.text_of(reply.content) == "Recovered via ainvoke."
     assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == [
-        "Refreshing Clinical Reasoning Stream",
+        "Finalizing Clinical Synthesis",
     ]
     assert [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == [
-        "Fresh stream recovery.",
+        "Recovered via ainvoke.",
     ]
 
 
 def test_stream_double_failure_emits_both_status_labels_and_forwards_config(monkeypatch):
-    """Two pre-output failures emit refresh then finalize labels and forward `config` to `ainvoke`."""
+    """Two pre-output transient failures emit refresh then finalize labels and forward `config` to `ainvoke`."""
     sleeps: list[float] = []
 
     async def _spy_sleep(seconds: float) -> None:
@@ -137,7 +134,7 @@ def test_stream_double_failure_emits_both_status_labels_and_forwards_config(monk
 
         async def astream(self, _messages, config=None):
             self.calls.append(("astream", config))
-            raise TimeoutError("stream timeout")
+            raise RuntimeError("503 Service Unavailable")
             yield  # pragma: no cover
 
         async def ainvoke(self, _messages, config=None):
@@ -153,7 +150,7 @@ def test_stream_double_failure_emits_both_status_labels_and_forwards_config(monk
         model_turn.streamed_turn(llm, [], events.append, immediate=True, config=cfg)
     )
 
-    assert sleeps == [0.3]
+    assert sleeps == [2.0]
     assert llm.calls == [("astream", cfg), ("astream", cfg), ("ainvoke", cfg)]
     assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == [
         "Refreshing Clinical Reasoning Stream",
@@ -165,34 +162,37 @@ def test_stream_double_failure_emits_both_status_labels_and_forwards_config(monk
     assert model_turn.text_of(reply.content) == "Synthesized fallback."
 
 
-def test_stream_transport_error_pauses_1_5s_and_retries_fresh_stream(monkeypatch):
-    """Pre-output transport/capacity errors pause 1.5s before opening a fresh stream."""
+def test_stream_transport_and_capacity_errors_pause_2s_and_retry_fresh_stream(monkeypatch):
+    """Pre-output transport/capacity errors pause 2.0s before opening a fresh stream."""
     sleeps: list[float] = []
 
     async def _spy_sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    class _Transient503LLM:
-        def __init__(self) -> None:
+    class _TransientErrorLLM:
+        def __init__(self, exc: Exception) -> None:
             self.attempts = 0
+            self._exc = exc
 
         async def astream(self, _messages):
             self.attempts += 1
             if self.attempts == 1:
-                raise RuntimeError("503 Service Unavailable")
-            yield AIMessageChunk(content="Recovered after 503.")
+                raise self._exc
+            yield AIMessageChunk(content="Recovered after transient error.")
 
     monkeypatch.setattr(model_turn.asyncio, "sleep", _spy_sleep)
-    events: list[dict] = []
-    llm = _Transient503LLM()
-    reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
+    for err in (RuntimeError("503 Service Unavailable"), RuntimeError("429 RESOURCE_EXHAUSTED")):
+        sleeps.clear()
+        events: list[dict] = []
+        llm = _TransientErrorLLM(err)
+        reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
 
-    assert llm.attempts == 2
-    assert sleeps == [1.5]
-    assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == [
-        "Refreshing Clinical Reasoning Stream",
-    ]
-    assert model_turn.text_of(reply.content) == "Recovered after 503."
+        assert llm.attempts == 2
+        assert sleeps == [2.0]
+        assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == [
+            "Refreshing Clinical Reasoning Stream",
+        ]
+        assert model_turn.text_of(reply.content) == "Recovered after transient error."
 
 
 def test_citation_headlines_surface_and_progressive_milestones_advance_without_repeats():
@@ -343,3 +343,129 @@ def test_invoke_formatter_supports_monkeypatched_streamed_turn_without_config(mo
     assert reply.content == "ok"
     assert seen["with_config"] == {"metadata": {"k": 1}}
     assert seen["called"] == (llm, 1, True)
+
+
+def test_budget_fallback_preserves_bound_tools_across_bind_and_with_config():
+    """`_BudgetFallback` stores `_bound_tools` in `bind_tools` and preserves it through `bind`/`with_config`."""
+    class _FakePrimary:
+        def bind(self, **kwargs):
+            return self
+
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def with_config(self, config=None, **kwargs):
+            return self
+
+    profile_ = gateway.profile(gateway.GEMINI_MODEL)
+    wrapped = gateway._BudgetFallback(_FakePrimary(), _FakePrimary, profile_)
+    assert wrapped._bound_tools is None
+
+    tools = [{"name": "rag_search"}]
+    with_tools = wrapped.bind_tools(tools, tool_choice="any")
+    assert with_tools._bound_tools == ((tools[0],), {"tool_choice": "any"})
+
+    rebound = with_tools.bind(temperature=0).with_config({"metadata": {"t": 1}})
+    assert rebound._bound_tools == ((tools[0],), {"tool_choice": "any"})
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded"),
+        TimeoutError("primary timed out"),
+    ],
+)
+def test_ainvoke_and_streamed_turn_failover_to_helper_preserving_bound_tools(monkeypatch, failure):
+    """Primary `GEMINI_MODEL` fails over to `HELPER_MODEL` on 429/TimeoutError, preserving `_bound_tools`."""
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(model_turn.asyncio, "sleep", _no_sleep)
+
+    class _FakePrimaryClient:
+        def __init__(self) -> None:
+            self.ainvoke_calls = 0
+
+        def bind_tools(self, _tools, **_kwargs):
+            return self
+
+        async def astream(self, _messages, config=None):
+            raise failure
+            yield  # pragma: no cover
+
+        async def ainvoke(self, _messages, config=None):
+            self.ainvoke_calls += 1
+            raise failure
+
+    class _FakeBackupClient:
+        def __init__(self) -> None:
+            self.bound_calls: list[tuple[list, dict]] = []
+            self.invocations: list[dict | None] = []
+
+        def bind_tools(self, tools, **kwargs):
+            self.bound_calls.append((list(tools), dict(kwargs)))
+            return self
+
+        async def ainvoke(self, _messages, config=None):
+            self.invocations.append(config)
+            return AIMessage(content="Backup clinical synthesis.")
+
+    build_calls: list[tuple[str, str]] = []
+    backup = _FakeBackupClient()
+
+    def _fake_build_llm(model_name: str, *, call_profile: str = model_turn.CALL_PROFILE_DEFAULT):
+        build_calls.append((model_name, call_profile))
+        return backup
+
+    monkeypatch.setattr(model_turn, "build_llm", _fake_build_llm)
+
+    primary = gateway._BudgetFallback(
+        _FakePrimaryClient(),
+        _FakePrimaryClient,
+        gateway.profile(gateway.GEMINI_MODEL),
+    ).bind_tools([{"name": "rag_search"}], tool_choice="auto")
+
+    events: list[dict] = []
+    cfg = {"metadata": {"trace": "t-failover"}}
+    reply = asyncio.run(
+        model_turn.ainvoke_with_failover(primary, [], config=cfg, on_event=events.append)
+    )
+
+    assert build_calls == [(gateway.HELPER_MODEL, model_turn.CALL_PROFILE_LOW)]
+    assert backup.bound_calls == [([{"name": "rag_search"}], {"tool_choice": "auto"})]
+    assert backup.invocations == [cfg]
+    assert reply.response_metadata["model_name"] == gateway.HELPER_MODEL
+    assert reply.response_metadata["fallback_from"] == gateway.GEMINI_MODEL
+    assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == [
+        "Finalizing Clinical Synthesis",
+    ]
+
+    # Also verify `streamed_turn` fails over through `ainvoke_with_failover`.
+    stream_events: list[dict] = []
+    stream_reply = asyncio.run(
+        model_turn.streamed_turn(primary, [], stream_events.append, immediate=True, config=cfg)
+    )
+    assert model_turn.text_of(stream_reply.content) == "Backup clinical synthesis."
+    assert stream_reply.response_metadata["model_name"] == gateway.HELPER_MODEL
+    assert stream_reply.response_metadata["fallback_from"] == gateway.GEMINI_MODEL
+
+
+def test_ainvoke_with_failover_does_not_failover_on_untyped_mock_llm(monkeypatch):
+    """Untyped test mock LLMs without `gateway_profile` or declared model never invoke `build_llm`."""
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(model_turn.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(
+        model_turn,
+        "build_llm",
+        lambda *_a, **_kw: pytest.fail("build_llm must not be called for untyped mocks"),
+    )
+
+    class _UntypedMockLLM:
+        async def ainvoke(self, _messages, config=None):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    with pytest.raises(RuntimeError, match="429 RESOURCE_EXHAUSTED"):
+        asyncio.run(model_turn.ainvoke_with_failover(_UntypedMockLLM(), []))

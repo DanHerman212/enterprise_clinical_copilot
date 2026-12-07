@@ -795,8 +795,9 @@ def test_pubmed_command_skips_mcp_chart_rehydration_in_replay(monkeypatch):
     assert "Literature synthesis" in graph.final_text(state)
 
 
-def test_turn2_synthesis_unbinds_tools_on_hop1_and_streams_live(monkeypatch):
+def test_turn2_synthesis_keeps_tools_bound_for_kv_cache_and_streams_live(monkeypatch):
     recorded_bindings: list[list[str]] = []
+    call_log: list[tuple[bool, bool]] = []
 
     class _BoundWrapper:
         def __init__(self, names: list[str]) -> None:
@@ -814,7 +815,14 @@ def test_turn2_synthesis_unbinds_tools_on_hop1_and_streams_live(monkeypatch):
             recorded_bindings.append([])
             yield AIMessageChunk(content="Estimate exceeds 2.5% ^[PMID: 24108298].")
 
+    orig_call_model = graph._call_model
+
+    async def _spy_call_model(client, msgs, cfg, *, immediate: bool, emit_deltas: bool = True):
+        call_log.append((immediate, emit_deltas))
+        return await orig_call_model(client, msgs, cfg, immediate=immediate, emit_deltas=emit_deltas)
+
     monkeypatch.setattr(model_gateway, "build_llm", lambda *_a, **_kw: _SynthModel())
+    monkeypatch.setattr(graph, "_call_model", _spy_call_model)
     events: list[dict] = []
     ehr_with_lit = {
         "question": "/ehr For admission 90000069.",
@@ -837,10 +845,21 @@ def test_turn2_synthesis_unbinds_tools_on_hop1_and_streams_live(monkeypatch):
             },
         ],
     }
+    question = "How does the peer reviewed medical research for readmission risk compare to the risk model?"
+    assert graph._ready_for_direct_answer(
+        {
+            "tool_calls": [],
+            "replayed_tool_calls": ehr_with_lit["tool_calls"],
+            "evidence_state": SessionEvidenceState(hadm_id=HADM),
+            "retrieval_demanded": False,
+        },
+        graph.GraphConfig(question=question, wants_literature=True, risk_score_question=True),
+    ) is False
+
     asyncio.run(
         graph.ask(
             _box(),
-            "How does the peer reviewed medical research for readmission risk compare to the risk model?",
+            question,
             hadm_id=HADM,
             model=model_gateway.GEMINI_MODEL,
             turns=[ehr_with_lit],
@@ -848,9 +867,39 @@ def test_turn2_synthesis_unbinds_tools_on_hop1_and_streams_live(monkeypatch):
             on_event=events.append,
         )
     )
-    assert recorded_bindings == [[]]
+    assert len(recorded_bindings) == 1
+    assert recorded_bindings[0]  # Tools stay bound on Turn 2+ Hop 1 for KV-cache stability
+    assert call_log == [(True, True)]
     assert [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING] == ["Checking Session Evidence"]
     assert "".join(e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA) == "Estimate exceeds 2.5% ^[PMID: 24108298]."
+
+
+def test_turn_span_with_id_updates_active_turn_root_and_strips_langfuse_keys(monkeypatch):
+    updates: list[dict] = []
+
+    class _FakeSpan:
+        def update(self, *, metadata: dict) -> None:
+            updates.append(metadata)
+
+    fake_root = _FakeSpan()
+    monkeypatch.setattr(graph.observability, "current_turn_span", lambda: fake_root)
+    monkeypatch.setattr(graph.observability, "span_trace_id", lambda span: "trace-123" if span is fake_root else None)
+
+    metadata = {
+        "turn": 2,
+        "allowed_tools": ["discharge_medications", "rag_search", "rag_search_sections"],
+        "langfuse_session_id": "run1:hadm_90000069",
+        "langfuse_tags": ["turn:2", "hadm:90000069"],
+    }
+    with graph._turn_span_with_id("free_text.turn2", metadata) as (span, trace_id):
+        assert span is fake_root
+        assert trace_id == "trace-123"
+
+    assert len(updates) == 1
+    assert updates[0]["allowed_tools"] == ["discharge_medications", "rag_search", "rag_search_sections"]
+    assert updates[0]["turn"] == 2
+    assert "langfuse_session_id" not in updates[0]
+    assert "langfuse_tags" not in updates[0]
 
 
 def test_meds_command_still_rehydrates_missing_replay_payloads(monkeypatch):

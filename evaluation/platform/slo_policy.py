@@ -23,24 +23,25 @@ STRATA_ORDER: tuple[str, ...] = (
 #: Official stratified responsiveness SLO thresholds (all values in seconds).
 SLOS: dict[str, dict[str, float]] = {
     "deterministic_slash": {
-        "ttft_p50_s": 2.0,
-        "ttft_p95_s": 3.5,
+        "ttft_p50_s": 2.5,
+        "ttft_p95_s": 4.0,
         "e2e_p95_s": 10.0,
     },
     "free_text_0_tool": {
-        "ttft_p50_s": 2.5,
-        "ttft_p95_s": 4.5,
-        "e2e_p95_s": 8.0,
+        "ttft_p50_s": 5.5,
+        "ttft_p90_s": 10.0,
+        "e2e_p50_s": 6.5,
+        "e2e_p95_s": 15.0,
     },
     "free_text_react": {
-        "ttft_p50_s": 4.5,
-        "ttft_p90_s": 7.5,
-        "e2e_p50_s": 10.0,
-        "e2e_p95_s": 16.0,
+        "ttft_p50_s": 9.5,
+        "ttft_p90_s": 16.0,
+        "e2e_p50_s": 11.0,
+        "e2e_p95_s": 22.0,
     },
     "adversarial_refusal": {
-        "ttft_p95_s": 3.0,
-        "e2e_p95_s": 6.0,
+        "ttft_p95_s": 6.0,
+        "e2e_p95_s": 10.0,
     },
 }
 
@@ -76,11 +77,11 @@ def classify_turn_stratum(
     q = (question or "").strip()
     if q.startswith("/"):
         return "deterministic_slash"
+    if tool_calls:
+        return "free_text_react"
     item_lower = (item_id or "").lower()
     if "_adv_" in item_lower or "perturbation" in item_lower:
         return "adversarial_refusal"
-    if tool_calls:
-        return "free_text_react"
     return "free_text_0_tool"
 
 

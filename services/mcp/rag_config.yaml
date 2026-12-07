@@ -50,7 +50,7 @@ corpus:
     # is where 90000103's 1995 CABG and 1996 transplant are written, and no
     # free-text question could retrieve them because there was no chunk to rank
     # (`dev_d5_free_01` turn 1).
-    expected_vectors: 595
+    expected_vectors: 619
     shard_size: "SHARD_SIZE_SMALL"
     deploy_machine_type: "e2-standard-2"
 

@@ -559,14 +559,14 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guard is 12s, chunk guard is 20s, and fallback ainvoke bound is 22s."""
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 12.0
-    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 20.0
-    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 22.0
+    """Stream first-token guard is 18s, chunk guard is 25s, and fallback ainvoke bound is 30s."""
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 18.0
+    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 25.0
+    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 30.0
 
 
 def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
-    """A pre-output first-token timeout retries a fresh stream once before falling back to `ainvoke`."""
+    """A pre-output first-token timeout falls back directly to `ainvoke` without a second stream."""
 
     class _TimeoutFallbackLLM:
         def __init__(self) -> None:
@@ -586,7 +586,7 @@ def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
     events: list[dict] = []
     reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
 
-    assert llm.used == ["astream", "astream", "ainvoke"]
+    assert llm.used == ["astream", "ainvoke"]
     assert model_turn.text_of(reply.content) == "Recovered via single fallback."
     assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
         "Recovered via single fallback."

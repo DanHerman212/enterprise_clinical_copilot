@@ -534,13 +534,19 @@ class _BudgetFallback:
     """Wraps a Gemini client to fall back once to construction-level effort on level refusal."""
 
     def __init__(
-        self, primary: Any, rebuild: Callable[[], Any], profile_: ModelProfile
+        self,
+        primary: Any,
+        rebuild: Callable[[], Any],
+        profile_: ModelProfile,
+        *,
+        bound_tools: tuple[tuple[Any, ...], dict[str, Any]] | None = None,
     ) -> None:
         self._primary = primary
         self._rebuild = rebuild
         self._fallback: Any = None
         self._fallback_lock = threading.Lock()
         self.gateway_profile = profile_
+        self._bound_tools: tuple[tuple[Any, ...], dict[str, Any]] | None = bound_tools
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._primary, name)
@@ -556,6 +562,7 @@ class _BudgetFallback:
             self._primary.bind(**kwargs),
             lambda: self._fallback_client().bind(**kwargs),
             self.gateway_profile,
+            bound_tools=self._bound_tools,
         )
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> "_BudgetFallback":
@@ -563,6 +570,7 @@ class _BudgetFallback:
             self._primary.bind_tools(tools, **kwargs),
             lambda: self._fallback_client().bind_tools(tools, **kwargs),
             self.gateway_profile,
+            bound_tools=(tuple(tools), dict(kwargs)),
         )
 
     def with_config(self, config: Any = None, **kwargs: Any) -> "_BudgetFallback":
@@ -572,6 +580,7 @@ class _BudgetFallback:
             self._primary.with_config(config, **kwargs),
             lambda: self._fallback_client().with_config(config, **kwargs),
             self.gateway_profile,
+            bound_tools=self._bound_tools,
         )
 
     async def ainvoke(self, messages: Any, config: Any = None, **kwargs: Any) -> Any:

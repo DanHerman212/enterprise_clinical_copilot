@@ -496,7 +496,7 @@ def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
             and (c.get("name") != "rag_search_sections" or bool((c.get("response") or {}).get("passages")))
             for c in calls
         )
-    return _session_covers_question(state, cfg)
+    return False
 
 
 def _is_pre_tool_hop(state: AgentState, cfg: GraphConfig, remaining: frozenset[str]) -> bool:
@@ -572,6 +572,9 @@ async def _call_model(
 
             return await _streamed_turn(client, msgs, _filtered_on_event, immediate=immediate)
         return await _streamed_turn(client, msgs, cfg.on_event, immediate=immediate)
+    failover = getattr(model_gateway, "ainvoke_with_failover", None)
+    if callable(failover):
+        return await failover(client, msgs)
     return await client.ainvoke(msgs)
 
 
@@ -790,6 +793,13 @@ def _effective_encounter_type(encounter_type: str | None, admission_context: str
 def _turn_span_with_id(name: str, metadata: dict):
     """Open `name` span (or reuse active turn span) and yield `(span, trace_id)`."""
     turn_root = observability.current_turn_span()
+    if turn_root is not None and metadata and callable(getattr(turn_root, "update", None)):
+        clean_meta = {k: v for k, v in metadata.items() if not k.startswith("langfuse_")}
+        if clean_meta:
+            try:
+                turn_root.update(metadata=clean_meta)
+            except Exception:  # noqa: BLE001 — tracing never fails a turn
+                logger.debug("could not update active turn_root metadata", exc_info=True)
     cm = observability.observation(name, trace_metadata=metadata) if turn_root is None else contextlib.nullcontext(turn_root)
     with cm as span:
         yield span, (observability.span_trace_id(span) or observability.span_trace_id(turn_root) or observability.current_trace_id())

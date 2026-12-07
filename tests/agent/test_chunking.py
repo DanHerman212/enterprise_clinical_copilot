@@ -388,7 +388,7 @@ def test_every_parsed_heading_is_indexed_or_explicitly_excluded():
 def test_the_six_sections_the_index_used_to_omit_are_indexed():
     """Named individually so a later edit has to disagree with this line on purpose."""
     for section in ("past_surgical_history", "medications_on_transfer", "indications",
-                    "infections", "pathology", "transfusions"):
+                    "infections", "pathology", "transfusions", "pertinent_results"):
         assert section in INDEX_SECTIONS, section
 
 

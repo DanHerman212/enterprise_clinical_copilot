@@ -2,6 +2,7 @@
 
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 import inspect
 import logging
@@ -13,7 +14,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 
 from services.agent.engine import gateway
 from services.agent.postprocess import answer
-from services.agent.telemetry import stages
+from services.agent.telemetry import observability, stages
 from services.agent.telemetry.stages import emit
 from shared import model_outcomes
 
@@ -91,9 +92,9 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 12.0
-STREAM_CHUNK_TIMEOUT_S = 20.0
-FALLBACK_AINVOKE_TIMEOUT_S = 22.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = 18.0
+STREAM_CHUNK_TIMEOUT_S = 25.0
+FALLBACK_AINVOKE_TIMEOUT_S = 30.0
 _RETRY_BASE_SECONDS = 1.5
 _RETRY_MAX_SECONDS = 20.0
 _DECLINE_PREFIX_BUFFER_CHARS = 32
@@ -155,6 +156,94 @@ async def ainvoke_with_retry(
             )
             await asyncio.sleep(delay)
     raise AssertionError("unreachable: loop returns or raises")
+
+
+def _primary_model_name(llm: Any) -> str | None:
+    gp = getattr(llm, "gateway_profile", None)
+    return getattr(gp, "name", None) or gateway._declared_model(llm)
+
+
+def _build_backup_llm(llm: Any) -> Any | None:
+    """Return a backup `HELPER_MODEL` client with matching tool bindings, or None if ineligible."""
+    primary_name = _primary_model_name(llm)
+    if not primary_name or primary_name != GEMINI_MODEL or primary_name == HELPER_MODEL:
+        return None
+    backup = build_llm(HELPER_MODEL, call_profile=CALL_PROFILE_LOW)
+    bound_tools = getattr(llm, "_bound_tools", None)
+    if bound_tools is not None:
+        tools_seq, tool_kwargs = bound_tools
+        backup = backup.bind_tools(list(tools_seq), **tool_kwargs)
+    else:
+        kwargs = getattr(llm, "kwargs", None)
+        if isinstance(kwargs, dict) and "tools" in kwargs:
+            backup = backup.bind(
+                **{k: v for k, v in kwargs.items() if k in ("tools", "tool_choice")}
+            )
+    return backup
+
+
+async def ainvoke_with_failover(
+    llm: Any,
+    messages: Any,
+    *,
+    config: dict[str, Any] | None = None,
+    timeout_s: float = FALLBACK_AINVOKE_TIMEOUT_S,
+    max_attempts: int = 2,
+    on_event: Any = None,
+) -> Any:
+    """Invoke `llm` with capacity retry, failing over to `HELPER_MODEL` on timeout/capacity/transport."""
+    primary_name = _primary_model_name(llm)
+    attempts = 1 if not primary_name else max_attempts
+    try:
+        return await ainvoke_with_retry(
+            llm,
+            messages,
+            config=config,
+            timeout_s=timeout_s,
+            max_attempts=attempts,
+        )
+    except Exception as exc:
+        kind = gateway.classify_error(exc)
+        timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+        if not (timed_out or kind in (gateway.CAPACITY, gateway.TRANSPORT)):
+            raise
+        backup = _build_backup_llm(llm)
+        if backup is None:
+            raise
+        logger.warning(
+            "Primary model %s failed (%s); failing over to %s: %s",
+            GEMINI_MODEL,
+            "timeout" if timed_out else kind,
+            HELPER_MODEL,
+            exc,
+        )
+        if on_event is not None:
+            emit(on_event, stages.reviewing_event(label="Finalizing Clinical Synthesis"))
+        reply = await ainvoke_with_retry(
+            backup,
+            messages,
+            config=config,
+            timeout_s=timeout_s,
+            max_attempts=2,
+        )
+        meta = getattr(reply, "response_metadata", None)
+        if not isinstance(meta, dict):
+            meta = dict(meta) if isinstance(meta, Mapping) else {}
+            try:
+                reply.response_metadata = meta
+            except Exception:  # noqa: BLE001
+                meta = None
+        if isinstance(meta, dict):
+            meta.setdefault("model_name", HELPER_MODEL)
+            meta["fallback_from"] = GEMINI_MODEL
+        try:
+            observability.stamp_trace_tags(
+                observability.current_turn_span(),
+                [f"model_failover:{HELPER_MODEL}"],
+            )
+        except Exception:  # noqa: BLE001 — tracing never breaks failover
+            pass
+        return reply
 
 
 def deliberation_text(chunk: Any) -> str:
@@ -377,20 +466,20 @@ async def streamed_turn(
                 raise
             kind = gateway.classify_error(exc)
             timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            retryable = timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY)
-            if attempt == 0 and retryable:
+            transient = kind in (gateway.TRANSPORT, gateway.CAPACITY)
+            if attempt == 0 and not timed_out and transient:
                 logger.warning(
-                    "streamed_turn hit %s before visible output; retrying fresh stream once: %s",
-                    "timeout" if timed_out else f"transient {kind}",
+                    "streamed_turn hit transient %s before visible output; retrying fresh stream once: %s",
+                    kind,
                     exc,
                 )
                 emit(
                     on_event,
                     stages.reviewing_event(label="Refreshing Clinical Reasoning Stream"),
                 )
-                await asyncio.sleep(0.3 if timed_out else 1.5)
+                await asyncio.sleep(2.0)
                 continue
-            if retryable and callable(getattr(llm, "ainvoke", None)):
+            if (timed_out or transient) and callable(getattr(llm, "ainvoke", None)):
                 logger.warning(
                     "streamed_turn stalled or failed (%s) before visible output (%s); "
                     "falling back once to bounded ainvoke",
@@ -401,13 +490,12 @@ async def streamed_turn(
                     on_event,
                     stages.reviewing_event(label="Finalizing Clinical Synthesis"),
                 )
-                invoke_coro = (
-                    llm.ainvoke(messages)
-                    if config is None
-                    else llm.ainvoke(messages, config=config)
-                )
-                reply = await asyncio.wait_for(
-                    invoke_coro, timeout=FALLBACK_AINVOKE_TIMEOUT_S
+                reply = await ainvoke_with_failover(
+                    llm,
+                    messages,
+                    config=config,
+                    timeout_s=FALLBACK_AINVOKE_TIMEOUT_S,
+                    max_attempts=2,
                 )
                 gateway.stamp(reply)
                 if emit_deltas and not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):

@@ -160,37 +160,20 @@ def compose_system_prompt(
     bound = set(allowed_tools or ())
     reads_notes = bool(bound & routing.PASSAGE_TOOLS) or "discharge_medications" in bound
     named = frozenset(domains or ())
-    has_domains = bool(named)
+    single_domain = next(iter(named)) if len(named) == 1 else None
+    meds_relevant = single_domain in (None, routing.DOMAIN_MEDICATIONS)
+    labs_relevant = single_domain in (None, routing.DOMAIN_LABS)
+    risk_relevant = single_domain in (None, routing.DOMAIN_RISK)
     spokes = [
         CORE_HUB_PROMPT.rstrip(),
-        CHART_SPOKE.strip() if (
-            not bound
-            or (
-                reads_notes
-                and (
-                    not has_domains
-                    or bool(named & {routing.DOMAIN_CHART, routing.DOMAIN_CARE_PLAN, routing.DOMAIN_MEDICATIONS})
-                    or risk_driver_question
-                )
-            )
-        ) else "",
-        MEDS_SPOKE.strip() if (
-            not bound
-            or "discharge_medications" in bound
-            or (reads_notes and (not has_domains or routing.DOMAIN_MEDICATIONS in named))
-        ) else "",
+        CHART_SPOKE.strip() if (not bound or reads_notes) else "",
+        MEDS_SPOKE.strip() if ((not bound or reads_notes) and meds_relevant) else "",
         LABS_SPOKE.strip() if (
-            not bound
-            or "get_lab_trends" in bound
-            or lab_driver_question
-            or (has_labs and (not has_domains or routing.DOMAIN_LABS in named))
+            (not bound or "get_lab_trends" in bound or lab_driver_question or has_labs) and labs_relevant
         ) else "",
         RISK_SPOKE.strip() if (
-            not bound
-            or "predict_readmission" in bound
-            or risk_driver_question
-            or risk_score_question
-            or (has_prediction and (not has_domains or routing.DOMAIN_RISK in named))
+            (not bound or "predict_readmission" in bound or risk_driver_question or risk_score_question or has_prediction)
+            and risk_relevant
         ) else "",
         LITERATURE_SPOKE.strip() if (not bound or "search_literature" in bound or wants_literature or has_literature) else "",
     ]

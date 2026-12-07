@@ -47,8 +47,8 @@ DEFAULT_MAX_CHARS = 1500
 # text. Change this only together with an index rebuild.
 DEFAULT_PACK_TO = 700
 
-# Narrative/assessment sections worth indexing. Metadata (name, dates, sex) and
-# lab-line noise (pertinent_results) add embedding cost without retrieval value.
+# Narrative/assessment sections and pertinent_results worth indexing. Administrative
+# metadata (name, dates, sex) adds embedding cost without retrieval value.
 # Single source of truth: the ingest pipeline whitelist, the build scripts, and the
 # serving-side datapoint-id parser all import this tuple.
 #
@@ -77,6 +77,7 @@ INDEX_SECTIONS = (
     "chief_complaint",
     "allergies",
     "physical_exam",
+    "pertinent_results",
     "brief_hospital_course",
     "major_procedure",
     "indications",
@@ -114,10 +115,6 @@ EXCLUDED_SECTIONS = (
     "attending",
     "service",
     "facility",
-    # A line-per-analyte block. The structured laboratory tool answers every question this
-    # could, with reference intervals and flags, and a chunk per lab line is the most
-    # expensive text in the note.
-    "pertinent_results",
 )
 
 _unknown = set(INDEX_SECTIONS) - set(KNOWN_HEADINGS)

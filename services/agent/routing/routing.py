@@ -625,15 +625,14 @@ def question_domains(question: str, intent: str | None = None) -> frozenset[str]
 
 def narrow_to_domains(allowed: frozenset[str],
                       domains: frozenset[str]) -> frozenset[str]:
-    """`allowed` reduced to the tools the named domains can use, when any are named."""
-    if not domains:
+    """`allowed` reduced to the one domain the question named, when it named one."""
+    if len(domains) != 1:
         return allowed
-    preferred: set[str] = set()
-    for domain in domains:
-        preferred.update(DOMAIN_TOOLS.get(domain, ()))
+    domain = next(iter(domains))
+    preferred = DOMAIN_TOOLS.get(domain)
     if not preferred:
         return allowed
-    narrowed = allowed & frozenset(preferred)
+    narrowed = allowed & preferred
     return narrowed or allowed
 
 

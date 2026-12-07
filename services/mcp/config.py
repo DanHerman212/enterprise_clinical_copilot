@@ -64,6 +64,9 @@ GEMINI_MODEL = "gemini-4-hydrogen"
 
 HELPER_MODEL = "gemini-3.5-flash"
 
+FAST_COMMAND_MODEL = "gemini-2.5-flash"
+FAST_COMMAND_LOCATION = "us-east1"
+
 AGENT_MODEL = (os.environ.get("AGENT_MODEL") or "").strip() or GEMINI_MODEL
 
 PROVIDER_LOCATIONS = {

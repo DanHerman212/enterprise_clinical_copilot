@@ -131,6 +131,7 @@ _OTHER_HORIZON = re.compile(
 )
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
 _PERCENT_IN_TEXT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_READMISSION_TERM = re.compile(r"readmi(?:ssion|tted)|rehospitali[sz]ation", re.IGNORECASE)
 _VERBAL_ZERO = re.compile(
     r"\bno\s+(?:patients?|cases?|subjects?|individuals?|persons?)\b[^.;]{0,80}?"
     r"\b(?:readmitted|readmissions?)\b"
@@ -321,6 +322,22 @@ def is_pediatric_target(target: ClinicalTarget) -> bool:
     return names_pediatric_population(target.condition, target.procedure, *target.anchors)
 
 
+def _all_rate_sentences_age_incompatible(article: dict, patient_age: int | None) -> bool:
+    """True when the abstract has >=1 quantitative readmission sentence and all fail age matching."""
+    if patient_age is None:
+        return False
+    abstract = " ".join(str(article.get("abstract") or "").split())
+    if not abstract:
+        return False
+    rate_sentences = [
+        s for s in re.split(r"(?<=[.!?])\s+", abstract)
+        if _READMISSION_TERM.search(s) and _PERCENT_IN_TEXT.search(s)
+    ]
+    return bool(rate_sentences) and all(
+        not _cohort_matches_patient_age("", s, patient_age) for s in rate_sentences
+    )
+
+
 def adult_cohorts(articles: list[dict] | None,
                   target: ClinicalTarget) -> tuple[list[dict], list[dict]]:
     """The pool without cohorts of a population this admission is not in."""
@@ -330,12 +347,22 @@ def adult_cohorts(articles: list[dict] | None,
     kept: list[dict] = []
     refused: list[dict] = []
     for article in pool:
+        pmid = str(article.get("pmid") or "").strip()
         if names_pediatric_population(
             article.get("title"), article.get("journal"), article.get("abstract")
         ):
             refused.append({
-                "pmid": str(article.get("pmid") or "").strip(),
+                "pmid": pmid,
                 "reason": "cohort is a paediatric population and this admission is not",
+            })
+            continue
+        if _all_rate_sentences_age_incompatible(article, target.patient_age):
+            refused.append({
+                "pmid": pmid,
+                "reason": (
+                    f"cohort reports readmission rates only for an age-restricted population "
+                    f"that excludes this patient (age {target.patient_age})"
+                ),
             })
             continue
         kept.append(article)
@@ -851,9 +878,41 @@ class CandidatePass:
         )
 
 
-MAX_EXTRACTION_CANDIDATES = 5
+MAX_EXTRACTION_CANDIDATES = 8
 
-_RATE_BEARING_SLOTS = 5
+_RATE_BEARING_SLOTS = 8
+
+
+def _alignment_delta(article: dict, target: ClinicalTarget) -> float:
+    """Target-alignment bonus/penalty for ranking comparator candidates without mutating rank_score."""
+    title = str(article.get("title") or "").lower()
+    abstract = str(article.get("abstract") or "").lower()
+    text = f"{title} {abstract}"
+    proc = " ".join(str(target.procedure or "").split()).lower()
+    cond = " ".join(str(target.condition or "").split()).lower()
+
+    delta = 0.0
+    proc_terms = [proc] if proc else []
+    if "anterior cervical" in proc:
+        proc_terms.extend(("acdf", "anterior cervical"))
+    if any(term in text for term in proc_terms):
+        delta += 15.0
+
+    target_text = f"{cond} {proc}"
+    if "revision" not in target_text and "repeat" not in target_text:
+        if "revision" in title or "repeat" in title or "after a revision" in abstract:
+            delta -= 25.0
+
+    if "anterior" in proc and "posterior" not in proc:
+        if "posterior" in title and "anterior" not in title:
+            delta -= 25.0
+
+    return delta
+
+
+def _candidate_sort_score(article: dict, target: ClinicalTarget) -> float:
+    """Adjusted ranking score combining tool rank_score with procedure/approach alignment."""
+    return float(article.get("rank_score") or 0.0) + _alignment_delta(article, target)
 
 
 def _comparator_relevance(article: dict, target: ClinicalTarget) -> tuple:
@@ -878,15 +937,27 @@ def _articles_of(response: dict | None) -> list[dict]:
 
 async def candidate_pass(search, target: ClinicalTarget) -> CandidatePass:
     """The one readmission query this turn runs, and what it left to read."""
-    result = await search([target.condition, *target.anchors], True)
+    search_terms = list(dict.fromkeys(
+        cleaned
+        for raw_term in (target.condition, target.procedure, *target.anchors)
+        if (cleaned := " ".join(str(raw_term or "").split()))
+    ))
+    result = await search(search_terms, True)
     result = result if isinstance(result, dict) else {}
     query = str(result.get("query") or "")
     articles = _articles_of(result)
     pool, refused = adult_cohorts(articles, target)
     if any("rank_score" in article for article in pool):
-        ranked = sorted(pool, key=lambda article: -float(article.get("rank_score") or 0.0))
+        ranked = sorted(pool, key=lambda article: -_candidate_sort_score(article, target))
     else:
-        ranked = sorted(pool, key=lambda article: _comparator_relevance(article, target))
+        ranked = sorted(
+            pool,
+            key=lambda article: (
+                _comparator_relevance(article, target)[0],
+                -_alignment_delta(article, target),
+                *_comparator_relevance(article, target)[1:],
+            ),
+        )
     rate_bearing = [article for article in ranked
                     if article.get("has_readmission_rate_sentence")]
     selected = (rate_bearing[:_RATE_BEARING_SLOTS]

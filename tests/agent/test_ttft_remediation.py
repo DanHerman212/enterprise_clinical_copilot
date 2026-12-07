@@ -562,7 +562,7 @@ def test_stream_first_token_timeout_hardened():
 
 
 def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
-    """On `GEMINI_MODEL`, `/ehr` prose routes to `HELPER_MODEL` (`CALL_PROFILE_MINIMAL`); others keep their model."""
+    """On `GEMINI_MODEL`, `/ehr` and `/labs` prose route to `FAST_COMMAND_MODEL` (`CALL_PROFILE_ZERO`); `/pubmed` and custom models keep theirs."""
     from services.mcp import config as mcp_config
 
     seen: dict[str, Any] = {}
@@ -575,8 +575,8 @@ def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
     monkeypatch.setattr(model_turn, "build_llm", _build)
     deterministic._formatting_client(routing.command_for("summarize"), mcp_config.GEMINI_MODEL)
     assert seen == {
-        "model": mcp_config.HELPER_MODEL,
-        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+        "model": mcp_config.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()
@@ -589,8 +589,8 @@ def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
     seen.clear()
     deterministic._formatting_client(routing.command_for("labs"), mcp_config.GEMINI_MODEL)
     assert seen == {
-        "model": mcp_config.HELPER_MODEL,
-        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+        "model": mcp_config.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()

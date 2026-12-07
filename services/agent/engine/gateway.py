@@ -45,6 +45,7 @@ DEFAULT_PROFILE_NAME = "gemini-4-hydrogen"
 CALL_PROFILE_DEFAULT = "default"
 CALL_PROFILE_LOW = "low"
 CALL_PROFILE_MINIMAL = "minimal"
+CALL_PROFILE_ZERO = "zero"
 THINKING_LOW = "low"
 THINKING_MINIMAL = "minimal"
 
@@ -199,7 +200,10 @@ PROFILES: dict[str, ModelProfile] = {}
 
 
 def _build_registry(
-    google_location: str, served_effort: str, extraction_effort: str
+    google_location: str,
+    served_effort: str,
+    extraction_effort: str,
+    fast_command_location: str = "us-east1",
 ) -> dict[str, ModelProfile]:
     table: dict[str, ModelProfile] = {}
     for name in ("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro"):
@@ -223,6 +227,18 @@ def _build_registry(
         call=flash_per_call,
         json_mode="mime",
     )
+    table["gemini-2.5-flash"] = ModelProfile(
+        name="gemini-2.5-flash",
+        family=GOOGLE,
+        wire_model="gemini-2.5-flash",
+        location=fast_command_location,
+        construction={
+            EFFORT_SERVED: {"thinking_budget": 0},
+            EFFORT_EXTRACTION: {"thinking_budget": 0},
+        },
+        call={EFFORT_EXTRACTION: {"thinking_budget": 0}},
+        json_mode="mime",
+    )
     return table
 
 
@@ -236,6 +252,7 @@ def _load_registry() -> None:
             google_location=config.GEMINI_LOCATION,
             served_effort=config.GEMINI_REASONING_EFFORT,
             extraction_effort=EXTRACTION_REASONING_EFFORT,
+            fast_command_location=config.FAST_COMMAND_LOCATION,
         )
     )
 
@@ -385,6 +402,7 @@ CALL_PROFILES: dict[str, CallProfile] = {
     CALL_PROFILE_DEFAULT: CallProfile(name=CALL_PROFILE_DEFAULT),
     CALL_PROFILE_LOW: CallProfile(name=CALL_PROFILE_LOW, thinking_level=THINKING_LOW),
     CALL_PROFILE_MINIMAL: CallProfile(name=CALL_PROFILE_MINIMAL, thinking_level=THINKING_MINIMAL),
+    CALL_PROFILE_ZERO: CallProfile(name=CALL_PROFILE_ZERO, thinking_budget=0),
 }
 
 
@@ -398,6 +416,8 @@ def resolved_thinking_level(name: str | None) -> str | None:
     chosen = call_profile(name)
     if chosen.thinking_level:
         return chosen.thinking_level
+    if chosen.thinking_budget == 0:
+        return "off"
     from services.mcp import config
 
     effort = str(config.GEMINI_REASONING_EFFORT or "").strip()

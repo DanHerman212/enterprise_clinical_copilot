@@ -435,7 +435,7 @@ def score_benchmark_candidate(
 
     rate_sentence = readmission_rate_sentence(abstract)
     states_rate = bool(rate_sentence)
-    horizon = bool(_THIRTY_DAY.search(rate_sentence or abstract))
+    horizon = bool(_THIRTY_DAY.search(rate_sentence) or _THIRTY_DAY.search(abstract))
 
     score = 0.0
     if states_rate:

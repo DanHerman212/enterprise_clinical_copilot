@@ -949,8 +949,8 @@ def _ehr_helper_llm(model: str) -> Any:
         return extraction_llm_factory(model)
     if model == mcp_config.GEMINI_MODEL:
         return model_gateway.build_extraction_llm(
-            mcp_config.HELPER_MODEL,
-            call_profile=model_gateway.CALL_PROFILE_MINIMAL,
+            mcp_config.FAST_COMMAND_MODEL,
+            call_profile=model_gateway.CALL_PROFILE_ZERO,
         )
     return model_gateway.build_extraction_llm(
         model, call_profile=model_gateway.CALL_PROFILE_LOW)
@@ -1098,8 +1098,8 @@ def _formatting_client(command: Command, model: str) -> Any:
     """The client this command's formatting turn runs on."""
     if str(command.wire) in ("meds", "summarize", "labs") and model == mcp_config.GEMINI_MODEL:
         return model_gateway.build_llm(
-            mcp_config.HELPER_MODEL,
-            call_profile=model_gateway.CALL_PROFILE_MINIMAL,
+            mcp_config.FAST_COMMAND_MODEL,
+            call_profile=model_gateway.CALL_PROFILE_ZERO,
         )
     profile = _FORMATTING_PROFILE.get(str(command.wire))
     if profile is None:

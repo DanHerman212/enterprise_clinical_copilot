@@ -25,6 +25,7 @@ MODEL_MAX_ATTEMPTS = gateway.MODEL_MAX_ATTEMPTS
 CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
 CALL_PROFILE_LOW = gateway.CALL_PROFILE_LOW
 CALL_PROFILE_MINIMAL = gateway.CALL_PROFILE_MINIMAL
+CALL_PROFILE_ZERO = gateway.CALL_PROFILE_ZERO
 CALL_PROFILES = gateway.CALL_PROFILES
 call_profile = gateway.call_profile
 resolved_thinking_level = gateway.resolved_thinking_level

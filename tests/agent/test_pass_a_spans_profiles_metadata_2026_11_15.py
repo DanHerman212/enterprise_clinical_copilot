@@ -681,7 +681,7 @@ def test_gemini_35_flash_helper_profile_uses_minimal_thinking():
 
 
 def test_the_ehr_helper_steps_route_default_pin_to_fast_helper_model(monkeypatch):
-    """On `GEMINI_MODEL`, `/ehr` helper steps use `HELPER_MODEL` at `CALL_PROFILE_MINIMAL`."""
+    """On `GEMINI_MODEL`, `/ehr` helper steps use `FAST_COMMAND_MODEL` at `CALL_PROFILE_ZERO`."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -695,13 +695,13 @@ def test_the_ehr_helper_steps_route_default_pin_to_fast_helper_model(monkeypatch
     deterministic._ehr_helper_llm(config.GEMINI_MODEL)
 
     assert seen == {
-        "model": config.HELPER_MODEL,
-        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+        "model": config.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
 
 def test_meds_command_routes_default_pin_to_fast_helper_model(monkeypatch):
-    """On `GEMINI_MODEL`, `/meds` extraction uses `HELPER_MODEL` at `CALL_PROFILE_MINIMAL`."""
+    """On `GEMINI_MODEL`, `/meds` extraction uses `FAST_COMMAND_MODEL` at `CALL_PROFILE_ZERO`."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -712,8 +712,8 @@ def test_meds_command_routes_default_pin_to_fast_helper_model(monkeypatch):
     monkeypatch.setattr(model_gateway, "build_llm", _build)
     deterministic._formatting_client(routing.command_for("meds"), config.GEMINI_MODEL)
     assert seen == {
-        "model": config.HELPER_MODEL,
-        "call_profile": gateway.CALL_PROFILE_MINIMAL,
+        "model": config.FAST_COMMAND_MODEL,
+        "call_profile": gateway.CALL_PROFILE_ZERO,
     }
 
     seen.clear()

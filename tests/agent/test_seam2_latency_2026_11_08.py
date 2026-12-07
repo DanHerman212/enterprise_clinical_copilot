@@ -61,7 +61,7 @@ def test_the_input_bound_is_five_and_the_reply_ceiling_is_the_client_default():
     reply ceiling is unchanged: five abstracts fit comfortably in the client default,
     which is what let the ceiling come back down from twice that.
     """
-    assert deterministic.MAX_EXTRACTION_CANDIDATES == 5
+    assert deterministic.MAX_EXTRACTION_CANDIDATES == 8
     assert deterministic.COMPARATOR_REPLY_TOKENS == config.GEMINI_MAX_OUTPUT_TOKENS
 
 

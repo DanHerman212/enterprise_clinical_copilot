@@ -35,7 +35,6 @@ SITE_INTENT = SIBLING / "demo" / "ask" / "intent.py"
 SITE_CONVERSATIONS = SIBLING / "demo" / "conversations.py"
 
 def _readable_file(path: Path) -> bool:
-    """Return True if path exists and is readable (returns False on sandbox EPERM)."""
     try:
         return path.is_file()
     except OSError:

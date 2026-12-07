@@ -327,7 +327,7 @@ def test_settlement_compacts_the_markers_while_the_array_keeps_its_positions():
     Both halves are asserted. A fix that compacted the prose without the map would point
     every pill at the wrong passage — the failure this contract exists to prevent.
     """
-    from services.agent.engine import graph
+    from services.agent.postprocess import answer as answer_text
 
     state = {
         "messages": [_ai_message("Notes do not rank them ^[14], ^[15].")],
@@ -340,7 +340,7 @@ def test_settlement_compacts_the_markers_while_the_array_keeps_its_positions():
     assert citations.citation_bound(state["tool_calls"],
                                     state["replayed_tool_calls"]) == 16
 
-    graph._settle(state, prose="Notes do not rank them ^[14], ^[15].")
+    answer_text.sanitize_answer_markers(state)
 
     assert state["messages"][-1].content == "Notes do not rank them ^[1], ^[2]."
     assert state["citation_display_map"] == {"1": 14, "2": 15}

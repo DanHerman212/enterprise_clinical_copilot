@@ -44,14 +44,7 @@ def _model_identity(pred: dict[str, Any], deployed_model_id: str) -> str:
 def _predict(hadm_id: int) -> dict[str, Any]:
     if not valid_hadm_id(hadm_id):
         return _error(hadm_id, "bad_request", "hadm_id must be a positive integer")
-    try:
-        order = feature_order()
-    except Exception as exc:
-        _LOG.error("predict: feature manifest unavailable for hadm %s", hadm_id, exc_info=exc)
-        return _error(
-            hadm_id, "manifest_unavailable",
-            "The model feature manifest could not be loaded. Try again shortly.",
-        )
+    order = feature_order()
 
     try:
         row = _source().fetch(hadm_id)
@@ -91,24 +84,17 @@ def _predict(hadm_id: int) -> dict[str, Any]:
         "predict: hadm %s served by %s (deployed model %s)",
         hadm_id, _model_identity(pred, deployed_model_id), deployed_model_id or "unknown",
     )
-    try:
-        factors = [_scored_factor(f, row) for f in pred.get("top_factors", [])[:MAX_FACTORS]]
-        return {
-            "hadm_id": hadm_id,
-            "probability": round(float(pred["probability"]), 6),
-            "threshold": float(pred["threshold"]),
-            "decision": int(pred["prediction"]),
-            "base_value": round(float(pred["base_value"]), 6),
-            "top_factors": factors,
-            "model_version": _model_identity(pred, deployed_model_id),
-            "feature_source": FEATURE_SOURCE,
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        _LOG.error("predict: malformed model prediction payload for hadm %s", hadm_id, exc_info=exc)
-        return _error(
-            hadm_id, "invalid_tool_response",
-            "Prediction response was malformed.",
-        )
+    factors = [_scored_factor(f, row) for f in pred.get("top_factors", [])[:MAX_FACTORS]]
+    return {
+        "hadm_id": hadm_id,
+        "probability": round(float(pred["probability"]), 6),
+        "threshold": float(pred["threshold"]),
+        "decision": int(pred["prediction"]),
+        "base_value": round(float(pred["base_value"]), 6),
+        "top_factors": factors,
+        "model_version": _model_identity(pred, deployed_model_id),
+        "feature_source": FEATURE_SOURCE,
+    }
 
 
 def _row_value(row: dict, feature: str) -> float | None:

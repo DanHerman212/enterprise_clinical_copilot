@@ -122,11 +122,11 @@ def test_both_routes_take_the_id_from_the_span():
     from services.agent.engine import graph
 
     source = Path(graph.__file__).read_text(encoding="utf-8")
-    assert source.count("with _turn_span_with_id(") >= 2, (
+    assert source.count("= _turn_trace_id(root_span, turn_root)") == 2, (
         "the command path and the free-text path must both take the id as the span opens"
     )
-    helper = source.split("def _turn_span_with_id", 1)[1].split("\n\n\n", 1)[0]
-    assert "observability.span_trace_id(span)" in helper, (
+    helper = source.split("def _turn_trace_id", 1)[1].split("\n\n\n", 1)[0]
+    assert "observability.span_trace_id(root_span)" in helper, (
         "the span we opened is the first source, not the ambient context"
     )
 

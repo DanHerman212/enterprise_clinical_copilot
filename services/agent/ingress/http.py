@@ -148,16 +148,9 @@ async def health(request: Request) -> JSONResponse:
 
 
 def _is_outpatient(state: dict | Any) -> bool:
-    if not isinstance(state, dict):
-        return False
-    if state.get("is_outpatient") is True:
-        return True
-    if state.get("is_outpatient") is False:
-        return False
-    enc_type = state.get("encounter_type")
-    if enc_type is None and state.get("admission_context"):
-        enc_type = encounter.from_context(state.get("admission_context"))
-    return encounter.is_outpatient(enc_type) is True
+    if isinstance(state, dict) and "is_outpatient" in state:
+        return state["is_outpatient"] is True
+    return encounter.current_is_outpatient() is True
 
 
 def _record_chain_failure(
@@ -256,6 +249,8 @@ async def ask_route(request: Request) -> JSONResponse:
             langfuse_trace_id=state.get("langfuse_trace_id") or "",
             follow_ups=state.get("follow_ups") or [],
         )
+        if parsed.get("routed_to"):
+            payload["routed_to"] = parsed["routed_to"]
         return JSONResponse(payload)
 
 
@@ -407,6 +402,8 @@ async def _stream_frames(
         if swap is not None:
             yield _sse(stages.STAGE_PROSE_SETTLED, stages.prose_settled_event(swap))
 
+        if parsed.get("routed_to"):
+            payload["routed_to"] = parsed["routed_to"]
         log.record(
             trace, parsed["question"], "ok",
             finish_reason=_finish_reason(final_message(state)),

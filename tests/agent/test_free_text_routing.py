@@ -149,12 +149,11 @@ def test_an_outpatient_record_gets_no_readmission_estimate():
     """A speech-therapy progress note has no admission to be readmitted after."""
     summarize = routing.command_for("summarize")
 
-    outpatient_calls = routing.supplementary_arguments(
-        summarize, 90000054, encounter_type=encounter.OUTPATIENT
-    )
-    inpatient_calls = routing.supplementary_arguments(
-        summarize, 90000015, encounter_type=encounter.INPATIENT
-    )
+    encounter.set_current(encounter.OUTPATIENT)
+    outpatient_calls = routing.supplementary_arguments(summarize, 90000054)
+
+    encounter.set_current(encounter.INPATIENT)
+    inpatient_calls = routing.supplementary_arguments(summarize, 90000015)
 
     assert all(name != "predict_readmission" for name, _ in outpatient_calls)
     assert any(name == "predict_readmission" for name, _ in inpatient_calls)

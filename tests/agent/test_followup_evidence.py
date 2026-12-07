@@ -28,7 +28,7 @@ import asyncio
 from langchain_core.messages import ToolMessage
 
 from services.agent.engine import graph
-from services.agent.engine.tool_executor import presented_call as _presented_call
+from services.agent.engine.mcp_client import _presented_call
 from services.agent.ingress import http
 from services.agent.telemetry import stages
 from services.agent.presentation.a2ui import compose_presentation

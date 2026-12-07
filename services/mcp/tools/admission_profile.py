@@ -5,13 +5,7 @@ import logging
 from typing import Any
 
 from ..config import FEATURE_SOURCE
-from ..contracts import (
-    AdmissionProfileResult,
-    ToolContractError,
-    ToolError,
-    tool_error,
-    validate_admission_profile_result,
-)
+from ..contracts import AdmissionProfileResult, ToolError, tool_error
 from ..dependencies.features import FeatureSource, get_feature_source
 from ._validation import valid_hadm_id
 
@@ -71,13 +65,4 @@ def _profile(hadm_id: int) -> dict[str, Any]:
 
 async def get_admission_profile(hadm_id: int) -> AdmissionProfileResult | ToolError:
     """Return decoded administrative and utilization context for one admission."""
-    payload = await asyncio.to_thread(_profile, hadm_id)
-    try:
-        return validate_admission_profile_result(payload)
-    except ToolContractError:
-        _LOG.error("profile: produced payload outside its tool contract for hadm %s", hadm_id)
-        return _error(
-            hadm_id,
-            "invalid_tool_response",
-            "Admission profile response was malformed.",
-        )
+    return await asyncio.to_thread(_profile, hadm_id)

@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import contextlib
-import copy
 import json
 import logging
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable
 import weakref
 
 from google.genai import types
@@ -26,29 +25,38 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from services.agent.engine import tool_executor
 from services.agent.engine.tool_executor import (
     MAX_PASSAGE_CHARS,
     MAX_TOOL_CALLS_PER_TURN,
-    MCPTool,
     ONCE_PER_TURN,
     PER_TOOL_CALL_LIMIT,
     RecordedToolCall,
-    execute_tool_calls,
+    _DELIMITER_RE,
+    _MCPTool,
+    _call_key,
+    _canonical_analyte,
+    _escape_delimiter,
+    _execute_tool_calls,
+    _is_binary_feature,
+    _is_number,
+    _passage_total,
+    _presented_call,
+    _presented_factor,
+    _presented_for_model,
+    _presented_lab_trends,
+    _presented_prediction,
+    _presented_value,
+    _record_text,
+    _render_passage,
+    _render_tool_result,
+    _with_session_admission,
     normalise_lab_analyte,
-    passage_total,
-    presented_call,
-    presented_factor,
-    presented_for_model,
-    presented_prediction,
-    record_text,
-    render_tool_result,
     validate_recorded_tool_call,
-    with_session_admission,
 )
-from services.agent.routing import admission_context, encounter, routing
-from services.agent.routing.admission_context import PREFLIGHT_TOOLS, PROFILE_TOOL
+from services.agent.routing import routing
+from services.agent.routing.admission_context import PREFLIGHT_TOOLS
 from services.mcp.contracts import ToolContractError, validate_tool_result
-from services.mcp.retrieval.sections import split_sentences
 from services.mcp.runtime import timeout_chain
 
 logger = logging.getLogger(__name__)
@@ -89,6 +97,7 @@ _ALLOWED_SCHEMA_KEYS = {
     "minimum",
     "maximum",
 }
+_CLOSE_MODEL_SCHEMA = False
 _WITHHELD_ARGUMENT = "hadm_id"
 
 _TRANSIENT_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
@@ -153,6 +162,14 @@ def _clean_schema(node: Any) -> Any:
     return cleaned
 
 
+def _closed(schema: Any) -> Any:
+    if not _CLOSE_MODEL_SCHEMA or not isinstance(schema, dict):
+        return schema
+    if schema.get("type") != "object":
+        return schema
+    return {**schema, "additionalProperties": False}
+
+
 def _model_schema(name: str, schema: Any) -> Any:
     """Withhold `hadm_id` from model-facing parameter schemas."""
     del name
@@ -161,20 +178,20 @@ def _model_schema(name: str, schema: Any) -> Any:
         return cleaned
     properties = cleaned.get("properties")
     if not isinstance(properties, dict) or "hadm_id" not in properties:
-        return cleaned
+        return _closed(cleaned)
     remaining = {key: value for key, value in properties.items() if key != "hadm_id"}
     if not remaining:
-        return {"type": "object", "properties": {}}
+        return _closed({"type": "object", "properties": {}})
     bound = {key: value for key, value in cleaned.items() if key != "required"}
     bound["properties"] = remaining
     required = [entry for entry in (cleaned.get("required") or []) if entry != "hadm_id"]
     if required:
         bound["required"] = required
-    return bound
+    return _closed(bound)
 
 
 def _model_description(text: str) -> str:
-    sentences = split_sentences((text or "").strip())
+    sentences = re.split(r"(?<=[.!?])\s+", (text or "").strip())
     kept = [s for s in sentences if _WITHHELD_ARGUMENT not in s.lower()]
     return " ".join(kept).strip()
 
@@ -562,8 +579,12 @@ async def http_toolbox(url: str | None = None):
                 box = await MCPToolbox(
                     session, _reconnect=_reconnect, _cache_key=base
                 ).load()
-                yield box
-                finished = True
+                try:
+                    yield box
+                except BaseException:
+                    raise
+                else:
+                    finished = True
             finally:
                 try:
                     await active_stack.aclose()
@@ -578,8 +599,12 @@ async def http_toolbox(url: str | None = None):
                     async with ClientSession(read, write) as session:
                         await session.initialize()
                         box = await MCPToolbox(session).load()
-                        yield box
-                        finished = True
+                        try:
+                            yield box
+                        except BaseException:
+                            raise
+                        else:
+                            finished = True
     except BaseExceptionGroup as group:
         if not finished:
             raise
@@ -602,113 +627,10 @@ async def toolbox(transport: str | None = None, url: str | None = None):
         raise ValueError(f"Unknown MCP transport {chosen!r}; expected 'stdio' or 'http'")
 
 
-READ_CACHE_TTL_SECONDS = 300.0
-READ_CACHE_MAX_ENTRIES = 128
-CACHEABLE_READS: frozenset[str] = (
-    PREFLIGHT_TOOLS | routing.FREETEXT_TOOLS | frozenset({"predict_readmission"})
-)
-
-_READ_CACHE: collections.OrderedDict[tuple, tuple[float, Any]] = collections.OrderedDict()
-_IN_FLIGHT: dict[tuple[Any, ...], asyncio.Future[Any]] = {}
-_clock = time.monotonic
-
-
-def _canonical(arguments: Mapping[str, Any] | None) -> str:
-    return json.dumps(dict(arguments or {}), sort_keys=True, default=str)
-
-
-def clear_read_cache() -> None:
-    """Forget cached admission reads and in-flight entries (called between tests)."""
-    _READ_CACHE.clear()
-    _IN_FLIGHT.clear()
-
-
-def read_cache_size() -> int:
-    """Return the number of entries held in `_READ_CACHE`."""
-    return len(_READ_CACHE)
-
-
-def _served(box: Any) -> bool:
-    if getattr(box, "session", None) is None:
-        return False
-    return "call" not in getattr(box, "__dict__", {})
-
-
-async def cached_read(
-    box: Any, name: str, arguments: Mapping[str, Any], *, hadm_id: int | None
-) -> Any:
-    """Read one deterministic admission tool result with TTL caching and in-flight deduplication."""
-    if name not in CACHEABLE_READS or not _served(box):
-        return await box.call(name, dict(arguments or {}))
-    key = (str(name), None if hadm_id is None else int(hadm_id), _canonical(arguments))
-    now = _clock()
-    held = _READ_CACHE.get(key)
-    if held is not None:
-        expiry, snapshot = held
-        if now < expiry:
-            _READ_CACHE.move_to_end(key)
-            logger.debug(
-                "read cache hit: %s for hadm %s (%d held)",
-                name, hadm_id, len(_READ_CACHE),
-            )
-            return copy.deepcopy(snapshot)
-        _READ_CACHE.pop(key, None)
-
-    inflight = _IN_FLIGHT.get(key)
-    if inflight is not None and not inflight.done():
-        payload = await asyncio.shield(inflight)
-        return copy.deepcopy(payload) if isinstance(payload, (dict, list)) else payload
-
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[Any] = loop.create_future()
-    _IN_FLIGHT[key] = future
-    try:
-        payload = await box.call(name, dict(arguments or {}))
-        if not (isinstance(payload, dict) and payload.get("error")):
-            _READ_CACHE[key] = (_clock() + READ_CACHE_TTL_SECONDS, copy.deepcopy(payload))
-            while len(_READ_CACHE) > READ_CACHE_MAX_ENTRIES:
-                _READ_CACHE.popitem(last=False)
-        if not future.done():
-            future.set_result(payload)
-        return payload
-    except BaseException as exc:
-        if not future.done():
-            future.set_exception(exc)
-        raise
-    finally:
-        if _IN_FLIGHT.get(key) is future:
-            _IN_FLIGHT.pop(key, None)
-
-
-async def hydrate_admission_context(box: Any, hadm_id: int | None) -> tuple[str, str | None]:
-    """Fetch and render the admission profile, returning `(rendered_block, encounter_type)`."""
-    if not hadm_id or box is None:
-        return "", None
-    try:
-        payload = await cached_read(
-            box, PROFILE_TOOL, {"hadm_id": int(hadm_id)}, hadm_id=hadm_id
-        )
-    except Exception:  # noqa: BLE001 — a missing profile may not fail the turn
-        logger.warning(
-            "admission profile pre-flight failed for hadm %s", hadm_id, exc_info=True
-        )
-        return "", None
-    if not isinstance(payload, dict) or payload.get("error"):
-        logger.info(
-            "admission profile unavailable for hadm %s: %s",
-            hadm_id,
-            payload.get("error") if isinstance(payload, dict) else "no payload",
-        )
-        return "", None
-    profile = payload.get("profile") or {}
-    enc_type = encounter.classify(profile)
-    return admission_context.render(hadm_id, profile), enc_type
-
-
 def _tools(toolbox: MCPToolbox, allowed: frozenset[str] | None = None) -> list[BaseTool]:
     """Build LangChain tool descriptors filtered to `allowed` MCP tools."""
     return [
-        MCPTool(
+        _MCPTool(
             name=name,
             description=_model_description(tool.description or ""),
             args_schema=_model_schema(name, tool.input_schema),
@@ -720,37 +642,52 @@ def _tools(toolbox: MCPToolbox, allowed: frozenset[str] | None = None) -> list[B
 
 
 __all__ = [
-    "CACHEABLE_READS",
+    "EXTERNAL_TOOL",
     "MAX_PASSAGE_CHARS",
     "MAX_TOOL_CALLS_PER_TURN",
-    "MCPTool",
     "MCPToolbox",
     "MCP_TRANSPORT",
     "MCP_URL",
     "ONCE_PER_TURN",
     "PER_TOOL_CALL_LIMIT",
-    "READ_CACHE_MAX_ENTRIES",
-    "READ_CACHE_TTL_SECONDS",
     "REPO_ROOT",
     "RecordedToolCall",
-    "cached_read",
+    "_DELIMITER_RE",
+    "_MCPTool",
+    "_call_key",
+    "_canonical_analyte",
+    "_checked",
+    "_clean_schema",
+    "_closed",
+    "_escape_delimiter",
+    "_execute_tool_calls",
+    "_external_argument_refusal",
+    "_is_binary_feature",
+    "_is_number",
+    "_model_description",
+    "_model_schema",
+    "_passage_total",
+    "_payload",
+    "_presented_call",
+    "_presented_factor",
+    "_presented_for_model",
+    "_presented_lab_trends",
+    "_presented_prediction",
+    "_presented_value",
+    "_record_text",
+    "_render_passage",
+    "_render_tool_result",
+    "_tools",
+    "_transient_transport",
+    "_unwrap",
+    "_with_session_admission",
     "clear_pool",
-    "clear_read_cache",
     "close_http_pools",
-    "execute_tool_calls",
     "http_toolbox",
-    "hydrate_admission_context",
     "id_token",
     "normalise_lab_analyte",
-    "passage_total",
-    "presented_call",
-    "presented_factor",
-    "presented_for_model",
-    "presented_prediction",
-    "read_cache_size",
-    "record_text",
-    "render_tool_result",
+    "stdio_toolbox",
+    "tool_executor",
     "toolbox",
     "validate_recorded_tool_call",
-    "with_session_admission",
 ]

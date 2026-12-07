@@ -102,10 +102,6 @@ _HELPER_FLASH = Rate("gemini-3.5-flash", "fast extraction helper",
                      input=0.50, cached_read=0.05, cache_write=0.0, output=3.00)
 _register(_HELPER_FLASH)
 
-_FAST_FLASH = Rate("gemini-2.5-flash", "fast command and extraction",
-                   input=0.30, cached_read=0.03, cache_write=0.0, output=2.50)
-_register(_FAST_FLASH)
-
 #: The order a report lists the roster in. Named rather than taken from the dict, so a
 #: table in a report does not reorder itself when an alias is added.
 ROSTER: tuple[str, ...] = (

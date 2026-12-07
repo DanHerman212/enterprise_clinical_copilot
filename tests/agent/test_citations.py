@@ -11,19 +11,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.postprocess.answer import settle_answer  # noqa: E402
 from services.agent.postprocess.citations import (  # noqa: E402
     SECTION_ALIASES,
+    citation_remap,
     cited_numbers,
     collapse_repeated_citations,
-    compact_display_numbers,
     dedupe_list_citations,
-    drop_unknown_markers,
-    enforce_citations,
     extract_section,
     first_citation,
     intent_sections,
-    normalise_carets,
+    renumber_citations,
 )
 from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
 
@@ -32,21 +29,29 @@ class TestLiteratureCitations:
     r"""`^[PMID: 31234567]` must be invisible to the note-citation pipeline.
 
     Two citation schemes travel in one answer: note passages by number, and
-    published articles by PMID badge. Note-citation normalization and
-    compaction skip PMID badges so note numbers and PMIDs never collide.
+    published articles by PMID badge. The renumberer rewrites `^[n]` to
+    first-appearance order against the resolved note sources, and a PMID badge is
+    not one of those.
+
+    What keeps them apart is the prefix, not luck: `_CITATION_RE` is
+    `\^\[(\d+...)\]`, so it requires a DIGIT where a badge has a letter. The tests
+    below pin both halves — that a badge is skipped, and that the skipping is the
+    prefix's doing rather than an accident of the digits involved.
+
+    The failure this guards against is quiet and convincing: a renumbered or
+    stripped PMID still renders as a plausible citation, and it points at the wrong
+    paper rather than at nothing at all.
     """
 
     def test_a_pmid_badge_survives_renumbering(self):
         answer = "Ceftriaxone remains first line.^[PMID: 31234567]"
 
-        kept, flags = enforce_citations(answer, 0, {"31234567"})
-        assert kept == answer
-        assert flags == []
+        assert renumber_citations(answer) == answer
 
     def test_several_pmids_in_one_badge_are_also_skipped(self):
         answer = "Two trials support this.^[PMID: 31234567, 39156338]"
 
-        assert drop_unknown_markers(normalise_carets(answer)) == answer
+        assert renumber_citations(answer) == answer
 
     def test_a_section_name_the_model_invented_is_removed_rather_than_printed(self):
         """`^[brief_hospital_course]` is not a citation, and it must not be shown.
@@ -61,7 +66,7 @@ class TestLiteratureCitations:
             "Overall she progressed well.^[3]"
         ).format("^")
 
-        cleaned = drop_unknown_markers(normalise_carets(answer))
+        cleaned = renumber_citations(answer)
 
         assert "brief_hospital_course" not in cleaned
         assert "^[3]" in cleaned or "^[1]" in cleaned
@@ -70,7 +75,7 @@ class TestLiteratureCitations:
         """The filter keeps PMID badges; only inventions are dropped."""
         answer = "A trial agrees.^[PMID: 34793857] Another claim.^[made_up_section]"
 
-        cleaned = drop_unknown_markers(normalise_carets(answer))
+        cleaned = renumber_citations(answer)
 
         assert "^[PMID: 34793857]" in cleaned
         assert "made_up_section" not in cleaned
@@ -79,16 +84,20 @@ class TestLiteratureCitations:
         answer = "The note documents this^[1] and a trial agrees.^[PMID: 31234567]"
 
         assert cited_numbers(answer) == [1]
-        assert compact_display_numbers(answer)[1] == {"1": 1}
+        assert citation_remap(answer) == {"1": 1}
 
     def test_a_pmid_badge_does_not_disturb_note_numbering(self):
-        """The note citation keeps its own number; the badge is not in the sequence."""
+        """The note citation keeps its own number; the badge is not in the sequence.
+
+        The `^[3]` here belongs to a note passage the model numbered third. It stays
+        `^[3]`, because a marker's number is the position of its unit in the array the
+        conversation handed the model and every resolver works from that. If the badge
+        were being counted, the map would report a second citation.
+        """
         answer = "Published work^[PMID: 99] and the note^[3]."
 
-        kept, flags = enforce_citations(answer, 3, {"99"})
-        assert kept == answer
-        assert flags == []
-        assert cited_numbers(answer) == [3]
+        assert renumber_citations(answer) == answer
+        assert citation_remap(answer) == {"3": 3}
 
     def test_a_bare_pmid_number_would_be_mistaken_for_a_note_citation(self):
         """Why the prefix is load-bearing rather than decorative.
@@ -131,65 +140,64 @@ class TestFirstCitation:
 
 class TestRenumberCitations:
     def test_a_marker_keeps_the_number_the_conversation_gave_it(self):
-        """`enforce_citations` preserves conversation positions; `compact_display_numbers` maps them for display."""
+        """A meds-only answer cites `^[3]` and keeps `^[3]`.
+
+        The number is the position of the section in the array the model was shown.
+        Renumbering it to `^[1]` made the page read more naturally and made the number
+        disagree with `sources`, `citation_map` and the guardrail, which is the trade
+        Gate 3 (`00e`) rejected.
+        """
         answer = "The patient was discharged on the following medications^[3]:"
 
-        kept, flags = enforce_citations(answer, 3)
-        assert kept == answer
-        assert flags == []
-        compacted, display = compact_display_numbers(kept)
-        assert compacted == "The patient was discharged on the following medications^[1]:"
-        assert display == {"1": 3}
+        assert renumber_citations(answer) == answer
+        assert citation_remap(answer) == {"3": 3}
 
-    def test_out_of_order_markers_are_not_reordered_by_enforcement(self):
-        kept, flags = enforce_citations("A^[2] and B^[1] and C^[3]", 3)
-        assert kept == "A^[2] and B^[1] and C^[3]"
-        assert flags == []
+    def test_out_of_order_markers_are_not_reordered(self):
+        assert renumber_citations("A^[2] and B^[1] and C^[3]") == (
+            "A^[2] and B^[1] and C^[3]")
 
     def test_no_markers_is_unchanged(self):
-        assert enforce_citations("no citations here", 3) == ("no citations here", [])
+        assert renumber_citations("no citations here") == "no citations here"
 
-    def test_stacked_citations_keep_each_marker_within_bound(self):
-        kept, flags = enforce_citations(
-            "discharged on pain medication ^[1]^[2]^[3]^[4]^[5].", 5
-        )
-        assert kept == "discharged on pain medication ^[1]^[2]^[3]^[4]^[5]."
-        assert flags == []
-        kept2, flags2 = enforce_citations(
-            "discharged on pain medication ^[1] ^[2] ^[3].", 3
-        )
-        assert kept2 == "discharged on pain medication ^[1] ^[2] ^[3]."
-        assert flags2 == []
+    def test_stacked_citations_expand_to_one_marker_each(self):
+        assert renumber_citations(
+            "discharged on pain medication ^[1]^[2]^[3]^[4]^[5]."
+        ) == "discharged on pain medication ^[1] ^[2] ^[3] ^[4] ^[5]."
+        assert renumber_citations(
+            "discharged on pain medication ^[1] ^[2] ^[3]."
+        ) == "discharged on pain medication ^[1] ^[2] ^[3]."
 
     def test_a_multi_number_marker_expands_rather_than_losing_its_tail(self):
-        """`^[4, 5, 6]` expands into one marker per number so every source renders."""
-        kept, flags = enforce_citations("six labs ^[4, 5, 6].", 6)
-        assert kept == "six labs ^[4] ^[5] ^[6]."
-        assert flags == []
+        """`^[4, 5, 6]` became `^[4]`, dropping two of the three sources.
 
-    def test_a_comma_between_adjacent_markers_is_absorbed_at_enforcement(self):
-        kept, _ = enforce_citations("oncology ^[3], ^[4] and age ^[3].", 4)
-        assert "oncology ^[3]" in kept and "^[4]" in kept and "age ^[3]." in kept
+        The browser's marker regex reads one number, so a comma-separated marker drew
+        nothing; the old fix kept the first number and deleted the rest from the page.
+        """
+        assert renumber_citations("six labs ^[4, 5, 6].") == (
+            "six labs ^[4] ^[5] ^[6].")
+
+    def test_a_comma_between_adjacent_markers_is_absorbed(self):
+        assert renumber_citations("oncology ^[3], ^[4] and age ^[3].") == (
+            "oncology ^[3] ^[4] and age ^[3].")
 
     def test_a_number_repeated_inside_one_cluster_is_emitted_once(self):
-        assert enforce_citations("dup ^[2] ^[2].", 3)[0] == "dup ^[2]."
-        assert enforce_citations("doi ^[2, 2, 3].", 3)[0] == "doi ^[2] ^[3]."
+        assert renumber_citations("dup ^[2] ^[2].") == "dup ^[2]."
+        assert renumber_citations("doi ^[2, 2, 3].") == "doi ^[2] ^[3]."
 
     def test_a_range_is_expanded_to_its_members(self):
-        assert enforce_citations("course ^[1-3].", 3)[0] == "course ^[1] ^[2] ^[3]."
+        assert renumber_citations("course ^[1-3].") == "course ^[1] ^[2] ^[3]."
 
     def test_a_paragraph_break_ends_a_cluster(self):
-        assert enforce_citations("A ^[1]\n\nB ^[2]", 2)[0] == "A ^[1]\n\nB ^[2]"
+        assert renumber_citations("A ^[1]\n\nB ^[2]") == "A ^[1]\n\nB ^[2]"
 
 
 class TestCitationRemap:
-    def test_display_compaction_maps_first_appearance_to_ledger_positions(self):
-        compacted, display = compact_display_numbers("A^[2] and B^[1] and C^[3]")
-        assert compacted == "A^[1] and B^[2] and C^[3]"
-        assert display == {"1": 2, "2": 1, "3": 3}
+    def test_the_map_is_the_identity_now_that_numbers_are_preserved(self):
+        assert citation_remap("A^[2] and B^[1] and C^[3]") == {
+            "2": 2, "1": 1, "3": 3}
 
     def test_no_markers_is_an_empty_map(self):
-        assert compact_display_numbers("no citations here") == ("no citations here", {})
+        assert citation_remap("no citations here") == {}
 
 
 class TestIntentSections:
@@ -446,7 +454,11 @@ class TestRepeatedCitationCollapsing:
         assert dedupe_list_citations(answer) == answer
 
     def test_the_hoisted_marker_is_then_expanded_and_remapped(self):
-        """Deduping list citations hoists `^[3]` before settlement compacts display markers."""
+        """The seam the passes share: dedupe first, then expand, then remap.
+
+        A marker taken off the list is a marker that no longer takes a pill, so a remap
+        built from the un-deduped answer would carry a number nothing cites.
+        """
         answer = (
             "The findings are:\n"
             "- A ^[3]\n"
@@ -454,15 +466,8 @@ class TestRepeatedCitationCollapsing:
             "The impression follows ^[7]."
         )
 
-        deduped = dedupe_list_citations(answer)
-        expanded = deduped.splitlines()
+        expanded = renumber_citations(answer).splitlines()
         assert expanded[0] == "The findings are ^[3]:"
         assert expanded[-1] == "The impression follows ^[7]."
-        settled = settle_answer(
-            prose=deduped,
-            deterministic=None,
-            tool_calls=[{"name": "rag_search", "args": {},
-                         "response": {"passages": [{"section": "s", "text": "t"}] * 7}}],
-            replayed_tool_calls=[],
-        )
-        assert settled.display == {"1": 3, "2": 7}
+        # Numbers are preserved, so the map is the identity over the markers that survive.
+        assert citation_remap(answer) == {"3": 3, "7": 7}

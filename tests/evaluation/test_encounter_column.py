@@ -34,9 +34,8 @@ import asyncio
 import pytest
 
 from evaluation.outpatient_oracle import INPATIENT, OUTPATIENT, OUTPATIENT_HADM_IDS
-from services.agent.engine import mcp_client
+from services.agent.ingress.contracts import SERVED_HADM_IDS
 from services.agent.routing import admission_context, encounter
-from services.agent.routing.admission_context import SERVED_HADM_IDS
 from services.mcp.dependencies.features.profile import decode_profile
 
 #: An id that is in no cohort, no boundary and no set of any kind. If classification
@@ -111,9 +110,9 @@ def test_an_absent_column_is_unknown_not_inpatient():
     row = {k: v for k, v in ROW.items() if k != "encounter_type"}
     profile = decode_profile(row)
 
-    enc_type = encounter.classify(profile)
-    assert enc_type is None
-    assert encounter.states_inpatient_fields(enc_type) is True
+    assert encounter.classify(profile) is None
+    encounter.set_current(encounter.classify(profile))
+    assert encounter.states_inpatient_fields() is True
 
 
 # --- what the hydrated block may say ----------------------------------------
@@ -157,14 +156,19 @@ def test_an_unknown_record_keeps_the_fields_it_had():
 # --- the pre-flight records it for the turn ---------------------------------
 
 def _turn_encounter(box: _Box, hadm_id: int | None) -> bool | None:
-    """Run pre-flight hydration and classify the returned encounter type."""
+    """Run the pre-flight and read the answer back in the same task.
+
+    `asyncio.run` wraps its coroutine in a task, and a task runs in a *copy* of the
+    calling context: a write inside it is invisible outside. Production awaits
+    `hydrate` and then `ask` in one task (`turn.py`), so the read has to happen in one
+    too, or the test would be measuring the harness rather than the behaviour.
+    """
 
     async def run() -> bool | None:
-        _block, enc_type = await mcp_client.hydrate_admission_context(box, hadm_id)
-        return encounter.is_outpatient(enc_type)
+        await admission_context.hydrate(box, hadm_id)
+        return encounter.current_is_outpatient()
 
     return asyncio.run(run())
-
 
 def test_hydrate_records_the_encounter_type_for_the_rest_of_the_turn():
     box = _Box(profile=decode_profile({**ROW, "encounter_type": OUTPATIENT}))
@@ -173,17 +177,15 @@ def test_hydrate_records_the_encounter_type_for_the_rest_of_the_turn():
 
 
 def test_hydrate_clears_the_previous_turns_answer():
-    """An unavailable profile returns `None` independently of any earlier outpatient turn."""
-    outpatient_box = _Box(profile=decode_profile({**ROW, "encounter_type": OUTPATIENT}))
-    assert _turn_encounter(outpatient_box, SYNTHETIC) is True
+    """A turn with no profile must not inherit the last turn's encounter."""
+    encounter.set_current(OUTPATIENT)
+    box = _Box(error="unknown_patient")
 
-    error_box = _Box(error="unknown_patient")
-    assert _turn_encounter(error_box, SYNTHETIC + 1) is None
+    assert _turn_encounter(box, SYNTHETIC) is None
 
 
 def test_hydrate_without_an_admission_clears_it_too():
-    outpatient_box = _Box(profile=decode_profile({**ROW, "encounter_type": OUTPATIENT}))
-    assert _turn_encounter(outpatient_box, SYNTHETIC) is True
+    encounter.set_current(OUTPATIENT)
 
     assert _turn_encounter(_Box(), None) is None
 

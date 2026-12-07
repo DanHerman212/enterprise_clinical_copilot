@@ -82,7 +82,7 @@ def test_the_model_is_pinned_and_ignores_the_environment(monkeypatch):
     """The pin is the whole point: an environment default lets a deploy change
     the model with no commit anywhere, which is what makes an answer
     unreproducible. Reloaded with the variable set, the value must not move."""
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     monkeypatch.setenv("GEMINI_MODEL", "gemini-imaginary-1")
     try:
@@ -166,7 +166,7 @@ def test_the_output_allowance_is_pinned_and_ignores_the_environment(monkeypatch)
     and no exception — a wrong-looking result rather than a failed deployment — which is
     why it is a reviewed change and not a deploy-time input.
     """
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     monkeypatch.setenv("GEMINI_MAX_OUTPUT_TOKENS", "64")
     try:
@@ -194,8 +194,6 @@ def _model_clients_outside_the_model_region(repo):
                 continue
             for node in ast.walk(ast.parse(source)):
                 if not isinstance(node, ast.Call):
-                    continue
-                if isinstance(node.func, ast.Name) and node.func.id == "ModelProfile":
                     continue
                 passed = next((k.value for k in node.keywords if k.arg == "location"), None)
                 if passed is None:
@@ -243,7 +241,7 @@ def test_the_pinned_model_is_the_one_on_record():
     the model now means editing the record, and the record is where the reason and
     the evidence live.
     """
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     assert config.MODEL_CHOICE["model"] == config.GEMINI_MODEL
     assert config.MODEL_CHOICE["decided"]
@@ -253,7 +251,7 @@ def test_the_pinned_model_is_the_one_on_record():
 def test_the_record_names_what_a_comparison_would_be_against():
     # The cheaper tier is named so the next person does not have to rediscover it, and
     # the evidence slot exists so that filling it in is a deliberate edit.
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     assert config.MODEL_CHOICE["cheaper_alternative"] != config.GEMINI_MODEL
     # Empty is allowed — nothing below this pin has been checked — but then the record
@@ -267,7 +265,7 @@ def test_the_retirement_is_recorded_with_the_models_that_replace_it():
     # An empty tuple here is a finding rather than an omission: Google records the
     # retirement date for this model and names no successor yet, and the record says
     # so. That is a different state from not having looked.
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     assert config.MODEL_CHOICE["retires"]
     replacements = config.MODEL_CHOICE["replacements"]
@@ -287,7 +285,7 @@ def test_a_pin_change_cannot_stay_uncompared_until_the_next_retirement():
     """
     from datetime import date, timedelta
 
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     retires = date.fromisoformat(config.MODEL_CHOICE["retires"])
     due = retires - timedelta(days=config.COMPARISON_DUE_DAYS)
@@ -304,7 +302,7 @@ def test_a_pin_change_cannot_stay_uncompared_until_the_next_retirement():
 def test_the_comparison_falls_due_before_the_swap_does():
     # Otherwise the two guards collapse into one and the comparison can always be
     # deferred to the same last-minute position.
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     assert config.COMPARISON_DUE_DAYS > config.MIGRATION_LEAD_DAYS
 
@@ -319,7 +317,7 @@ def test_the_pinned_model_is_not_near_its_retirement():
     """
     from datetime import date, timedelta
 
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     retires = date.fromisoformat(config.MODEL_CHOICE["retires"])
     last_safe_day = retires - timedelta(days=config.MIGRATION_LEAD_DAYS)
@@ -332,7 +330,7 @@ def test_the_pinned_model_is_not_near_its_retirement():
 
 def test_the_lead_time_cannot_be_set_to_nothing():
     # A guard that can be switched off quietly is not a guard.
-    import services.agent.engine.gateway as config
+    import services.mcp.config as config
 
     assert config.MIGRATION_LEAD_DAYS >= 7
 
@@ -395,7 +393,7 @@ def test_the_record_carries_the_identity_and_the_steps(caplog):
     assert record["trace"] == "abc123"
     assert record["outcome"] == "ok"
     assert record["question_chars"] == len("What do the notes say?")
-    assert record["duration_s"] == 0.91
+    assert record["duration_ms"] == 910
     assert [stage["stage"] for stage in record["stages"]] == ["planning", "tool"]
     assert record["tool_calls"] == ["rag_search"]
     # The names, so the line says which guard acted and not only that one did.

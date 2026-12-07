@@ -23,9 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage  # noqa: E402
 
 from services.agent.engine import gateway  # noqa: E402
-from services.agent.engine import gateway as config  # noqa: E402
 from services.agent.engine import model as model_turn  # noqa: E402
 from services.agent.postprocess import answer  # noqa: E402
+from services.mcp import config  # noqa: E402
 from shared import model_outcomes  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -35,9 +35,8 @@ FLASH_CANDIDATE = "gemini-3.8-flash"
 HYDROGEN_CANDIDATE = "gemini-4-hydrogen"
 PRO_CANDIDATE = "gemini-3.1-pro"
 
-#: The evaluated Google Gemini models plus fast zero-thinking command/helper Flash profiles.
+#: The evaluated Google Gemini models plus the pinned fast structured-JSON helper model (`HELPER_FLASH`).
 HELPER_FLASH = "gemini-3.5-flash"
-FAST_COMMAND_FLASH = "gemini-2.5-flash"
 ALL_GOOGLE = (PIN, FLASH_CANDIDATE, PRO_CANDIDATE)
 
 
@@ -51,7 +50,7 @@ def _turn(text="", **metadata):
 
 
 def test_every_planned_model_has_a_profile():
-    assert set(gateway.PROFILES) == set(ALL_GOOGLE) | {HELPER_FLASH, FAST_COMMAND_FLASH}
+    assert set(gateway.PROFILES) == set(ALL_GOOGLE) | {HELPER_FLASH}
 
 
 def test_a_canonical_id_and_its_wire_id_are_both_recorded():
@@ -135,29 +134,24 @@ def test_the_pinned_model_lets_an_unrecognised_model_alone():
     # A caller that binds something provider-neutral gets it back untouched; the binder
     # re-expresses only what it recognises.
     profile = gateway.profile(PIN)
-    assert gateway.call_profile_parameters(
-        profile, gateway.CallProfile(name="custom", max_output_tokens=64)
-    ) == {
+    assert gateway.wire_bindings(profile, {"max_output_tokens": 64}) == {
         "max_output_tokens": 64,
     }
 
 
 def test_a_json_request_maps_to_each_providers_mechanism():
-    profile = gateway.profile(PIN)
-    assert gateway.call_profile_parameters(
-        profile, gateway.CallProfile(name="json", json_mode=True)
-    ) == {
+    assert gateway.wire_bindings(gateway.profile(PIN), {"json_mode": True}) == {
         "response_mime_type": "application/json",
     }
 
 
 def test_the_extraction_request_round_trips_through_the_default_profile():
-    # The extraction CallProfile must hand the default provider the expected
-    # thinking_level and MIME type via the unified CallProfile binding path.
-    bound = gateway.call_profile_parameters(
-        gateway.profile(PIN),
-        gateway.call_profile(gateway.CALL_PROFILE_EXTRACTION),
-    )
+    # The frozen contract suite pins `_STRUCTURED_CALL_PARAMS`; the binder must hand the
+    # default provider exactly those parameters back, or the pin's behaviour changed.
+    from services.agent.engine import deterministic
+
+    bound = gateway.wire_bindings(
+        gateway.profile(PIN), deterministic._STRUCTURED_CALL_PARAMS)
     assert bound == {
         "thinking_level": "low",
         "response_mime_type": "application/json",
@@ -165,10 +159,10 @@ def test_the_extraction_request_round_trips_through_the_default_profile():
 
 
 def test_the_extraction_request_is_re_expressed_for_a_candidate():
-    bound = gateway.call_profile_parameters(
-        gateway.profile(PRO_CANDIDATE),
-        gateway.call_profile(gateway.CALL_PROFILE_EXTRACTION),
-    )
+    from services.agent.engine import deterministic
+
+    bound = gateway.wire_bindings(
+        gateway.profile(PRO_CANDIDATE), deterministic._STRUCTURED_CALL_PARAMS)
     assert bound["thinking_level"] == "low"
     assert "response_mime_type" in bound
 
@@ -396,11 +390,11 @@ def test_an_error_is_classified_into_four_answers(exc, expected):
 
 
 def test_the_retry_ladder_still_retries_only_capacity():
-    from services.agent.engine import comparators
+    from services.agent.engine import deterministic
 
-    assert comparators._rate_limited(_Coded("429 RESOURCE_EXHAUSTED")) is True
-    assert comparators._rate_limited(_Coded("blocked by safety filters")) is False
-    assert comparators._rate_limited(KeyError("comparators")) is False
+    assert deterministic._rate_limited(_Coded("429 RESOURCE_EXHAUSTED")) is True
+    assert deterministic._rate_limited(_Coded("blocked by safety filters")) is False
+    assert deterministic._rate_limited(KeyError("comparators")) is False
 
 
 # --------------------------------------------------------------------------------------

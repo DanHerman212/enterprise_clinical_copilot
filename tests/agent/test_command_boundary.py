@@ -32,12 +32,12 @@ from services.agent.engine import graph  # noqa: E402
 from services.agent.engine import model as model_gateway
 from services.agent.engine import model
 from services.agent.routing import routing  # noqa: E402
-from services.agent.engine import mcp_client  # noqa: E402
-from services.agent.engine import tool_executor  # noqa: E402
 from services.agent.engine import prompts  # noqa: E402
 from services.agent.engine.deterministic import (  # noqa: E402
+    _NO_READMISSION,
     _has_discharge_section,
     _medication_sections,
+    _presented_prediction,
     meds_formatting_for,
     parse_medications,
     run_command,
@@ -252,7 +252,7 @@ def test_a_command_runs_exactly_its_own_tools_once(command):
 
 
 @pytest.mark.parametrize(
-    "command", routing.COMMANDS, ids=lambda c: c.wire)
+    "command", [c for c in routing.COMMANDS if c.prose], ids=lambda c: c.wire)
 def test_the_formatting_turn_cannot_call_anything(command):
     state, _, model = _run_command(command)
 
@@ -378,7 +378,7 @@ def test_the_risk_numbers_reach_the_model_as_stated_strings_only():
     it, because a float the model is holding is a float it can paste — so the copy it reads
     no longer holds one.
     """
-    projected = tool_executor.presented_prediction("predict_readmission", dict(SERVED_RISK))
+    projected = _presented_prediction("predict_readmission", dict(SERVED_RISK))
 
     assert projected["probability_display"] == "33.3%"
     assert projected["threshold_display"] == "11.0%"
@@ -422,7 +422,7 @@ def test_the_summary_prompt_delegates_risk_strings_to_deterministic_renderer():
     from services.agent.postprocess.answer import render_readmission_section
 
     formatting = prompts.formatting_for("summarize")
-    projected = tool_executor.presented_prediction("predict_readmission", dict(SERVED_RISK))
+    projected = _presented_prediction("predict_readmission", dict(SERVED_RISK))
 
     for field in ("probability_display", "threshold_display"):
         assert field in projected, f"the payload does not carry {field!r}"
@@ -477,7 +477,7 @@ def test_the_outpatient_caveat_forbids_calling_the_record_an_admission():
     The caveat is the only place the formatting turn learns the record is an outpatient
     one, so the lexical rule has to live there: the answer may not call a visit a stay.
     """
-    caveat = prompts.OUTPATIENT_ENCOUNTER_NOTICE
+    caveat = _NO_READMISSION
 
     assert "outpatient" in caveat.lower()
     assert "this admission" in caveat
@@ -486,9 +486,16 @@ def test_the_outpatient_caveat_forbids_calling_the_record_an_admission():
 
 
 def test_no_command_is_a_widget_only_turn_any_more():
-    """`/risk` was retired on 2026-10-26, so every command writes prose; dead `Command.prose` was removed."""
-    assert len(routing.COMMANDS) == 4
-    assert all(not hasattr(command, "prose") for command in routing.COMMANDS)
+    """`/risk` was the one command whose answer was its surface and which therefore built
+    no model at all. It was retired on 2026-10-26, so every command left writes prose and
+    every command builds exactly one model turn.
+
+    The machinery that served a prose-less command (`prose=False`, `answer_in_surface`)
+    is still in `deterministic` and `turn`: it is a shape a future widget-only command
+    would need, and deleting it would make that command a rewrite rather than an entry in
+    the table. This asserts the table's half of that — nothing is prose-less today.
+    """
+    assert [command.wire for command in routing.COMMANDS if not command.prose] == []
 
 
 @pytest.mark.parametrize("command", routing.COMMANDS, ids=lambda c: c.wire)
@@ -565,12 +572,18 @@ def test_the_literature_command_runs_one_call_whatever_it_is_handed():
 
 
 def test_no_command_declares_a_call_it_may_silently_drop():
-    """Dead `skipped_without_admission` was removed from `ToolSpec` once `/pubmed` dropped its estimate."""
+    """The flag is a shape, not a licence — and it is unused.
+
+    `skipped_without_admission` existed for `/pubmed`'s estimate, the one supplementary
+    call a command could simply not make. That call is gone, so the flag has no users, and
+    the assertion says so rather than leaving a mechanism in place that the next command
+    could pick up to make its answer depend on what the turn was handed.
+    """
     flagged = [
         (command.wire, spec.tool)
         for command in routing.COMMANDS
         for spec in command.supplementary
-        if getattr(spec, "skipped_without_admission", False)
+        if spec.skipped_without_admission
     ]
 
     assert flagged == []

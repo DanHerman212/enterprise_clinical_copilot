@@ -24,7 +24,6 @@ a convenience for a reviewer, and losing one turn's spans must not lose the run'
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import time
 from typing import Any
 
@@ -259,215 +258,19 @@ def signal_metadata(trace: Any) -> dict[str, Any]:
     return found
 
 
-def _e2e_s(trace: Any) -> float | None:
-    """The trace's own end-to-end duration in seconds, or None when absent.
+def _latency_ms(trace: Any) -> float | None:
+    """The trace's own duration in milliseconds, or None when it does not report one.
 
-    Langfuse stores trace `latency` directly in seconds. Absent values remain None
-    rather than 0.0 so unrecorded turns never pull down the reported tail.
+    Langfuse reports a trace's `latency` in SECONDS, which is the unit a human reads in the
+    UI and the wrong unit for a report that prints four figures over a 26-second median. A
+    value that is absent is None rather than 0.0: a turn whose latency was not recorded is
+    not a turn that answered instantly, and averaging it in as zero would understate the
+    tail this report exists to show.
     """
     value = getattr(trace, "latency", None)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return round(float(value), 3)
-
-
-def _metadata_seconds(
-    trace: Any,
-    sec_keys: tuple[str, ...],
-    ms_keys: tuple[str, ...] = (),
-    score_names: tuple[str, ...] = (),
-) -> float | None:
-    """Read a timing value in seconds from metadata (or scores), converting ms fallbacks."""
-    blocks = [getattr(trace, "metadata", None)]
-    blocks.extend(
-        getattr(obs, "metadata", None)
-        for obs in (getattr(trace, "observations", None) or [])
-    )
-    for block in blocks:
-        if not isinstance(block, dict):
-            continue
-        for key in sec_keys:
-            sec = block.get(key)
-            if not isinstance(sec, bool) and isinstance(sec, (int, float)):
-                return round(float(sec), 3)
-        for key in ms_keys:
-            ms = block.get(key)
-            if not isinstance(ms, bool) and isinstance(ms, (int, float)):
-                return round(float(ms) / 1000.0, 3)
-    for score in (getattr(trace, "scores", None) or []):
-        name = getattr(score, "name", None)
-        val = getattr(score, "value", None)
-        if name in score_names and not isinstance(val, bool) and isinstance(val, (int, float)):
-            return round(float(val), 3)
-    return None
-
-
-def _ttft_s(trace: Any) -> float | None:
-    """Time to first answer token in seconds from trace metadata/scores, or None."""
-    return _metadata_seconds(trace, ("ttft_s",), ("ttft_ms",), ("ttft_s",))
-
-
-def _ttfs_s(trace: Any) -> float | None:
-    """Time to first UI status signal in seconds from trace metadata/scores, or None."""
-    return _metadata_seconds(
-        trace,
-        ("ttfs_s", "pre_llm_s"),
-        ("ttfs_ms", "pre_llm_ms"),
-        ("ttfs_s",),
-    )
-
-
-def _parse_ts(value: Any) -> float | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        try:
-            dt = datetime.fromisoformat(text)
-        except ValueError:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    return None
-
-
-def _delta_s(start: Any, end: Any) -> float | None:
-    t0 = _parse_ts(start)
-    t1 = _parse_ts(end)
-    if t0 is None or t1 is None:
-        return None
-    return round(max(0.0, t1 - t0), 3)
-
-
-def _is_tool_observation(observation: Any) -> bool:
-    kind = str(getattr(getattr(observation, "type", None), "value",
-                     getattr(observation, "type", None)) or "").upper()
-    if kind == "TOOL":
-        return True
-    name = str(getattr(observation, "name", "") or "").lower()
-    return name.startswith("tool.") or name.startswith("mcp.") or "tool_call" in name
-
-
-def latency_buckets_s(trace: Any, *, e2e_s: float | None = None,
-                      ttft_s: float | None = None) -> dict[str, Any]:
-    """Partition one turn trace into the 5 mutually exclusive latency buckets (seconds)."""
-    resolved_e2e = e2e_s if e2e_s is not None else _e2e_s(trace)
-    resolved_ttft = ttft_s if ttft_s is not None else _ttft_s(trace)
-    observations = list(getattr(trace, "observations", None) or [])
-
-    def _sort_key(item: tuple[int, Any]) -> tuple[int, float, int]:
-        idx, obs = item
-        ts = _parse_ts(getattr(obs, "start_time", None))
-        return (0 if ts is not None else 1, ts or 0.0, idx)
-
-    ordered = [obs for _, obs in sorted(enumerate(observations), key=_sort_key)]
-    gens = [obs for obs in ordered if _is_generation(obs)]
-    tool_obs = [obs for obs in ordered if _is_tool_observation(obs)]
-
-    # Bucket 1: Graph & Pre-Call Overhead
-    trace_start = _parse_ts(getattr(trace, "timestamp", None))
-    obs_starts = [t for obs in ordered if (t := _parse_ts(getattr(obs, "start_time", None))) is not None]
-    root_start = trace_start if trace_start is not None else (min(obs_starts) if obs_starts else None)
-    first_gen_start = _parse_ts(getattr(gens[0], "start_time", None)) if gens else None
-    if root_start is not None and first_gen_start is not None and first_gen_start >= root_start:
-        pre_call_s: float | None = round(first_gen_start - root_start, 3)
-    else:
-        pre_call_s = _metadata_seconds(trace, ("ttfs_s", "pre_llm_s"), ("ttfs_ms", "pre_llm_ms"))
-        if pre_call_s is None:
-            pre_call_s = 0.0 if (resolved_e2e is not None or not gens) else None
-
-    # Per-hop breakdown (Bucket 2 + Bucket 4)
-    hops: list[dict[str, Any]] = []
-    for index, gen in enumerate(gens, start=1):
-        usage = _observation_usage(gen)
-        start = getattr(gen, "start_time", None)
-        comp = getattr(gen, "completion_start_time", None)
-        end = getattr(gen, "end_time", None)
-        total_llm_s = _delta_s(start, end)
-        hop_ttft_s = _delta_s(start, comp)
-        hop_stream_s = _delta_s(comp, end)
-        hops.append({
-            "hop_index": index,
-            "model": str(getattr(gen, "model", "") or "").strip(),
-            "ttft_s": hop_ttft_s,
-            "stream_s": hop_stream_s,
-            "total_llm_s": total_llm_s,
-            "input_tokens": usage.get("input") or 0,
-            "cached_tokens": usage.get("cached") or 0,
-            "output_tokens": usage.get("output") or 0,
-            "thought_tokens": usage.get("thinking") or 0,
-        })
-
-    llm_reasoning_s = 0.0
-    synthesis_stream_s = 0.0
-    if hops:
-        for hop in hops[:-1]:
-            llm_reasoning_s += hop["total_llm_s"] if hop["total_llm_s"] is not None else (hop["ttft_s"] or 0.0)
-        last = hops[-1]
-        if last["stream_s"] is not None:
-            synthesis_stream_s = last["stream_s"]
-            if last["ttft_s"] is not None:
-                llm_reasoning_s += last["ttft_s"]
-            elif last["total_llm_s"] is not None:
-                llm_reasoning_s += max(0.0, last["total_llm_s"] - synthesis_stream_s)
-        elif resolved_e2e is not None and resolved_ttft is not None and (last["total_llm_s"] or 0.0) > 0:
-            synthesis_stream_s = min(last["total_llm_s"] or 0.0, max(0.0, resolved_e2e - resolved_ttft))
-            llm_reasoning_s += max(0.0, (last["total_llm_s"] or 0.0) - synthesis_stream_s)
-        else:
-            llm_reasoning_s += last["total_llm_s"] if last["total_llm_s"] is not None else (last["ttft_s"] or 0.0)
-
-    llm_reasoning_s = round(llm_reasoning_s, 3)
-    synthesis_stream_s = round(synthesis_stream_s, 3)
-
-    # Bucket 3: Tool Execution (MCP)
-    tool_names = [
-        str(getattr(obs, "name", "") or "").removeprefix("tool.").removeprefix("mcp.")
-        for obs in tool_obs
-    ]
-    tool_exec_s = round(
-        sum(
-            dur
-            for obs in tool_obs
-            if (dur := _delta_s(getattr(obs, "start_time", None), getattr(obs, "end_time", None))) is not None
-        ),
-        3,
-    )
-    parallel_batch_size = 0
-    if tool_obs:
-        current_batch = 0
-        max_batch = 0
-        for obs in ordered:
-            if _is_tool_observation(obs):
-                current_batch += 1
-                max_batch = max(max_batch, current_batch)
-            elif _is_generation(obs):
-                current_batch = 0
-        parallel_batch_size = max(1, max_batch)
-
-    # Bucket 5: Post-Processing / A2UI / Untraced Overhead
-    post_process_s: float | None = None
-    if resolved_e2e is not None:
-        accounted = (pre_call_s or 0.0) + llm_reasoning_s + tool_exec_s + synthesis_stream_s
-        post_process_s = round(max(0.0, resolved_e2e - accounted), 3)
-
-    return {
-        "pre_call_s": pre_call_s,
-        "llm_reasoning_s": llm_reasoning_s,
-        "tool_exec_s": tool_exec_s,
-        "synthesis_stream_s": synthesis_stream_s,
-        "post_process_s": post_process_s,
-        "tool_names": tool_names,
-        "parallel_batch_size": parallel_batch_size,
-        "hops": hops,
-    }
+    return round(float(value) * 1000.0, 1)
 
 
 def turn_usage(client: Any, trace_id: str, *, turn: int,
@@ -501,8 +304,7 @@ def turn_usage(client: Any, trace_id: str, *, turn: int,
     if not trace_id:
         return {"turn": turn, "trace_id": "", "error": "no trace id for this turn",
                 **_totals([]), "cost_usd": None, "unattributed": True,
-                "e2e_s": None, "ttfs_s": None, "ttft_s": None,
-                "buckets_s": {}, "reason": "no trace id for this turn"}
+                "latency_ms": None, "reason": "no trace id for this turn"}
 
     last_error = ""
     for attempt in range(max(1, attempts)):
@@ -514,9 +316,6 @@ def turn_usage(client: Any, trace_id: str, *, turn: int,
         else:
             generations = generation_usages(trace)
             signals = signal_metadata(trace)
-            e2e_s = _e2e_s(trace)
-            ttfs_s = _ttfs_s(trace)
-            ttft_s = _ttft_s(trace)
             if not generations and signals.get("deterministic_turn") is True:
                 return {
                     "turn": turn,
@@ -530,10 +329,7 @@ def turn_usage(client: Any, trace_id: str, *, turn: int,
                     "models": [], "unpriced_models": [],
                     "generations": 0,
                     "unattributed": False,
-                    "e2e_s": e2e_s,
-                    "ttfs_s": ttfs_s,
-                    "ttft_s": ttft_s,
-                    "buckets_s": latency_buckets_s(trace, e2e_s=e2e_s, ttft_s=ttft_s),
+                    "latency_ms": _latency_ms(trace),
                     "signals": signals,
                     "reason": None,
                     "error": None,
@@ -545,13 +341,10 @@ def turn_usage(client: Any, trace_id: str, *, turn: int,
                     "trace_id": trace_id,
                     **summary,
                     "unattributed": summary["cost_usd"] is None,
-                    "e2e_s": e2e_s,
-                    "ttfs_s": ttfs_s,
-                    "ttft_s": ttft_s,
-                    "buckets_s": latency_buckets_s(trace, e2e_s=e2e_s, ttft_s=ttft_s),
+                    "latency_ms": _latency_ms(trace),
                     # What the turn's safety nets did, read from the same trace the
                     # price came from: one fetch, two facts.
-                    "signals": signals,
+                    "signals": signal_metadata(trace),
                     "reason": (f"unpriced model(s): {summary['unpriced_models']}"
                                if summary["cost_usd"] is None else None),
                     "error": None,
@@ -562,8 +355,7 @@ def turn_usage(client: Any, trace_id: str, *, turn: int,
 
     return {"turn": turn, "trace_id": trace_id, "error": last_error,
             **_totals([]), "cost_usd": None, "unattributed": True,
-            "e2e_s": None, "ttfs_s": None, "ttft_s": None,
-            "buckets_s": {}, "reason": last_error}
+            "latency_ms": None, "reason": last_error}
 
 
 def scenario_usage(client: Any, output: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -594,12 +386,8 @@ def scenario_usage(client: Any, output: dict[str, Any], **kwargs: Any) -> dict[s
         "generations": sum(int(turn.get("generations") or 0) for turn in turns),
         # Per TURN, not per item: a two-turn scenario has two request durations and the
         # report's distribution is over the turns a reader waited on.
-        "latencies_s": [turn.get("e2e_s") for turn in turns
-                        if isinstance(turn.get("e2e_s"), (int, float))],
-        "ttfs_s": [turn.get("ttfs_s") for turn in turns
-                   if isinstance(turn.get("ttfs_s"), (int, float))],
-        "ttft_s": [turn.get("ttft_s") for turn in turns
-                   if isinstance(turn.get("ttft_s"), (int, float))],
+        "latencies_ms": [turn.get("latency_ms") for turn in turns
+                         if isinstance(turn.get("latency_ms"), (int, float))],
         "models": sorted({model for turn in turns for model in turn.get("models") or []}),
         # The per-turn safety signals, kept per turn: "which turn was corrected" and
         # "was anything corrected" are different questions and the run has to answer the

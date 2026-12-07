@@ -33,7 +33,7 @@ if str(REPO) not in sys.path:
 
 from google.cloud import bigquery  # noqa: E402
 
-from services.agent.routing.admission_context import SERVED_HADM_IDS  # noqa: E402
+from services.agent.ingress.contracts import SERVED_HADM_IDS  # noqa: E402
 from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
 from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE  # noqa: E402
 from services.mcp.tools import (  # noqa: E402

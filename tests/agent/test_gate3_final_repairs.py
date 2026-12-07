@@ -17,14 +17,19 @@ from evaluation.platform.run_evals import gate_verdict
 from services.agent.engine.deterministic import (
     parse_medications,
 )
-from services.agent.engine.gateway import GEMINI_MAX_OUTPUT_TOKENS
-from services.agent.postprocess.answer import medication_narrative, settle_answer
+from services.agent.postprocess.answer import medication_narrative
+from services.agent.postprocess.answer import sanitize_answer_markers
 from services.agent.postprocess.citations import enforce_citations
 
 
 def sanitize_citation_range(answer: str, *, source_total: int) -> str:
-    """The settlement half of `enforce_citations`, as these tests used to call it."""
+    """The settlement half of `enforce_citations`, as these tests used to call it.
+
+    The two functions were merged into one on 2026-10-29; this shim keeps the assertions
+    below written against the bound alone.
+    """
     return enforce_citations(answer, source_total)[0]
+from services.mcp.config import GEMINI_MAX_OUTPUT_TOKENS
 
 
 # --- 1. the extraction allowance fits a sixteen-drug discharge list ------------------
@@ -229,24 +234,10 @@ def _state(answer: str, units: int, **extra) -> dict:
     }
 
 
-def _run_settle(state: dict) -> None:
-    prose = state["messages"][-1].content if state.get("messages") else None
-    settled = settle_answer(
-        prose=prose,
-        deterministic=state.get("deterministic_answer"),
-        tool_calls=state.get("tool_calls") or [],
-        replayed_tool_calls=state.get("replayed_tool_calls") or [],
-    )
-    if settled.prose is not None and state.get("messages"):
-        state["messages"][-1].content = settled.prose
-    if settled.deterministic is not None:
-        state["deterministic_answer"] = settled.deterministic
-
-
 def test_the_settled_prose_loses_its_out_of_range_marker():
     state = _state("The section is empty ^[0].", units=2)
 
-    _run_settle(state)
+    sanitize_answer_markers(state)
 
     assert state["messages"][-1].content == "The section is empty."
 
@@ -255,7 +246,7 @@ def test_a_command_answer_written_in_code_is_sanitized_too():
     """`/meds` writes its own `^[1]`; a thread with no units must not keep it."""
     state = _state("", units=0, deterministic_answer="No list was returned ^[1].")
 
-    _run_settle(state)
+    sanitize_answer_markers(state)
 
     assert state["deterministic_answer"] == "No list was returned."
 
@@ -266,7 +257,7 @@ def test_replayed_units_count_towards_the_range():
                  "response": {"trends": [{"label": "Creatinine"}]}}]
     state = _state("The value fell ^[1].", units=0, replayed_tool_calls=replayed)
 
-    _run_settle(state)
+    sanitize_answer_markers(state)
 
     assert state["messages"][-1].content == "The value fell ^[1]."
 

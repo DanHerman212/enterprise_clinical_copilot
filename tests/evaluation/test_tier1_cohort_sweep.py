@@ -30,10 +30,9 @@ from services.agent.engine import prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
-from services.agent.routing import admission_context as served_admissions
+from services.agent.ingress import contracts as served_admissions
 from services.agent.engine import deterministic
-from services.agent.presentation.a2ui import compose_presentation, predict_payload
-from services.agent.presentation.canvas import compose_risk_canvas
+from services.agent.presentation.a2ui import compose_presentation, compose_risk_canvas, predict_payload
 from services.mcp.retrieval.sections import DISCHARGE_SUMMARY, KNOWN_HEADINGS
 from services.mcp.tools import (
     discharge_medications,

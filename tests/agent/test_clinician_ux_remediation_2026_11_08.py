@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import pytest
 
-from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import prompts
 from services.agent.engine.deterministic import parse_medications
@@ -119,30 +118,30 @@ def test_a_short_section_is_returned_whole():
 
 
 def test_an_elderly_subgroup_is_refused_for_a_patient_under_65():
-    assert comparators._cohort_matches_patient_age(
+    assert deterministic._cohort_matches_patient_age(
         "Elderly patients (age >=65 years)", "", 41) is False
 
 
 def test_the_same_subgroup_is_a_valid_benchmark_for_an_82_year_old():
-    assert comparators._cohort_matches_patient_age(
+    assert deterministic._cohort_matches_patient_age(
         "Elderly patients (age >=65 years)", "", 82) is True
 
 
 def test_a_general_adult_cohort_is_accepted_for_either_age():
     cohort = "1,204 patients treated 2010-2017 at a single institution."
 
-    assert comparators._cohort_matches_patient_age(cohort, "", 41) is True
-    assert comparators._cohort_matches_patient_age(cohort, "", 82) is True
+    assert deterministic._cohort_matches_patient_age(cohort, "", 41) is True
+    assert deterministic._cohort_matches_patient_age(cohort, "", 82) is True
 
 
 def test_an_unknown_age_filters_nothing():
     """A test that guessed would trade a wrong cohort for no cohort at all."""
-    assert comparators._cohort_matches_patient_age(
+    assert deterministic._cohort_matches_patient_age(
         "Elderly patients (age >=65 years)", "", None) is True
 
 
 def test_a_young_adult_cohort_is_refused_for_an_older_patient():
-    assert comparators._cohort_matches_patient_age(
+    assert deterministic._cohort_matches_patient_age(
         "Patients aged 18 to 40 years", "", 78) is False
 
 
@@ -171,7 +170,7 @@ ACDF_ROW = {
     "evidence_tier": "Retrospective Cohort",
 }
 
-ACDF_41 = comparators.ClinicalTarget(
+ACDF_41 = deterministic.ClinicalTarget(
     condition="cervical spondylotic myelopathy",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylotic myelopathy", "anterior cervical discectomy and fusion"),
@@ -179,7 +178,7 @@ ACDF_41 = comparators.ClinicalTarget(
     patient_sex="female",
 )
 
-ACDF_82 = comparators.ClinicalTarget(
+ACDF_82 = deterministic.ClinicalTarget(
     condition="cervical spondylotic myelopathy",
     procedure="anterior cervical discectomy and fusion",
     anchors=("cervical spondylotic myelopathy", "anterior cervical discectomy and fusion"),
@@ -191,7 +190,7 @@ ACDF_82 = comparators.ClinicalTarget(
 @pytest.mark.parametrize("pmid", ["27246481"])
 def test_pmid_27246481_is_rejected_for_a_41_year_old(pmid):
     """The reported case: an elderly-only rate beside a 41-year-old's estimate."""
-    verified, reason = comparators.verify_comparator(
+    verified, reason = deterministic.verify_comparator(
         ACDF_ROW, {pmid: ACDF_ARTICLE}, ACDF_41)
 
     assert verified is None
@@ -199,7 +198,7 @@ def test_pmid_27246481_is_rejected_for_a_41_year_old(pmid):
 
 
 def test_the_same_row_is_verified_for_an_82_year_old():
-    verified, reason = comparators.verify_comparator(
+    verified, reason = deterministic.verify_comparator(
         ACDF_ROW, {"27246481": ACDF_ARTICLE}, ACDF_82)
 
     assert reason == ""
@@ -225,17 +224,17 @@ def test_demographics_are_read_from_the_manifest_first():
     context = "<admission_metadata>\n- age: 41\n- gender: Female\n</admission_metadata>"
     sections = {"brief_hospital_course": "A 78-year-old man was admitted."}
 
-    assert comparators.patient_demographics(context, sections) == (41, "female")
+    assert deterministic.patient_demographics(context, sections) == (41, "female")
 
 
 def test_demographics_fall_back_to_the_note_when_the_manifest_is_absent():
     sections = {"brief_hospital_course": "She is a 41-year-old female with neck pain."}
 
-    assert comparators.patient_demographics("", sections) == (41, "female")
+    assert deterministic.patient_demographics("", sections) == (41, "female")
 
 
 def test_a_chart_that_states_neither_yields_an_unknown_age():
-    assert comparators.patient_demographics("", {"brief_hospital_course": "No age."}) == (
+    assert deterministic.patient_demographics("", {"brief_hospital_course": "No age."}) == (
         None, "")
 
 

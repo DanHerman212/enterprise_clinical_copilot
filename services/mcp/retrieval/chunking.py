@@ -35,7 +35,6 @@ from services.mcp.retrieval.sections import (
     Section,
     parse_note,
     redaction_profile,
-    split_sentence_spans,
 )
 
 # D2 default from the build guide; sections under this are single chunks.
@@ -47,8 +46,8 @@ DEFAULT_MAX_CHARS = 1500
 # text. Change this only together with an index rebuild.
 DEFAULT_PACK_TO = 700
 
-# Narrative/assessment sections and pertinent_results worth indexing. Administrative
-# metadata (name, dates, sex) adds embedding cost without retrieval value.
+# Narrative/assessment sections worth indexing. Metadata (name, dates, sex) adds
+# embedding cost without retrieval value.
 # Single source of truth: the ingest pipeline whitelist, the build scripts, and the
 # serving-side datapoint-id parser all import this tuple.
 #
@@ -158,6 +157,9 @@ if _summary_unknown:  # a summary can only cite sections the index holds
 del _summary_unknown
 
 _PARAGRAPH_RE = re.compile(r"\n\s*\n")
+# Sentence boundary: punctuation + whitespace + capital letter. Deliberately
+# conservative; a run-on that defeats it hits the fixed-width fallback.
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9])")
 
 
 @dataclass(frozen=True)
@@ -350,8 +352,11 @@ def _emit_paragraph(out: list, para: str, base: int, max_chars: int) -> None:
     if len(para) <= max_chars:
         out.append((para, base, base + len(para)))
         return
-    for start, end in split_sentence_spans(para):
-        _emit_fragment(out, para[start:end], base + start, max_chars)
+    cursor = 0
+    for match in _SENTENCE_RE.finditer(para):
+        _emit_fragment(out, para[cursor:match.start()], base + cursor, max_chars)
+        cursor = match.end()
+    _emit_fragment(out, para[cursor:], base + cursor, max_chars)
 
 
 def _emit_fragment(out: list, frag: str, base: int, max_chars: int) -> None:

@@ -17,9 +17,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.engine import gateway  # noqa: E402
 from services.agent.engine import graph  # noqa: E402
 from services.agent.engine import model as model_gateway  # noqa: E402
+from services.mcp.config import (  # noqa: E402
+    GEMINI_MAX_OUTPUT_TOKENS,
+    GEMINI_REASONING_EFFORT,
+)
 from services.mcp.runtime import timeout_chain  # noqa: E402
 
 #: The question's own wall clock, which the retry ladder has to fit inside. Read from the
@@ -28,9 +31,9 @@ ASK_TIMEOUT_SECONDS = timeout_chain().ask
 
 
 def test_the_model_call_has_a_timeout():
-    llm = model_gateway.build_llm(graph.MODEL_ID)
-    assert llm.timeout == model_gateway.MODEL_TIMEOUT_SECONDS
-    assert model_gateway.MODEL_TIMEOUT_SECONDS > 0
+    llm = graph._build_llm(graph.MODEL_ID)
+    assert llm.timeout == graph.MODEL_TIMEOUT_SECONDS
+    assert graph.MODEL_TIMEOUT_SECONDS > 0
 
 
 def test_the_model_bound_nests_inside_the_others():
@@ -39,7 +42,7 @@ def test_the_model_bound_nests_inside_the_others():
     # with nothing structured to report.
     chain = timeout_chain()
     assert chain.model < chain.tool < chain.ask < 120
-    assert model_gateway.MODEL_TIMEOUT_SECONDS == chain.model
+    assert graph.MODEL_TIMEOUT_SECONDS == chain.model
 
 
 def test_the_thinking_parameter_matches_the_pinned_model_family():
@@ -48,9 +51,9 @@ def test_the_thinking_parameter_matches_the_pinned_model_family():
     # the budget in favour of the level. So the pin and the parameter are one decision,
     # and this is what stops them drifting apart — swapping the model without swapping
     # this is a broken call, not a wrong answer.
-    llm = model_gateway.build_llm(graph.MODEL_ID)
+    llm = graph._build_llm(graph.MODEL_ID)
     if "gemini-3" in graph.MODEL_ID or "gemini-4" in graph.MODEL_ID:
-        assert llm.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
+        assert llm.reasoning_effort == GEMINI_REASONING_EFFORT
         assert llm.thinking_budget is None
     else:
         assert llm.thinking_budget
@@ -65,7 +68,7 @@ def test_the_allowance_covers_thinking_it_has_not_done_yet():
     # happened yet. 64 tokens was enough to reproduce the empty answer on both
     # candidates, and a probe at this pin's level spent 269 thinking tokens on one
     # question.
-    assert gateway.GEMINI_MAX_OUTPUT_TOKENS >= 2048
+    assert GEMINI_MAX_OUTPUT_TOKENS >= 2048
 
 
 # --- retries: stated, bounded, and read back off the client -------------------
@@ -89,8 +92,8 @@ def test_the_allowance_covers_thinking_it_has_not_done_yet():
 
 def test_the_retry_ladder_fits_inside_the_ask_deadline():
     ladder = (model_gateway.MODEL_MAX_RETRIES + 1) * model_gateway.MODEL_TIMEOUT_SECONDS
-    assert model_gateway.MODEL_MAX_RETRIES >= 1, (
-        "one SDK retry survives a transient 429/504 without multi-hop retry stacking")
+    assert model_gateway.MODEL_MAX_RETRIES >= 2, (
+        "one retry is not enough to survive a transient 429 or a single 504")
     assert ladder <= ASK_TIMEOUT_SECONDS - 10, (
         f"a {ladder:.0f}s retry ladder has to finish with time to spare inside the "
         f"{ASK_TIMEOUT_SECONDS:.0f}s ask deadline, or the retry is what times the question out"
@@ -102,15 +105,15 @@ def test_the_client_is_built_with_the_retry_bound():
 
     A source check passes on a keyword that is written and then shadowed; the client is
     what the SDK actually uses. `ChatGoogleGenerativeAI` forwards `max_retries` into
-    `HttpRetryOptions.attempts` (total attempts = 1 + retries), so we verify `attempts == 2`.
+    `HttpRetryOptions.attempts` (total attempts = 1 + retries), so we verify `attempts == 3`.
     """
     from langchain_core.messages import HumanMessage
 
     llm = model_gateway.build_llm(graph.MODEL_ID)
 
-    assert llm.max_retries == model_gateway.MODEL_MAX_ATTEMPTS == 2
+    assert llm.max_retries == model_gateway.MODEL_MAX_ATTEMPTS == 3
     req = llm._prepare_request([HumanMessage(content="ping")])
-    assert req["config"].http_options.retry_options.attempts == 2
+    assert req["config"].http_options.retry_options.attempts == 3
 
 
 def test_the_extraction_client_carries_the_same_bound():

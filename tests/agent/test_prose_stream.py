@@ -149,9 +149,17 @@ def test_the_two_prose_sources_are_declared_per_command():
 
 
 def test_no_command_is_a_widget_only_turn_any_more():
-    """Every live command produces narrative prose (always-True `Command.prose` was removed)."""
-    assert len(routing.COMMANDS) == 4
-    assert all(cmd.wire and cmd.tool for cmd in routing.COMMANDS)
+    """`/risk` was the widget-only command: its canvas was the whole answer, so it ran no
+    formatting turn and built no model at all. It was retired on 2026-10-26 after the
+    charter item that found it produced nothing from a blank composer, and every command
+    left writes prose.
+
+    Asserted rather than dropped because the streaming policy is stated in terms of it:
+    a caller asks to be shown prose as it is written, and a command with no prose has
+    nothing to show. The machinery for such a command (`prose=False`,
+    `answer_in_surface`) stays in `deterministic` and `turn` for the day one comes back.
+    """
+    assert [command.wire for command in routing.COMMANDS if not command.prose] == []
 
 
 # --- what a caller that asked for it sees -------------------------------------
@@ -213,6 +221,8 @@ def test_the_literature_synthesis_streams_too():
 
 def test_formatting_turn_falls_back_to_ainvoke_on_first_token_timeout(monkeypatch):
     """If `astream` stalls before emitting its first chunk, fall back once to `ainvoke`."""
+    from services.agent.engine import deterministic
+
     class _StalledStreamLLM:
         def __init__(self) -> None:
             self.used: list[str] = []
@@ -226,16 +236,12 @@ def test_formatting_turn_falls_back_to_ainvoke_on_first_token_timeout(monkeypatc
             self.used.append("ainvoke")
             return AIMessage(content="Recovered via blocking invoke.")
 
-    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(deterministic, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.05)
     llm = _StalledStreamLLM()
     announced: list[str] = []
 
-    def _on_ev(ev: dict) -> None:
-        if ev.get("stage") == stages.STAGE_ANSWER_DELTA:
-            announced.append(ev["text"])
-
-    reply = asyncio.run(model_gateway.streamed_turn(
-        llm, [], _on_ev, immediate=True,
+    reply = asyncio.run(deterministic._formatting_turn(
+        llm, [], config=None, announce=announced.append,
     ))
 
     assert llm.used == ["astream", "ainvoke"]
@@ -244,7 +250,9 @@ def test_formatting_turn_falls_back_to_ainvoke_on_first_token_timeout(monkeypatc
 
 
 def test_formatting_turn_falls_back_on_pre_first_chunk_transport_error():
-    """Pre-first-chunk `ReadTimeout` falls back once to `ainvoke` rather than opening a duplicate stream."""
+    """Pre-first-chunk `ReadTimeout` falls back once to `ainvoke` rather than failing at 63s."""
+    from services.agent.engine import deterministic
+
     class _TransportFailStreamLLM:
         def __init__(self) -> None:
             self.used: list[str] = []
@@ -261,12 +269,8 @@ def test_formatting_turn_falls_back_on_pre_first_chunk_transport_error():
     llm = _TransportFailStreamLLM()
     announced: list[str] = []
 
-    def _on_ev(ev: dict) -> None:
-        if ev.get("stage") == stages.STAGE_ANSWER_DELTA:
-            announced.append(ev["text"])
-
-    reply = asyncio.run(model_gateway.streamed_turn(
-        llm, [], _on_ev, immediate=True,
+    reply = asyncio.run(deterministic._formatting_turn(
+        llm, [], config=None, announce=announced.append,
     ))
 
     assert llm.used == ["astream", "ainvoke"]
@@ -276,6 +280,8 @@ def test_formatting_turn_falls_back_on_pre_first_chunk_transport_error():
 
 def test_formatting_turn_does_not_fall_back_after_emitting_a_chunk():
     """Once chunks have been announced, a mid-stream failure raises without duplicating text."""
+    from services.agent.engine import deterministic
+
     class _MidStreamFailLLM:
         def __init__(self) -> None:
             self.used: list[str] = []
@@ -292,13 +298,9 @@ def test_formatting_turn_does_not_fall_back_after_emitting_a_chunk():
     llm = _MidStreamFailLLM()
     announced: list[str] = []
 
-    def _on_ev(ev: dict) -> None:
-        if ev.get("stage") == stages.STAGE_ANSWER_DELTA:
-            announced.append(ev["text"])
-
     with pytest.raises(TimeoutError):
-        asyncio.run(model_gateway.streamed_turn(
-            llm, [], _on_ev, immediate=True,
+        asyncio.run(deterministic._formatting_turn(
+            llm, [], config=None, announce=announced.append,
         ))
 
     assert llm.used == ["astream"]

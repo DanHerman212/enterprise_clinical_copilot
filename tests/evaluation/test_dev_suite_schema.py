@@ -132,7 +132,7 @@ def test_every_cohort_record_is_one_the_service_serves():
     Measured on 2026-10-20: two ids in the boundary have neither a note nor a feature row,
     and a suite that names one gets a refusal it reads as a model failure.
     """
-    from services.agent.routing.admission_context import SERVED_HADM_IDS
+    from services.agent.ingress.contracts import SERVED_HADM_IDS
 
     served = {str(hadm) for hadm in SERVED_HADM_IDS}
     for name, cohort in (("dev", DEV_HADM_IDS), ("holdout", HOLDOUT_HADM_IDS)):

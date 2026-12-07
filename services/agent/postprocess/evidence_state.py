@@ -7,9 +7,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
+from services.agent.routing import admission_context
 from services.agent.routing import routing
 from services.agent.postprocess import citations
-from shared import labels
 
 _LAB_TOOL = "get_lab_trends"
 _PREDICTION_TOOL = "predict_readmission"
@@ -473,7 +473,7 @@ class SessionEvidenceState:
                         value = factor[key]
                         if key == "value" and isinstance(value, (int, float)) \
                                 and not isinstance(value, bool):
-                            value = labels.clinical_measure(
+                            value = admission_context.clinical_measure(
                                 feature, float(value))
                         shown = "null" if value is None else _escape(value)
                         parts.append(f"{key}={shown}")
@@ -629,49 +629,3 @@ def _item_from_dict(raw: Any) -> EvidenceItem:
         dedup_key=dedup_key,
         citable=dict(citable),
     )
-
-
-def _latest_tool_response(
-    state: Mapping[str, Any],
-    tool_name: str,
-    *,
-    include_replayed: bool = False,
-) -> dict[str, Any] | None:
-    calls = list(state.get("tool_calls") or [])
-    if include_replayed:
-        calls = [*(state.get("replayed_tool_calls") or []), *calls]
-    for call in reversed(calls):
-        if isinstance(call, Mapping) and call.get("name") == tool_name:
-            response = call.get("response")
-            if isinstance(response, dict) and not response.get("error"):
-                return response
-    return None
-
-
-def resolve_settlement_inputs(
-    state: Mapping[str, Any],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Resolve `(labs_for_settlement, prediction_for_settlement)` from turn state."""
-    explicit_labs = state.get("labs")
-    labs = (
-        explicit_labs
-        if isinstance(explicit_labs, dict)
-        else _latest_tool_response(
-            state,
-            _LAB_TOOL,
-            include_replayed=bool(
-                state.get("risk_driver_question") or state.get("driver_question")
-            ),
-        )
-    )
-    explicit_pred = state.get("prediction") or state.get("risk_section_data")
-    if isinstance(explicit_pred, dict):
-        prediction: dict[str, Any] | None = explicit_pred
-    else:
-        found = _latest_tool_response(state, _PREDICTION_TOOL)
-        if found is not None:
-            prediction = found
-        else:
-            pred = getattr(state.get("evidence_state"), "prediction", None)
-            prediction = pred if isinstance(pred, dict) else None
-    return labs, prediction

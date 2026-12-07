@@ -232,7 +232,7 @@ def test_answer_invents_no_risk_factors(risk_command, require_served):
     """
     response = require_served(risk_command)
 
-    from shared.labels import label_for
+    from services.agent.presentation.domain import label_for
 
     reported = {label_for(str(factor["feature"])) for factor in response["top_factors"]}
     shown = {factor["label"] for factor in _risk_widget(risk_command)["factors"]}

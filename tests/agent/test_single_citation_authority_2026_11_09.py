@@ -21,9 +21,7 @@ import inspect
 
 from langchain_core.messages import HumanMessage
 
-from services.agent.engine import comparators
 from services.agent.engine import deterministic
-from services.agent.engine import model as model_turn
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations
 from services.agent.postprocess.guardrail import guard_answer
@@ -123,7 +121,7 @@ def test_a_pool_member_that_was_never_published_is_not_allowed():
 
 
 def test_settlement_keeps_a_fallback_badge_with_no_comparator_rows():
-    """Fallback literature badges survive settlement and resolve to display indices."""
+    """The defect: `comparators == []` and the badges died here, before the guardrail."""
     settled = answer_text.settle_answer(
         prose=PROSE,
         deterministic=None,
@@ -133,8 +131,8 @@ def test_settlement_keeps_a_fallback_badge_with_no_comparator_rows():
         fallback_literature=[ARTICLE, SECOND],
     )
 
-    assert settled.pmid_numbers == {"31893147": 2, "38504222": 3}
-    assert "^[2]" in settled.prose and "^[3]" in settled.prose
+    assert "^[PMID: 31893147]" in settled.prose
+    assert "^[PMID: 38504222]" in settled.prose
     assert [flag for flag in settled.flags if "citation" in flag] == []
 
 
@@ -142,8 +140,8 @@ def test_the_guardrail_keeps_them_too():
     guarded = guard_answer(PROSE, TURN_CALLS, [], state={
         "comparators": [], "fallback_literature": [ARTICLE, SECOND]})
 
-    assert guarded["pmid_numbers"] == {"31893147": 3, "38504222": 4}
-    assert "^[3]" in guarded["answer"] and "^[4]" in guarded["answer"]
+    assert "^[PMID: 31893147]" in guarded["answer"]
+    assert "^[PMID: 38504222]" in guarded["answer"]
     assert [flag for flag in guarded["flags"] if "citation" in flag] == []
 
 
@@ -170,13 +168,11 @@ def test_drawer_and_prose_name_the_same_records():
         comparators=[], fallback_literature=[ARTICLE, SECOND])
     guarded = guard_answer(settled.prose, TURN_CALLS, [], state={
         "comparators": [], "fallback_literature": [ARTICLE, SECOND],
-        "citation_display_map": dict(settled.display),
-        "pmid_numbers": dict(settled.pmid_numbers)})
+        "citation_display_map": dict(settled.display)})
 
     out = a2ui.compose_presentation(
         "/ehr", guarded["answer"], TURN_CALLS, None, "summarize",
-        comparators=[], fallback_literature=[ARTICLE, SECOND],
-        pmid_numbers=guarded["pmid_numbers"])
+        comparators=[], fallback_literature=[ARTICLE, SECOND])
 
     in_drawer = {row["pmid"] for row in out["references"] if row.get("pmid")}
     markers = {int(value) for value in
@@ -198,8 +194,7 @@ def test_a_fallback_record_the_answer_does_not_name_is_not_published():
 
     out = a2ui.compose_presentation(
         "/ehr", settled.prose, TURN_CALLS, None, "summarize",
-        comparators=[], fallback_literature=[ARTICLE, SECOND],
-        pmid_numbers=settled.pmid_numbers)
+        comparators=[], fallback_literature=[ARTICLE, SECOND])
 
     assert {row["pmid"] for row in out["references"] if row.get("pmid")} == {"31893147"}
 
@@ -209,7 +204,7 @@ def test_the_comparator_step_declares_what_it_publishes():
     class _Box:
         pass
 
-    published = comparators.fallback_literature([], [ARTICLE, SECOND])
+    published = deterministic._fallback_literature([], [ARTICLE, SECOND])
     announced = [str(article.get("pmid")) for article in published]
 
     call = {"name": "search_literature", "args": {}, "response": {"returned": 2}}
@@ -247,7 +242,7 @@ class _RecordingLLM:
 def test_the_extraction_call_forbids_thinking_and_forces_json():
     llm = _RecordingLLM('{"condition": "cervical spondylosis"}')
 
-    payload, why = asyncio.run(comparators._structured_reply(
+    payload, why = asyncio.run(deterministic._structured_reply(
         llm, "system", "human", None))
 
     assert payload == {"condition": "cervical spondylosis"}
@@ -263,52 +258,45 @@ def test_the_extraction_call_forbids_thinking_and_forces_json():
 def test_a_capacity_refusal_costs_two_attempts_and_no_more():
     llm = _RecordingLLM("{}", fail_times=99)
 
-    payload, why = asyncio.run(comparators._structured_reply(
+    payload, why = asyncio.run(deterministic._structured_reply(
         llm, "system", "human", None))
 
     assert payload is None
-    assert why == comparators.REPLY_RATE_LIMITED
-    assert len(llm.calls) == comparators.STRUCTURED_MAX_ATTEMPTS == 2
+    assert why == deterministic.REPLY_RATE_LIMITED
+    assert len(llm.calls) == deterministic.STRUCTURED_MAX_ATTEMPTS == 2
 
 
 def test_the_formatting_turn_keeps_its_own_retry_ceiling():
     """The extraction's ceiling is a latency decision and must not shrink the answer's."""
-    assert comparators.STRUCTURED_MAX_ATTEMPTS < comparators.RETRY_MAX_ATTEMPTS
+    assert deterministic.STRUCTURED_MAX_ATTEMPTS < deterministic.RETRY_MAX_ATTEMPTS
 
 
 def test_a_malformed_reply_is_not_retried():
     """Not-JSON is a model answer, not a capacity refusal; asking again buys nothing."""
     llm = _RecordingLLM("I could not find a suitable cohort.")
 
-    payload, why = asyncio.run(comparators._structured_reply(
+    payload, why = asyncio.run(deterministic._structured_reply(
         llm, "system", "human", None))
 
     assert payload is None
-    assert why == comparators.REPLY_NOT_JSON
+    assert why == deterministic.REPLY_NOT_JSON
     assert len(llm.calls) == 1
 
 
 def test_the_structured_params_never_reach_the_formatting_turn():
-    """`comparators._structured_reply` binds `json_mode=True`; formatting never does."""
-    reply_src = inspect.getsource(comparators._structured_reply)
-    assert "json_mode=True" in reply_src
-    fmt_src = (
-        inspect.getsource(deterministic._invoke_formatter)
-        + inspect.getsource(model_turn.ainvoke_with_retry)
-    )
-    assert "json_mode" not in fmt_src
-    assert "response_mime_type" not in fmt_src
+    """`_formatting_turn` must keep its thinking: its prose is what the reader reads."""
+    assert "effort" in deterministic._STRUCTURED_CALL_PARAMS
+    assert "effort" not in inspect.getsource(
+        deterministic._formatting_turn)
 
 
 def test_the_binder_is_optional_for_test_doubles():
-    from services.agent.engine import gateway
-
     class _Bare:
         pass
 
-    profile = gateway.CallProfile(name=gateway.CALL_PROFILE_EXTRACTION, json_mode=True)
-    assert gateway.bind_profile(_Bare(), profile).__class__ is _Bare
-    assert gateway.bind_profile(_RecordingLLM("{}"), profile) is not None
+    assert deterministic._bounded_call(_Bare(), {"thinking_budget": 0}).__class__ is _Bare
+    assert deterministic._bounded_call(
+        _RecordingLLM("{}"), {"response_mime_type": "application/json"}) is not None
 
 
 def test_the_formatter_input_still_carries_the_fallback_block():

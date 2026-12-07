@@ -41,7 +41,7 @@ from services.mcp.tools import (  # noqa: E402
     predict_readmission,
     rag_search_sections,
 )
-from services.agent.engine.tool_executor import presented_for_model  # noqa: E402
+from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
 from shared.labels import driver_question, humanize  # noqa: E402
 
 from evaluation.platform import dev_suite  # noqa: E402
@@ -303,7 +303,7 @@ async def _async_facts() -> dict[int, dict]:
         # so a fact copied out of this sheet is the string the model was given rather than
         # a re-derivation of it.
         risk = await predict_readmission(hadm_id)
-        presented = presented_for_model("predict_readmission", risk)
+        presented = _presented_for_model("predict_readmission", risk)
         facts[hadm_id] = {"meds": meds, "labs": labs, "notes": notes,
                           "risk": risk, "risk_presented": presented}
     return facts

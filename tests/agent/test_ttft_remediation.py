@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 import pytest
 
 from services.agent import turn
-from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn, prompts
+from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn
 from services.agent.ingress import http
 from services.agent.postprocess import answer as answer_text
 from services.agent.routing import admission_context, routing
@@ -37,11 +37,9 @@ def test_record_execution_computes_ttft_pre_llm_and_llm_ttft(caplog):
             outcome="ok",
         )
 
-    assert record["ttfs_s"] == 0.002
-    assert record["pre_llm_s"] == 0.45
-    assert record["ttft_s"] == 2.95
-    assert record["llm_ttft_s"] == 2.5
-    assert record["duration_s"] == 3.4
+    assert record["pre_llm_ms"] == 450
+    assert record["ttft_ms"] == 2950
+    assert record["llm_ttft_ms"] == 2500
     assert set(record) == set(observability.RECORD_FIELDS)
     assert json.loads(caplog.records[0].getMessage()) == record
 
@@ -419,7 +417,6 @@ def test_ehr_starts_formatting_without_waiting_for_predict_readmission(monkeypat
     assert events_log.index("notes_done") < events_log.index("format_started")
     assert events_log.index("format_started") < events_log.index("predict_done")
     assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
-    graph._settle(state, prose=graph.final_text(state))
     assert "24.0%" in graph.final_text(state)
 
 
@@ -559,122 +556,15 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 
 
 def test_stream_first_token_timeout_hardened():
-    """Stream first-token guard is 18s, chunk guard is 25s, and fallback ainvoke bound is 30s."""
+    """Stream first-token guards fail over promptly on dead sockets without clipping healthy turns."""
+    assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 15.0
     assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 18.0
-    assert model_turn.STREAM_CHUNK_TIMEOUT_S == 25.0
-    assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == 30.0
 
 
-def test_stream_first_token_timeout_falls_back_once_to_ainvoke(monkeypatch):
-    """A pre-output first-token timeout falls back directly to `ainvoke` without a second stream."""
+def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):
+    """On `GEMINI_MODEL`, `/ehr` prose routes to `HELPER_MODEL` (`CALL_PROFILE_MINIMAL`); others keep their model."""
+    from services.mcp import config as mcp_config
 
-    class _TimeoutFallbackLLM:
-        def __init__(self) -> None:
-            self.used: list[str] = []
-
-        async def astream(self, _messages):
-            self.used.append("astream")
-            await asyncio.sleep(0.2)
-            yield AIMessageChunk(content="too late")
-
-        async def ainvoke(self, _messages):
-            self.used.append("ainvoke")
-            return AIMessage(content="Recovered via single fallback.")
-
-    monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
-    llm = _TimeoutFallbackLLM()
-    events: list[dict] = []
-    reply = asyncio.run(model_turn.streamed_turn(llm, [], events.append, immediate=True))
-
-    assert llm.used == ["astream", "ainvoke"]
-    assert model_turn.text_of(reply.content) == "Recovered via single fallback."
-    assert [e["text"] for e in events if e["stage"] == stages.STAGE_ANSWER_DELTA] == [
-        "Recovered via single fallback."
-    ]
-
-
-def test_streamed_turn_emit_deltas_false_suppresses_all_answer_deltas(monkeypatch):
-    """`emit_deltas=False` never emits `answer_delta` across immediate, buffered, leftover, or fallback paths."""
-
-    class _ThoughtAndProseLLM:
-        async def astream(self, _messages):
-            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "**Evaluating Labs**\n"}])
-            yield AIMessageChunk(content="First sentence. ")
-            yield AIMessageChunk(content="Second sentence.")
-
-    events_imm: list[dict] = []
-    reply_imm = asyncio.run(
-        model_turn.streamed_turn(_ThoughtAndProseLLM(), [], events_imm.append, immediate=True, emit_deltas=False)
-    )
-    assert model_turn.text_of(reply_imm.content) == "First sentence. Second sentence."
-    assert [e for e in events_imm if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
-    assert [e["label"] for e in events_imm if e.get("stage") == stages.STAGE_REVIEWING] == ["Evaluating Labs"]
-
-    events_buf: list[dict] = []
-    reply_buf = asyncio.run(
-        model_turn.streamed_turn(_ThoughtAndProseLLM(), [], events_buf.append, immediate=False, emit_deltas=False)
-    )
-    assert model_turn.text_of(reply_buf.content) == "First sentence. Second sentence."
-    assert [e for e in events_buf if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
-
-    class _ShortBraceLeftoverLLM:
-        async def astream(self, _messages):
-            yield AIMessageChunk(content="{short}")
-
-    events_leftover: list[dict] = []
-    reply_leftover = asyncio.run(
-        model_turn.streamed_turn(_ShortBraceLeftoverLLM(), [], events_leftover.append, immediate=True, emit_deltas=False)
-    )
-    assert model_turn.text_of(reply_leftover.content) == "{short}"
-    assert [e for e in events_leftover if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
-
-    class _TimeoutFallbackLLM:
-        async def astream(self, _messages):
-            await asyncio.sleep(0.2)
-            yield AIMessageChunk(content="never")
-
-        async def ainvoke(self, _messages):
-            return AIMessage(content="Fallback prose.")
-
-    monkeypatch.setattr(model_turn, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
-    events_fallback: list[dict] = []
-    reply_fallback = asyncio.run(
-        model_turn.streamed_turn(_TimeoutFallbackLLM(), [], events_fallback.append, immediate=True, emit_deltas=False)
-    )
-    assert model_turn.text_of(reply_fallback.content) == "Fallback prose."
-    assert [e for e in events_fallback if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
-
-
-def test_thought_headline_extractor_supports_headings_80_chars_clinical_words_and_120_char_fallback():
-    """Headlines accept 4-80 chars, ##/### headings, clinical words, and 120-char plain-thought fallback."""
-    long_clinical = "Reviewing Anticoagulation Therapy and Renal Dosing Adjustments Over Stay"
-    assert 60 < len(long_clinical) <= 80
-
-    extractor = model_turn.ThoughtHeadlineExtractor()
-    assert extractor.feed(f"**{long_clinical}**\n") == [long_clinical]
-    assert extractor.feed("## Checking ACC/AHA Guidelines\nDetails.\n") == ["Checking ACC/AHA Guidelines"]
-    assert extractor.feed("### Evaluating Organ System Function\nDetails.\n") == ["Evaluating Organ System Function"]
-    assert extractor.feed("**Applying Rule-Out Criteria**\n") == ["Applying Rule-Out Criteria"]
-    assert extractor.feed("**Analyzing Prompt Instructions**\n") == []
-
-    class _PlainThoughtsNoHeadlineLLM:
-        async def astream(self, _messages):
-            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "x" * 70}])
-            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "y" * 70}])
-            yield AIMessageChunk(content=[{"type": "thinking", "thinking": "z" * 70}])
-            yield AIMessageChunk(content="Final answer.")
-
-    events: list[dict] = []
-    reply = asyncio.run(
-        model_turn.streamed_turn(_PlainThoughtsNoHeadlineLLM(), [], events.append, immediate=True)
-    )
-    assert model_turn.text_of(reply.content) == "Final answer."
-    review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
-    assert review_labels == ["Analyzing Clinical Evidence"]
-
-
-def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch):
-    """On `GEMINI_MODEL`, `/ehr`, `/labs`, and `/meds` route to `FAST_COMMAND_MODEL` (`CALL_PROFILE_ZERO`); `/pubmed` keeps `GEMINI_MODEL`."""
     seen: dict[str, Any] = {}
 
     def _build(model, **kwargs):
@@ -683,10 +573,10 @@ def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch)
         return object()
 
     monkeypatch.setattr(model_turn, "build_llm", _build)
-    deterministic._formatting_client(routing.command_for("summarize"), gateway.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("summarize"), mcp_config.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.FAST_COMMAND_MODEL,
-        "call_profile": gateway.CALL_PROFILE_ZERO,
+        "model": mcp_config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
     seen.clear()
@@ -697,23 +587,16 @@ def test_ehr_command_routes_fast_commands_to_25_flash_zero_thinking(monkeypatch)
     }
 
     seen.clear()
-    deterministic._formatting_client(routing.command_for("labs"), gateway.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("labs"), mcp_config.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.FAST_COMMAND_MODEL,
-        "call_profile": gateway.CALL_PROFILE_ZERO,
+        "model": mcp_config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
     seen.clear()
-    deterministic._formatting_client(routing.command_for("meds"), gateway.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("literature"), mcp_config.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.FAST_COMMAND_MODEL,
-        "call_profile": gateway.CALL_PROFILE_ZERO,
-    }
-
-    seen.clear()
-    deterministic._formatting_client(routing.command_for("literature"), gateway.GEMINI_MODEL)
-    assert seen == {
-        "model": gateway.GEMINI_MODEL,
+        "model": mcp_config.GEMINI_MODEL,
         "call_profile": gateway.CALL_PROFILE_LOW,
     }
 
@@ -762,12 +645,11 @@ def test_ehr_late_predict_result_does_not_overwrite_reviewing_stage(monkeypatch)
     ]
     assert late_predict_results == []
     assert [c["name"] for c in state["tool_calls"]] == ["rag_search_sections", "predict_readmission"]
-    graph._settle(state, prose=graph.final_text(state))
     assert "24.0%" in graph.final_text(state)
 
 
 def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypatch):
-    """`record_turn_timing` stamps timing metadata and numeric `ttfs_s`/`ttft_s` scores best-effort."""
+    """`record_turn_timing` stamps timing metadata and numeric `ttft_ms` score best-effort."""
 
     class _FakeSpan:
         def __init__(self, *, fail_update: bool = False, fail_score: bool = False):
@@ -787,64 +669,60 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
                 raise RuntimeError("score_trace failed")
             self.score_calls.append(kwargs)
 
-    # Streaming turn with ttfs_s & ttft_s present stamps metadata and both NUMERIC scores
+    # Streaming turn with ttft_ms present stamps both metadata and NUMERIC score
     span = _FakeSpan()
     observability.record_turn_timing(
-        ttfs_s=0.015,
-        ttft_s=2.45,
-        pre_llm_s=0.65,
-        llm_ttft_s=1.8,
-        duration_s=4.1,
+        ttft_ms=2450,
+        pre_llm_ms=650,
+        llm_ttft_ms=1800,
+        duration_ms=4100,
         trace_id="lf-trace-1",
         span=span,
     )
     assert span.metadata_calls == [{
-        "ttfs_s": 0.015,
+        "ttft_ms": 2450,
         "ttft_s": 2.45,
-        "pre_llm_s": 0.65,
-        "llm_ttft_s": 1.8,
-        "duration_s": 4.1,
+        "pre_llm_ms": 650,
+        "llm_ttft_ms": 1800,
+        "duration_ms": 4100,
     }]
-    assert span.score_calls == [
-        {"name": "ttfs_s", "value": 0.015, "data_type": "NUMERIC"},
-        {"name": "ttft_s", "value": 2.45, "data_type": "NUMERIC"},
-    ]
+    assert span.score_calls == [{
+        "name": "ttft_s",
+        "value": 2.45,
+        "data_type": "NUMERIC",
+    }]
 
-    # Non-streaming or timed-out turn (ttft_s=None) stamps metadata and skips ttft_s score
+    # Non-streaming or timed-out turn (ttft_ms=None) stamps metadata without scoring ttft_s
     no_ttft_span = _FakeSpan()
     observability.record_turn_timing(
-        ttfs_s=0.02,
-        ttft_s=None,
-        pre_llm_s=0.7,
-        llm_ttft_s=None,
-        duration_s=5.2,
+        ttft_ms=None,
+        pre_llm_ms=700,
+        llm_ttft_ms=None,
+        duration_ms=5200,
         trace_id="lf-trace-2",
         span=no_ttft_span,
     )
     assert no_ttft_span.metadata_calls == [{
-        "ttfs_s": 0.02,
+        "ttft_ms": None,
         "ttft_s": None,
-        "pre_llm_s": 0.7,
-        "llm_ttft_s": None,
-        "duration_s": 5.2,
+        "pre_llm_ms": 700,
+        "llm_ttft_ms": None,
+        "duration_ms": 5200,
     }]
-    assert no_ttft_span.score_calls == [
-        {"name": "ttfs_s", "value": 0.02, "data_type": "NUMERIC"},
-    ]
+    assert no_ttft_span.score_calls == []
 
     # Rule 1 sink invariant: span update / score_trace exceptions never raise
     broken_span = _FakeSpan(fail_update=True, fail_score=True)
     observability.record_turn_timing(
-        ttfs_s=0.01,
-        ttft_s=1.234,
-        pre_llm_s=0.2,
-        llm_ttft_s=1.034,
-        duration_s=1.5,
+        ttft_ms=1234,
+        pre_llm_ms=200,
+        llm_ttft_ms=1034,
+        duration_ms=1500,
         trace_id="lf-trace-3",
         span=broken_span,
     )
 
-    # StageLog.record forwards computed ttfs_s / ttft_s / pre_llm_s / llm_ttft_s / duration_s
+    # StageLog.record forwards computed ttft_ms / pre_llm_ms / llm_ttft_ms / duration_ms
     captured: list[dict[str, Any]] = []
     monkeypatch.setattr(
         observability,
@@ -860,11 +738,10 @@ def test_record_turn_timing_stamps_langfuse_metadata_and_numeric_score(monkeypat
     record = log.record("t-1", "/ehr", "ok", langfuse_trace_id="lf-trace-4")
     assert len(captured) == 1
     assert captured[0] == {
-        "ttfs_s": 0.0,
-        "ttft_s": 2.1,
-        "pre_llm_s": 0.5,
-        "llm_ttft_s": 1.6,
-        "duration_s": record["duration_s"],
+        "ttft_ms": 2100,
+        "pre_llm_ms": 500,
+        "llm_ttft_ms": 1600,
+        "duration_ms": record["duration_ms"],
         "trace_id": "lf-trace-4",
     }
 
@@ -978,238 +855,4 @@ def test_meds_bounded_ainvoke_fails_over_on_12s_timeout():
     deltas = [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA]
     assert deltas == [state["deterministic_answer"]]
     assert "Aspirin" in state["deterministic_answer"]
-
-
-def test_hydrogen_gateway_client_config_for_commands_extraction_and_freetext():
-    """Hydrogen keeps native sampling (`temperature=None`) and `include_thoughts=True` on served turns, while extraction pins `temperature=0` and disables thoughts."""
-    cmd_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_LOW)
-    cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
-    assert cmd_inner.temperature is None
-    assert cmd_inner.include_thoughts is True
-    assert cmd_inner.thinking_level == "low"
-
-    ext_llm = model_turn.build_extraction_llm(
-        "gemini-4-hydrogen", call_profile=gateway.CALL_PROFILE_EXTRACTION,
-    )
-    ext_inner = getattr(ext_llm, "_primary", ext_llm)
-    assert ext_inner.temperature == 0
-    assert ext_inner.include_thoughts is False
-    assert ext_inner.thinking_level == "low"
-    assert ext_inner.response_mime_type == "application/json"
-
-    ft_llm = model_turn.build_llm("gemini-4-hydrogen", call_profile=model_turn.CALL_PROFILE_DEFAULT)
-    ft_inner = getattr(ft_llm, "_primary", ft_llm)
-    assert ft_inner.temperature is None
-    assert ft_inner.include_thoughts is True
-    assert ft_inner.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
-
-
-def test_fast_command_model_wire_config():
-    """`gemini-2.5-flash` binds us-east1, temperature=0, thinking_budget=0, and zero thinking_level."""
-    cmd_llm = model_turn.build_llm(
-        gateway.FAST_COMMAND_MODEL, call_profile=gateway.CALL_PROFILE_ZERO,
-    )
-    cmd_inner = getattr(cmd_llm, "_primary", cmd_llm)
-    assert cmd_inner.location == "us-east1"
-    assert cmd_inner.temperature == 0
-    assert cmd_inner.thinking_budget == 0
-    assert cmd_inner.thinking_level is None
-
-    ext_llm = model_turn.build_extraction_llm(
-        gateway.FAST_COMMAND_MODEL, call_profile=gateway.CALL_PROFILE_EXTRACTION,
-    )
-    ext_inner = getattr(ext_llm, "_primary", ext_llm)
-    assert ext_inner.location == "us-east1"
-    assert ext_inner.temperature == 0
-    assert ext_inner.thinking_budget == 0
-    assert ext_inner.thinking_level is None
-    assert ext_inner.response_mime_type == "application/json"
-
-
-def test_literature_target_input_trims_to_high_signal_sections():
-    """Call #2 omits meds/instructions/HPI noise, caps hospital course, and preserves unstructured fallback."""
-    rich = {
-        "discharge_diagnosis": "Acute systolic heart failure",
-        "major_procedure": "Right heart catheterization",
-        "brief_hospital_course": "x" * 1200,
-        "discharge_medications": "Furosemide 40 mg daily " * 100,
-        "discharge_instructions": "Weigh daily " * 100,
-        "followup_instructions": "Cardiology in 1 week " * 100,
-        "history_of_present_illness": "Long HPI narrative " * 100,
-    }
-    rendered = prompts.literature_target_input(rich)
-    assert "<discharge_diagnosis>" in rendered
-    assert "<major_procedure>" in rendered
-    assert "<brief_hospital_course>" in rendered
-    assert "x" * 601 not in rendered
-    for noisy in ("discharge_medications", "discharge_instructions", "followup_instructions", "history_of_present_illness"):
-        assert noisy not in rendered
-
-    unstructured = {"discharge_summary": "y" * 2500}
-    fallback_rendered = prompts.literature_target_input(unstructured)
-    assert "<discharge_summary>" in fallback_rendered
-    assert "y" * 1201 not in fallback_rendered
-
-
-def test_comparators_bounded_records_langfuse_spans_on_completion_and_timeout(monkeypatch):
-    """`_comparators_bounded` emits and updates a Langfuse `comparators.pipeline` span on completion and timeout."""
-    import contextlib
-
-    recorded_spans: list[tuple[str, list[dict[str, Any]]]] = []
-
-    @contextlib.contextmanager
-    def _fake_observation(name, **_kw):
-        updates: list[dict[str, Any]] = []
-        recorded_spans.append((name, updates))
-
-        class _Span:
-            def update(self, *, metadata=None, **_kwargs):
-                if metadata:
-                    updates.append(dict(metadata))
-
-        yield _Span()
-
-    monkeypatch.setattr(observability, "observation", _fake_observation)
-
-    def _run():
-        return deterministic._CommandRun(
-            toolbox=None,
-            command=routing.command_for("summarize"),
-            hadm_id=90000015,
-            topic=None,
-            question="/ehr",
-            model=gateway.GEMINI_MODEL,
-            on_event=None,
-            callbacks=None,
-            replayed_calls=[],
-            extraction_llm=None,
-            admission_context="",
-            evidence_state=None,
-            replay_positions=0,
-            prior_session_block="",
-            enc_type="inpatient",
-            streams=False,
-            stream_model=False,
-        )
-
-    async def _fast_comp(*_a, **_kw):
-        return [{"pmid": "123"}], {"condition": "TKA"}, [], [], routing.OUTCOME_VERIFIED, []
-
-    monkeypatch.setattr(deterministic, "_readmission_comparators", _fast_comp)
-    asyncio.run(deterministic._comparators_bounded(_run()))
-    assert recorded_spans[-1][0] == "comparators.pipeline"
-    assert recorded_spans[-1][1][-1] == {"outcome": routing.OUTCOME_VERIFIED, "rows": 1, "timed_out": False}
-
-    async def _slow_comp(*_a, **_kw):
-        await asyncio.sleep(0.2)
-        return [], None, [], [], routing.OUTCOME_VERIFIED_EMPTY, []
-
-    monkeypatch.setattr(deterministic, "_readmission_comparators", _slow_comp)
-    monkeypatch.setattr(deterministic, "COMPARATOR_BUDGET_S", 0.02)
-    rows, _p, _c, _passes, outcome, _fb = asyncio.run(deterministic._comparators_bounded(_run()))
-    assert rows == []
-    assert outcome == routing.OUTCOME_EXTRACTION_DEGRADED
-    assert recorded_spans[-1][0] == "comparators.pipeline"
-    assert recorded_spans[-1][1][-1]["timed_out"] is True
-
-
-def test_tool_bound_followup_streams_prose_live_when_evidence_held(monkeypatch):
-    """When tools remain bound on a follow-up with session evidence, prose streams live (`immediate=True`)."""
-    recorded_immediate: list[bool] = []
-
-    class _ToolBoundFollowupLLM:
-        def bind_tools(self, *_a, **_kw):
-            return self
-
-        async def astream(self, _messages):
-            yield AIMessageChunk(content="Potassium ")
-            yield AIMessageChunk(content="was normal.")
-
-    class _FakeTool:
-        name = "get_lab_trends"
-        description = "Get lab trends"
-        input_schema = {"type": "object", "properties": {}}
-
-    class _Box:
-        _tools = {"get_lab_trends": _FakeTool()}
-
-    async def _spy_streamed_turn(llm, msgs, on_event, *, immediate: bool = False):
-        recorded_immediate.append(immediate)
-        return await model_turn.streamed_turn(llm, msgs, on_event, immediate=immediate)
-
-    monkeypatch.setattr(model_turn, "build_llm", lambda *_a, **_kw: _ToolBoundFollowupLLM())
-    monkeypatch.setattr(graph, "_streamed_turn", _spy_streamed_turn)
-
-    events: list[dict] = []
-    cfg = graph.GraphConfig(
-        model="test-model",
-        prose_stream=True,
-        on_event=events.append,
-        follow_up_declared=True,
-        question="What was the potassium?",
-    )
-    compiled = graph.build_graph(_Box(), cfg)
-    state = {
-        "messages": [HumanMessage(content="What was the potassium?")],
-        "hadm_id": 90000015,
-        "tool_calls": [],
-        "replayed_tool_calls": [{"name": "get_lab_trends", "arguments": {}, "response": {"returned": 1}}],
-        "tool_attempts": 0,
-        "retrieval_demanded": False,
-        "allowed_tools": cfg.allowed_tools,
-        "question": cfg.question,
-    }
-    asyncio.run(compiled.ainvoke(state))
-    assert recorded_immediate == [True]
-    assert [e["text"] for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == [
-        "Potassium ",
-        "was normal.",
-    ]
-
-
-def test_build_graph_uses_unified_chat_model_for_tool_signature_compatibility(monkeypatch):
-    """All free-text hops stay on the same model family (`GEMINI_MODEL`, `CALL_PROFILE_LOW`) so `thought_signature` stays valid across multi-hop tool calls."""
-    built: list[tuple[str, str | None]] = []
-
-    class _StubModel:
-        def __init__(self, role: str) -> None:
-            self.role = role
-
-        def bind_tools(self, *_a, **_kw):
-            return self
-
-    class _FakeTool:
-        name = "rag_search_sections"
-        description = "Search discharge sections"
-        input_schema = {"type": "object", "properties": {}}
-
-    class _Box:
-        _tools = {"rag_search_sections": _FakeTool()}
-
-    def _build(model_name: str, *, call_profile: str | None = None, **_kw):
-        built.append((model_name, call_profile))
-        return _StubModel(model_name)
-
-    monkeypatch.setattr(model_turn, "build_llm", _build)
-    cfg = graph.GraphConfig(model=gateway.GEMINI_MODEL, question="Why was the patient admitted?")
-    allowed = frozenset({"rag_search_sections"})
-
-    graph.build_graph(_Box(), cfg)
-    assert built == [
-        (gateway.GEMINI_MODEL, gateway.CALL_PROFILE_LOW),
-    ]
-
-    pre_tool_state = {"tool_calls": [], "retrieval_demanded": False, "replayed_tool_calls": []}
-    assert graph._is_pre_tool_hop(pre_tool_state, cfg, allowed) is True
-
-    demanded_state = {"tool_calls": [], "retrieval_demanded": True, "replayed_tool_calls": []}
-    assert graph._is_pre_tool_hop(demanded_state, cfg, allowed) is True
-
-    post_tool_state = {
-        "tool_calls": [{"name": "rag_search_sections", "response": {"returned": 1, "passages": [{"id": "p1"}]}}],
-        "retrieval_demanded": False,
-        "replayed_tool_calls": [],
-    }
-    assert graph._is_pre_tool_hop(post_tool_state, cfg, allowed) is False
-
 

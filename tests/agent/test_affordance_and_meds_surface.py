@@ -77,15 +77,14 @@ MEDS_CALL = {
 
 def test_a_free_text_medication_answer_resolves_citations_from_its_passages():
     """The passages are the evidence, so the source card can point at them."""
-    from services.agent.postprocess import citations
     from services.agent.presentation import a2ui
 
     merged = a2ui.rag_payload([MEDS_CALL])
     assert merged["passages"][0]["id"] == "n_discharge_medications_1"
 
     answer = "Oxycodone SR 20 mg is listed on discharge ^[1]."
-    compacted, display_map = citations.compact_display_numbers(citations.normalise_carets(answer))
-    sources = a2ui.resolve_sources(compacted, display_map, merged, ())
+    sources = a2ui.resolve_sources(
+        a2ui.renumber_citations(answer), a2ui.citation_remap(answer), merged, ())
 
     assert len(sources) == 1
     assert "oxycodone" in sources[0]["text"].lower()

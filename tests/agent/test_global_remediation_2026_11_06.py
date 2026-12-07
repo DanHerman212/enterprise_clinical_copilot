@@ -207,20 +207,32 @@ class _AdmittedTool:
                     "required": ["hadm_id"]}
 
 
-def test_the_model_schema_strips_hadm_id_without_additional_properties():
-    """`additionalProperties` is not in the SDK Schema message, so `_model_schema` omits it
-    and strips `hadm_id` from both empty-after-strip and multi-arg schemas."""
+def test_the_model_schema_can_carry_a_closed_object(monkeypatch):
+    """The capability, and the reason it is behind a flag.
+
+    `additionalProperties` is not in the SDK's Schema message, so whether Gemini accepts
+    it is one live call away. The decision this test protects is that the flag closes
+    EVERY branch — including the tool left with no properties, which is the one the model
+    reads for `discharge_medications`.
+    """
+    monkeypatch.setattr(mcp_client, "_CLOSE_MODEL_SCHEMA", True)
+    monkeypatch.setattr(mcp_client, "_ALLOWED_SCHEMA_KEYS",
+                        mcp_client._ALLOWED_SCHEMA_KEYS | {"additionalProperties"})
+
     empty = mcp_client._model_schema("discharge_medications", _AdmittedTool.input_schema)
     partial = mcp_client._model_schema("get_lab_trends", {
         "type": "object",
         "properties": {"hadm_id": {"type": "integer"}, "analyte": {"type": "string"}},
-        "additionalProperties": False,
     })
 
-    assert empty == {"type": "object", "properties": {}}
-    assert "additionalProperties" not in partial
+    assert empty == {"type": "object", "properties": {}, "additionalProperties": False}
+    assert partial["additionalProperties"] is False
     assert "hadm_id" not in partial["properties"]
-    assert "analyte" in partial["properties"]
+
+
+def test_the_flag_is_off_until_the_live_call_is_made():
+    """Sending a keyword the SDK cannot carry would 400 every bound tool at once."""
+    assert mcp_client._CLOSE_MODEL_SCHEMA is False
 
 
 def test_the_hub_forbids_writing_the_admission_even_as_null():

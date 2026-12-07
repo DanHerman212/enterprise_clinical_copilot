@@ -18,7 +18,6 @@ COPY services/mcp/dependencies/ ./services/mcp/dependencies/
 COPY services/mcp/retrieval/__init__.py services/mcp/retrieval/chunking.py \
      services/mcp/retrieval/embed.py services/mcp/retrieval/sections.py \
      ./services/mcp/retrieval/
-COPY shared/ ./shared/
 
 USER 1000
 EXPOSE 8080

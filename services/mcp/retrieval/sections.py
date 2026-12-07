@@ -52,7 +52,6 @@ drag either one in.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 # --- canonical section names -------------------------------------------------
@@ -137,13 +136,13 @@ SUMMARY_SECTIONS = (
 # Instructions" and "followup instructions" both land on FOLLOWUP_INSTRUCTIONS.
 KNOWN_HEADINGS: dict[str, tuple[str, ...]] = {
     NAME: ("Name",),
-    UNIT_NO: ("Unit No", "Medical Record Number", "MRN"),
-    ADMISSION_DATE: ("Admission Date", "Date of Admission"),
-    DISCHARGE_DATE: ("Discharge Date", "Date of Discharge"),
-    DATE_OF_BIRTH: ("Date of Birth", "DOB"),
+    UNIT_NO: ("Unit No",),
+    ADMISSION_DATE: ("Admission Date",),
+    DISCHARGE_DATE: ("Discharge Date",),
+    DATE_OF_BIRTH: ("Date of Birth",),
     SEX: ("Sex",),
     SERVICE: ("Service",),
-    ALLERGIES: ("Allergies", "Allergy", "Allergies to"),
+    ALLERGIES: ("Allergies",),
     ATTENDING: ("Attending", "Attending Physician"),
     CHIEF_COMPLAINT: (
         "Chief Complaint",
@@ -438,7 +437,7 @@ KNOWN_HEADINGS: dict[str, tuple[str, ...]] = {
 # The first character must be a letter, which excludes numbered list items
 # ("1. Diabetes: controlled") without needing a special case.
 _HEADING_RE = re.compile(
-    r"^[ \t]*([A-Za-z][A-Za-z0-9 /&'\-.]{1,60}?)[ \t]*:",
+    r"^[ \t]*([A-Za-z][A-Za-z0-9 /&'\-]{1,60}?)[ \t]*:",
     re.MULTILINE,
 )
 
@@ -542,27 +541,15 @@ class ParsedNote:
         return any(s.name == name for s in self.sections)
 
 
-def parse_note(
-    text: str,
-    *,
-    extra_headings: Mapping[str, Sequence[str]] | None = None,
-) -> ParsedNote:
+def parse_note(text: str) -> ParsedNote:
     """Split a discharge note into its named sections.
 
-    Only headings in KNOWN_HEADINGS (plus optional `extra_headings`) split the
-    text. Heading-shaped lines that are not recognised are collected into
-    `unknown_headings` and left inside the body of the section that contains
-    them.
+    Only headings in KNOWN_HEADINGS split the text. Heading-shaped lines that
+    are not recognised are collected into `unknown_headings` and left inside the
+    body of the section that contains them.
     """
     if not text:
         return ParsedNote(sections=(), unknown_headings=(), coverage=0.0, length=0)
-
-    lookup = _HEADING_LOOKUP
-    if extra_headings:
-        lookup = dict(_HEADING_LOOKUP)
-        for canonical, headings in extra_headings.items():
-            for heading in headings:
-                lookup.setdefault(_normalise_heading(heading), canonical)
 
     # Fold line endings first so that offsets and the "^" anchor agree.
     normalised = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -572,7 +559,7 @@ def parse_note(
     seen_spans: list[tuple[int, int]] = []
     for match in _HEADING_RE.finditer(normalised):
         raw = match.group(1).strip()
-        canonical = lookup.get(_normalise_heading(raw))
+        canonical = _HEADING_LOOKUP.get(_normalise_heading(raw))
         if canonical is None:
             unknown.append(raw)
         else:
@@ -593,7 +580,7 @@ def parse_note(
         raw = match.group(1).strip()
         if raw != raw.upper():
             continue
-        canonical = lookup.get(_normalise_heading(raw))
+        canonical = _HEADING_LOOKUP.get(_normalise_heading(raw))
         if canonical is None:
             continue
         known.append((match, canonical))
@@ -673,80 +660,3 @@ def redaction_profile(text: str) -> RedactionProfile:
         placeholders=placeholders,
         informative_chars=informative,
     )
-
-
-_ABBREVIATIONS: frozenset[str] = frozenset({
-    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.",
-    "p.o.", "p.r.n.", "b.i.d.", "t.i.d.", "q.i.d.", "q.d.", "i.v.", "i.m.", "s.c.",
-    "q.h.", "q.12h.", "q.8h.", "q.6h.", "q.4h.", "q.24h.", "q.48h.",
-    "e.g.", "i.e.", "vs.", "approx.", "no.", "fig.", "ref.",
-})
-_ABBREV_TAIL_RE = re.compile(r"([A-Za-z](?:[A-Za-z0-9.]*[A-Za-z0-9])?)\.$")
-_DOTTED_INITIALISM_RE = re.compile(r"(?:[A-Za-z]\.)+")
-_ET_AL_RE = re.compile(r"\bet\s+al\.$", re.IGNORECASE)
-
-
-def _looks_like_abbreviation(text: str, stop: int) -> bool:
-    """Whether the token ending at `stop` is an abbreviation rather than a sentence end."""
-    tail = text[:stop + 1]
-    if _ET_AL_RE.search(tail):
-        return True
-    match = _ABBREV_TAIL_RE.search(tail)
-    if not match:
-        return False
-    token = match.group(1)
-    if len(token) == 1 and token.isalpha():
-        return True
-    dotted = f"{token.lower()}."
-    return dotted in _ABBREVIATIONS or bool(_DOTTED_INITIALISM_RE.fullmatch(dotted))
-
-
-def split_sentence_spans(text: str) -> list[tuple[int, int]]:
-    """Return `(start, end)` spans for sentences without breaking decimals or abbreviations."""
-    if not text:
-        return []
-    spans: list[tuple[int, int]] = []
-    start = 0
-    index = 0
-    length = len(text)
-    while index < length:
-        char = text[index]
-        if char not in ".!?":
-            index += 1
-            continue
-        if char == "." and 0 < index < length - 1 \
-                and text[index - 1].isdigit() and text[index + 1].isdigit():
-            index += 1
-            continue
-        following = index + 1
-        while following < length and text[following] in " \t\n":
-            following += 1
-        if following >= length:
-            break
-        if not (text[following].isupper() or text[following].isdigit()
-                or text[following] in "\"*'"):
-            index += 1
-            continue
-        if char == "." and _looks_like_abbreviation(text, index):
-            index += 1
-            continue
-        segment = text[start:index + 1]
-        if segment.strip():
-            leading = len(segment) - len(segment.lstrip())
-            trailing = len(segment) - len(segment.rstrip())
-            spans.append((start + leading, index + 1 - trailing))
-        start = following
-        index = following
-    tail = text[start:]
-    if tail.strip():
-        leading = len(tail) - len(tail.lstrip())
-        trailing = len(tail) - len(tail.rstrip())
-        spans.append((start + leading, length - trailing))
-    return spans
-
-
-def split_sentences(text: str) -> list[str]:
-    """Split text into sentences without breaking decimals, initials, or clinical abbreviations."""
-    if not text:
-        return []
-    return [text[start:end] for start, end in split_sentence_spans(text)]

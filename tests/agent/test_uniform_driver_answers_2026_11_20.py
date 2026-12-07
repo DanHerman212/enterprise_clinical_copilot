@@ -18,7 +18,7 @@ from __future__ import annotations
 import pytest
 
 from services.agent.engine import prompts
-from services.agent.engine.tool_executor import presented_factor as _presented_factor, presented_for_model as _presented_for_model
+from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import (
     normalise_factor_values,

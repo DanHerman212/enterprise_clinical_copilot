@@ -39,7 +39,7 @@ if str(REPO) not in sys.path:
 
 from shared.labels import driver_question, humanize  # noqa: E402
 from services.agent.postprocess import followups
-from services.agent.engine.tool_executor import presented_for_model  # noqa: E402
+from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
 from services.agent.routing import routing  # noqa: E402
 from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
 from evaluation.platform import dev_suite  # noqa: E402
@@ -84,14 +84,14 @@ def _call(name: str, response: dict[str, Any]) -> dict[str, Any]:
 async def _presented_risk(hadm_id: int) -> dict[str, Any]:
     """The estimate as the turn's record holds it, not as the tool returned it.
 
-    The engine projects every tool response through `presented_for_model` before it
+    The engine projects every tool response through `_presented_for_model` before it
     stores the call, so the record names each driver by its humanised label rather than
     by the model's column key. A state built from the raw payload is a state the service
     never holds: `monocytes_min` there reached the selector as a chip reading "lowest
     monocyte count" where the live row reads "Lowest Monocyte Count".
     """
     payload = await predict_readmission(hadm_id)
-    return presented_for_model("predict_readmission", payload)
+    return _presented_for_model("predict_readmission", payload)
 
 
 async def _ehr_state(hadm_id: int) -> dict[str, Any]:

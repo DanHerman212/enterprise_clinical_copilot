@@ -241,8 +241,23 @@ def is_blocked(message: Any) -> bool:
     return prompt_block_reason(message) is not None
 
 
+def is_filtered_reason(reason: Any) -> bool:
+    """Whether one reason token means the provider withheld the reply.
+
+    The string form of the rule, for callers that hold a reason rather than a message —
+    `postprocess.answer.reply_withheld` is one, and it is handed the token across a layer
+    boundary that already exists.
+    """
+    return map_token(reason) == FILTERED
+
+
 def is_withheld_reason(reason: Any) -> bool:
-    """Whether one reason token means a filter took a reply away, specifically."""
+    """Whether one reason token means a filter took a reply away, specifically.
+
+    Narrower than `is_filtered_reason`: every withholding is a refusal and not every
+    refusal is a withholding. `postprocess/answer.py` asks this one, because the sentence it
+    chooses names the filter as the mechanism.
+    """
     return _token(reason) in WITHHELD_TOKENS
 
 
@@ -259,6 +274,10 @@ class TurnOutcome:
     blocked: bool
     blocked_categories: tuple[str, ...]
     native_reason: str | None
+
+    @property
+    def stop(self) -> bool:
+        return self.outcome == STOP
 
     @property
     def truncated(self) -> bool:

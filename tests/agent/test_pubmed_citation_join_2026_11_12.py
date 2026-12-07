@@ -201,8 +201,7 @@ def _serve(bare: bool) -> dict:
         replayed_tool_calls=[SECTIONS], command="literature")
     return a2ui.compose_presentation(
         "pubmed cervical spondylosis", settled.prose, [PUBMED_CALL],
-        evidence=[SECTIONS, PUBMED_CALL], command="literature",
-        pmid_numbers=settled.pmid_numbers)
+        evidence=[SECTIONS, PUBMED_CALL], command="literature")
 
 
 def _published(presentation: dict) -> list[dict]:

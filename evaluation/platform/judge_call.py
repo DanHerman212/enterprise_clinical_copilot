@@ -25,8 +25,7 @@ import google.auth
 import google.auth.transport.requests
 
 from evaluation.platform import judge_client
-from evaluation.platform.judge_client import JUDGE_LOCATION
-from services.mcp.config import PROJECT
+from services.mcp.config import JUDGE_LOCATION, PROJECT
 
 #: The canonical clinical grading rubric. Top-level, shared, and read once.
 RUBRIC = (Path(__file__).resolve().parents[1] / "rubric.md").read_text()

@@ -24,7 +24,6 @@ from unittest.mock import patch
 import services.mcp.tools.prediction as pr
 from services.agent.engine import graph
 from services.agent.engine import mcp_client
-from services.agent.engine import tool_executor
 from services.agent.engine import prompts
 from services.agent.postprocess.guardrail import (
     normalise_factor_values,
@@ -135,7 +134,7 @@ def test_a_repeating_float_is_published_at_clinical_precision():
     # the row holds 42.458333333333336, the risk result publishes 42.46, and a projection
     # that rounded one of them to 42 would hand the prose a number it could not reconcile
     # with the payload beside it (2026-11-24).
-    presented = tool_executor.presented_for_model("predict_readmission", payload)
+    presented = mcp_client._presented_for_model("predict_readmission", payload)
     assert presented["top_factors"][0]["value"] == "42.46 days"
 
 
@@ -203,7 +202,7 @@ def test_the_wire_schema_lets_a_factor_value_be_an_integer():
 # --- the copy the model reads --------------------------------------------------
 
 def test_the_model_is_shown_the_value_beside_the_direction():
-    presented = tool_executor.presented_factor(
+    presented = mcp_client._presented_factor(
         {"feature": "rdw_max", "direction": "increases", "contribution": 0.2592,
          "value": 15.5})
 
@@ -218,7 +217,7 @@ def test_the_model_is_shown_the_value_beside_the_direction():
 
 
 def test_a_null_value_is_left_out_rather_than_named():
-    presented = tool_executor.presented_factor(
+    presented = mcp_client._presented_factor(
         {"feature": "haemoglobin_min", "direction": "increases",
          "contribution": 0.0824, "value": None})
 
@@ -229,26 +228,26 @@ def test_a_null_value_is_left_out_rather_than_named():
 
 
 def test_a_flag_is_stated_as_words_rather_than_as_the_encoding():
-    presented = tool_executor.presented_factor(
+    presented = mcp_client._presented_factor(
         {"feature": "oncology_flag", "direction": "increases", "value": 1})
 
     # Positive binary flags emit `"present"` so `<session_evidence_state>` never collapses
     # them with `None` (`dev_d3_risk_01`); absent flags emit `"not present"`.
     assert presented["value"] == "present"
-    absent = tool_executor.presented_factor(
+    absent = mcp_client._presented_factor(
         {"feature": "oncology_flag", "direction": "decreases", "value": 0})
     assert absent["value"] == "not present"
 
 
 def test_a_measurement_is_stated_as_the_tool_published_it():
-    presented = tool_executor.presented_factor(
+    presented = mcp_client._presented_factor(
         {"feature": "prior_admission_count", "direction": "increases", "value": 2})
 
     assert presented["value"] == 2
 
 
 def test_a_factor_with_no_value_given_omits_the_key():
-    presented = tool_executor.presented_factor(
+    presented = mcp_client._presented_factor(
         {"feature": "discharge_location", "direction": "increases"})
 
     # Absent key is a different claim from a null value: no value was scored at all, so

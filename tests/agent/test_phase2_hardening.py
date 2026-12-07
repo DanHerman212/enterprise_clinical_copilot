@@ -39,7 +39,7 @@ def test_outpatient_ask_stream_parity_across_task_boundary():
             return {}
 
     async def _fake_ask(_box, _question, **_options):
-        assert _options.get("encounter_type") == encounter.OUTPATIENT
+        assert encounter.current_is_outpatient() is True
         return {
             "deterministic_answer": "The outpatient speech therapy progress note is documented.",
             "tool_calls": [
@@ -138,7 +138,7 @@ def test_streamed_turn_ainvoke_fallback_suppresses_delta_on_tool_calls():
     events: list[dict] = []
     reply = asyncio.run(model_turn.streamed_turn(_ToolCallFallbackLLM(), [], events.append, immediate=True))
     assert getattr(reply, "tool_calls", None)
-    assert not any(e.get("stage") == stages.STAGE_ANSWER_DELTA for e in events)
+    assert events == []
 
 
 def test_gateway_chat_model_caches_clients_per_profile_and_effort():
@@ -197,10 +197,10 @@ def test_cached_read_deduplicates_concurrent_inflight_calls():
 
     async def _run():
         return await asyncio.gather(
-            mcp_client.cached_read(
+            admission_context.cached_read(
                 box, admission_context.PROFILE_TOOL, {"hadm_id": 90000015}, hadm_id=90000015
             ),
-            mcp_client.cached_read(
+            admission_context.cached_read(
                 box, admission_context.PROFILE_TOOL, {"hadm_id": 90000015}, hadm_id=90000015
             ),
         )

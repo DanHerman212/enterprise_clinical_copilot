@@ -1,14 +1,13 @@
 """Validated request contract for the private agent HTTP service."""
 from __future__ import annotations
 
-from shared.errors import AgentResponseError
+from shared.errors import AgentResponseError  # noqa: F401 — re-exported
 
 import re
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 from services.agent.routing import routing
 from services.agent.routing.routing import UnknownChip, compose_question, own_words
-from services.mcp.contracts import LiteratureResult
 
 
 class AgentRequest(TypedDict):
@@ -35,11 +34,10 @@ class ResolvedSource(TypedDict):
     cite: int
     section: str
     text: str
-    query: NotRequired[str]
-    kind: NotRequired[str]
-    pmid: NotRequired[str]
-    url: NotRequired[str]
+    query: str
 
+
+from services.mcp.contracts import LiteratureArticle, LiteratureResult  # noqa: F401
 
 RE_DERIVABLE_TOOLS = routing.PASSAGE_TOOLS
 RESULT_KEPT_TOOLS = routing.RESULT_KEPT_TOOLS
@@ -48,23 +46,14 @@ RESULT_KEPT_TOOLS = routing.RESULT_KEPT_TOOLS
 class AgentSuccess(TypedDict):
     question: str
     answer: str
-    verified: bool
     guardrail_flags: list[str]
     tool_calls: list[AgentToolCall]
     a2ui: dict[str, Any] | None
-    command: str | None
-    routed_to: str | None
     sources: list[ResolvedSource]
-    citation_map: dict[str, int]
     literature: LiteratureResult | None
     model: str
     code_revision: str
-    langfuse_trace_id: str
     mcp_transport: str
-    follow_ups: list[str]
-    scope: str | None
-    references: list[dict[str, Any]]
-    steps: list[str]
 
 
 class AgentRequestError(ValueError):
@@ -409,7 +398,7 @@ def _draws_the_answer(payload: dict) -> bool:
 
 
 def validate_agent_success(payload: Any) -> AgentSuccess:
-    """Validate the complete 19-field payload emitted by the agent HTTP service."""
+    """Validate the complete payload emitted by the agent HTTP service."""
     if not isinstance(payload, dict):
         raise AgentResponseError("Agent produced a malformed response.")
 
@@ -419,9 +408,6 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
     surface_only = _draws_the_answer(payload)
     if not payload["answer"].strip() and not surface_only:
         raise AgentResponseError("Agent produced an empty answer.")
-
-    if not isinstance(payload.get("verified"), bool):
-        raise AgentResponseError("Agent produced malformed verified flag.")
 
     flags = payload.get("guardrail_flags")
     if not isinstance(flags, list) or not all(
@@ -444,33 +430,16 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
         if not isinstance(call.get("derivable"), bool):
             raise AgentResponseError("Agent produced malformed tool calls.")
 
-    if "a2ui" not in payload or (
-        payload["a2ui"] is not None and not isinstance(payload["a2ui"], dict)
-    ):
-        raise AgentResponseError("Agent produced malformed A2UI data.")
-
-    for nullable_str in ("command", "routed_to", "scope"):
-        if nullable_str not in payload:
-            raise AgentResponseError(f"Agent produced no {nullable_str} field.")
-        value = payload[nullable_str]
-        if value is not None and not isinstance(value, str):
-            raise AgentResponseError(f"Agent produced malformed {nullable_str}.")
-
-    if "literature" not in payload:
-        raise AgentResponseError("Agent produced no literature field.")
-    literature = payload["literature"]
+    literature = payload.get("literature")
     if literature is not None:
         if not isinstance(literature, dict):
             raise AgentResponseError("Agent produced malformed literature.")
         articles = literature.get("articles")
-        returned = literature.get("returned")
-        if (
-            not isinstance(articles, list)
-            or not isinstance(returned, int)
-            or isinstance(returned, bool)
+        if not isinstance(articles, list) or not isinstance(
+            literature.get("returned"), int
         ):
             raise AgentResponseError("Agent produced malformed literature.")
-        if returned != len(articles):
+        if literature["returned"] != len(articles):
             raise AgentResponseError("Agent produced inconsistent literature.")
         for article in articles:
             if not isinstance(article, dict) or not isinstance(
@@ -486,6 +455,9 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
     if not isinstance(payload.get("langfuse_trace_id"), str):
         raise AgentResponseError("Agent produced no langfuse trace id.")
 
+    if payload.get("a2ui") is not None and not isinstance(payload["a2ui"], dict):
+        raise AgentResponseError("Agent produced malformed A2UI data.")
+
     sources = payload.get("sources")
     if not isinstance(sources, list):
         raise AgentResponseError("Agent produced malformed sources.")
@@ -496,39 +468,37 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
             raise AgentResponseError("Agent produced malformed sources.")
         if any(not isinstance(source.get(k), str) for k in ("section", "text")):
             raise AgentResponseError("Agent produced malformed sources.")
-        if "kind" in source and source["kind"] is not None and not isinstance(
-            source["kind"], str
-        ):
-            raise AgentResponseError("Agent produced malformed sources.")
         if source.get("kind") == "Literature":
             if any(not isinstance(source.get(k), str) for k in ("pmid", "url")):
                 raise AgentResponseError("Agent produced malformed sources.")
         elif not isinstance(source.get("query"), str):
             raise AgentResponseError("Agent produced malformed sources.")
 
-    citation_map = payload.get("citation_map")
-    if not isinstance(citation_map, dict) or any(
-        not isinstance(key, str) or not isinstance(pos, int) or isinstance(pos, bool)
-        for key, pos in citation_map.items()
-    ):
-        raise AgentResponseError("Agent produced malformed citation map.")
-
-    follow_ups = payload.get("follow_ups")
-    if not isinstance(follow_ups, list) or not all(
-        isinstance(item, str) for item in follow_ups
-    ):
-        raise AgentResponseError("Agent produced malformed follow-ups.")
-
-    references = payload.get("references")
-    if not isinstance(references, list) or not all(
-        isinstance(item, dict) for item in references
-    ):
-        raise AgentResponseError("Agent produced malformed references.")
-
     steps = payload.get("steps")
-    if not isinstance(steps, list) or not all(
-        isinstance(step, str) for step in steps
+    if steps is not None and (
+        not isinstance(steps, list) or not all(isinstance(step, str) for step in steps)
     ):
         raise AgentResponseError("Agent produced malformed workflow steps.")
 
     return payload
+
+
+SERVED_HADM_IDS: frozenset[int] = frozenset({
+    90000001, 90000002, 90000003, 90000004, 90000005, 90000009, 90000010, 90000011,
+    90000012, 90000013, 90000014, 90000015, 90000016, 90000017, 90000018, 90000019,
+    90000020, 90000022, 90000023, 90000024, 90000025, 90000026, 90000027, 90000028,
+    90000029, 90000030, 90000031, 90000033, 90000034, 90000035, 90000036, 90000037,
+    90000040, 90000041, 90000043, 90000044, 90000045, 90000046, 90000047, 90000048,
+    90000049, 90000050, 90000051, 90000052, 90000053, 90000054, 90000055, 90000056,
+    90000057, 90000058, 90000059, 90000060, 90000063, 90000064, 90000065, 90000067,
+    90000068, 90000069, 90000070, 90000071, 90000073, 90000074, 90000076, 90000077,
+    90000078, 90000079, 90000081, 90000082, 90000084, 90000086, 90000087, 90000088,
+    90000090, 90000091, 90000092, 90000094, 90000095, 90000097, 90000099, 90000100,
+    90000101, 90000102, 90000103, 90000104, 90000105, 90000106, 90000108,
+})
+
+
+def is_served(hadm_id: object) -> bool:
+    """Whether this admission may be answered for."""
+    return isinstance(hadm_id, int) and not isinstance(hadm_id, bool) \
+        and hadm_id in SERVED_HADM_IDS

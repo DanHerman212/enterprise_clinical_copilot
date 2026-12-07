@@ -40,7 +40,7 @@ def _prediction(prob: float = 0.09, thresh: float = 0.11, *, with_null_driver: b
 
 def test_render_readmission_section_formats_drivers_verbatim_without_editorializing():
     raw = _prediction(0.09, 0.11, with_null_driver=True)
-    from services.agent.engine.tool_executor import presented_prediction as _presented_prediction
+    from services.agent.engine.mcp_client import _presented_prediction
 
     projected = _presented_prediction("predict_readmission", raw, {})
     rendered = answer_text.render_readmission_section(
@@ -63,7 +63,7 @@ def test_render_readmission_section_formats_drivers_verbatim_without_editorializ
 
 def test_render_readmission_section_formats_single_two_arm_and_range_comparators():
     raw = _prediction(0.09, 0.11)
-    from services.agent.engine.tool_executor import presented_prediction as _presented_prediction
+    from services.agent.engine.mcp_client import _presented_prediction
 
     projected = _presented_prediction("predict_readmission", raw, {})
 
@@ -95,7 +95,7 @@ def test_render_readmission_section_formats_single_two_arm_and_range_comparators
 
 def test_render_readmission_section_fallback_literature_prepends_notice():
     raw = _prediction(0.176, 0.11)
-    from services.agent.engine.tool_executor import presented_prediction as _presented_prediction
+    from services.agent.engine.mcp_client import _presented_prediction
 
     projected = _presented_prediction("predict_readmission", raw, {})
     rendered = answer_text.render_readmission_section(
@@ -178,13 +178,15 @@ def test_ehr_run_command_streams_sections_and_attaches_deterministic_risk_sectio
         ))
 
     text = graph.final_text(state)
-    assert "Presentation & diagnosis" in text
-    assert state.get("prediction") is not None
-    assert state.get("risk_section_data") is not None
+    assert "**Readmission risk & trajectory.**" in text
+    assert "9.0%, which falls below the decision threshold of 11.0%." in text
+    assert "^[PMID: 39165878]" in text
     streamed = "".join(
         ev.get("text", "") for ev in events if ev.get("stage") == "answer_delta"
     )
     assert "Presentation & diagnosis" in streamed
+    assert "**Readmission risk & trajectory.**" in streamed
+    assert "9.0%, which falls below the decision threshold of 11.0%." in streamed
     reviewing = [ev for ev in events if ev.get("stage") == "reviewing"]
     assert reviewing
     assert reviewing[-1]["cite_labels"]["1"] == "History of Present Illness"
@@ -192,13 +194,8 @@ def test_ehr_run_command_streams_sections_and_attaches_deterministic_risk_sectio
 
     graph._settle(state, prose=text)
     assert state.get("citations_settled") is True
-    settled_text = graph.final_text(state)
-    assert "**Readmission risk & trajectory.**" in settled_text
-    assert "9.0%, which falls below the decision threshold of 11.0%." in settled_text
-    assert state.get("pmid_numbers") == {"39165878": 3}
-    assert "^[3]" in settled_text
     guarded = guardrail.guard_answer(
-        settled_text, state["tool_calls"], state=state,
+        graph.final_text(state), state["tool_calls"], state=state,
     )
     assert "9.0%" in guarded["answer"]
     assert not [f for f in guarded["flags"] if "citation" in f]
@@ -210,7 +207,6 @@ def test_ehr_run_command_streams_sections_and_attaches_deterministic_risk_sectio
         evidence_state=state.get("evidence_state"),
         citation_map=state.get("citation_display_map") or {},
         comparators=state.get("comparators") or [],
-        pmid_numbers=state.get("pmid_numbers"),
     )
     assert any(ref.get("pmid") == "39165878" for ref in pres["references"])
 
@@ -247,7 +243,7 @@ def test_ehr_prompt_diet_and_expanded_sections():
 
 
 def test_deterministic_fallback_literature_prose_formats_cited_records():
-    rendered = answer_text.format_fallback_literature_prose([
+    rendered = deterministic._deterministic_fallback_literature_prose([
         {
             "pmid": "12345678",
             "title": "Readmission after total knee arthroplasty.",
@@ -263,7 +259,7 @@ def test_deterministic_fallback_literature_prose_formats_cited_records():
     ])
     assert "Readmission after total knee arthroplasty (J Arthroplasty, 2024) ^[PMID: 12345678]" in rendered
     assert "Post-discharge anticoagulation monitoring (2023) ^[PMID: 87654321]" in rendered
-    assert answer_text.format_fallback_literature_prose([]) == ""
+    assert deterministic._deterministic_fallback_literature_prose([]) == ""
 
 
 def test_ehr_runs_formatting_and_comparators_concurrently():
@@ -323,5 +319,4 @@ def test_ehr_runs_formatting_and_comparators_concurrently():
         ))
 
     assert both_entered.is_set()
-    graph._settle(state, prose=graph.final_text(state))
     assert "**Readmission risk & trajectory.**" in graph.final_text(state)

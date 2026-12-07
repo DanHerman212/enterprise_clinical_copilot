@@ -29,8 +29,9 @@ from services.agent.engine import gateway
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
 from services.agent.routing import routing
+from services.mcp import config
 
-PIN = gateway.AGENT_MODEL
+PIN = config.AGENT_MODEL
 
 
 # --------------------------------------------------------------------------------------
@@ -263,8 +264,8 @@ def test_the_default_client_carries_no_level_and_the_served_ceiling():
 
     assert type(llm).__name__ == "ChatGoogleGenerativeAI"
     assert llm.thinking_budget is None
-    assert llm.reasoning_effort == gateway.GEMINI_REASONING_EFFORT
-    assert llm.max_output_tokens == gateway.GEMINI_MAX_OUTPUT_TOKENS
+    assert llm.reasoning_effort == config.GEMINI_REASONING_EFFORT
+    assert llm.max_output_tokens == config.GEMINI_MAX_OUTPUT_TOKENS
 
 
 def test_the_low_client_runs_at_the_low_level():
@@ -274,7 +275,7 @@ def test_the_low_client_runs_at_the_low_level():
     # And no budget beside it, which is what the request builder warns about.
     assert llm.thinking_budget is None
     # No profile sells a reply short: the deployment's own ceiling still applies.
-    assert llm.max_output_tokens == gateway.GEMINI_MAX_OUTPUT_TOKENS
+    assert llm.max_output_tokens == config.GEMINI_MAX_OUTPUT_TOKENS
 
 
 def test_the_ehr_helper_client_runs_at_the_low_level_too():
@@ -288,7 +289,7 @@ def test_the_ehr_helper_client_runs_at_the_low_level_too():
 
     assert llm.reasoning_effort == "low"
     assert llm.thinking_budget is None
-    assert llm.max_output_tokens == gateway.GEMINI_MAX_OUTPUT_TOKENS
+    assert llm.max_output_tokens == config.GEMINI_MAX_OUTPUT_TOKENS
 
 
 def test_building_a_gemini_3_client_warns_at_no_profile():
@@ -313,14 +314,23 @@ def test_building_a_gemini_3_client_warns_at_no_profile():
                 effort=gateway.EFFORT_SERVED, extra=extra)
         assert client.thinking_budget is None
         expected = gateway.call_profile(name).thinking_level
-        assert client.reasoning_effort == (expected or gateway.GEMINI_REASONING_EFFORT)
+        assert client.reasoning_effort == (expected or config.GEMINI_REASONING_EFFORT)
 
 
 def test_the_route_decides_the_profile_and_the_trace_records_the_same_one():
-    """Fast slash commands use zero-thinking on the default pin; literature and free-text use low."""
-    for kind in ("summarize", "meds", "labs"):
-        assert graph._call_profile_for(kind) == gateway.CALL_PROFILE_ZERO
-    assert graph._call_profile_for("literature") == gateway.CALL_PROFILE_LOW
+    """Every command, and the reasoning loop, name the same low profile.
+
+    Both readers of the profile table are asserted here against the route alone, which is
+    how the trace and the client construction are kept from disagreeing. `/pubmed` is in
+    the table because its synthesis reasons over four cohorts having just read them; a
+    free-text turn names no command, and the loop builds its client on the low profile, so
+    the route-level answer is the low profile too. Falling through to the default is what
+    put `llm_profile: default, thinking_level: medium` on every free-text trace in the
+    2026-11-20 warm smoke while the client ran at `low` (see
+    `test_a_free_text_turn_names_the_low_profile_before_it_runs`).
+    """
+    for kind in ("summarize", "meds", "labs", "literature"):
+        assert graph._call_profile_for(kind) == gateway.CALL_PROFILE_LOW
     assert graph._call_profile_for(None) == gateway.CALL_PROFILE_LOW
 
 
@@ -359,7 +369,7 @@ def test_the_ehr_helper_steps_are_built_on_the_low_profile(monkeypatch):
 
     assert seen == {
         "model": "test-model",
-        "call_profile": gateway.CALL_PROFILE_EXTRACTION,
+        "call_profile": gateway.CALL_PROFILE_LOW,
     }
 
 
@@ -451,7 +461,7 @@ def test_the_reasoning_loop_is_built_on_the_low_profile(monkeypatch):
     monkeypatch.setattr(model_gateway, "build_llm",
                         lambda model, **kwargs: seen.update(kwargs) or _Model())
 
-    graph.build_graph(_Box(), graph.GraphConfig(model="test-model"))
+    graph.build_graph(_Box(), model="test-model")
 
     assert seen.get("call_profile") == gateway.CALL_PROFILE_LOW
 
@@ -588,7 +598,7 @@ def test_the_metadata_carries_the_profile_the_level_and_the_bound_set():
     assert meta["llm_profile"] == "default"
     # The RESOLVED level, not a budget that no profile sets: a default profile leaves the
     # deployment's own setting in place, and that setting is what the trace reports.
-    assert meta["thinking_level"] == gateway.GEMINI_REASONING_EFFORT
+    assert meta["thinking_level"] == config.GEMINI_REASONING_EFFORT
     assert "thinking_budget" not in meta
     # Sorted, so two turns of one route compare equal in an export.
     assert meta["allowed_tools"] == ["get_lab_trends", "rag_search"]
@@ -602,14 +612,12 @@ def test_the_metadata_carries_the_profile_the_level_and_the_bound_set():
 def test_the_route_level_metadata_names_the_profile_from_the_route_alone():
     """`turn.py` calls `turn_scope` before any question shape is known."""
     _, command_meta = graph.turn_scope("summarize", 90000001)
-    assert command_meta["model"] == gateway.FAST_COMMAND_MODEL
-    assert command_meta["llm_profile"] == "zero"
-    assert command_meta["thinking_level"] == "off"
+    assert command_meta["llm_profile"] == "low"
+    assert command_meta["thinking_level"] == "low"
     assert command_meta["allowed_tools"] == []
     # `/pubmed` declares its subject, so the one predicate that is a fact about the
     # route is answered here rather than left absent.
     _, literature_meta = graph.turn_scope("literature", 90000001)
-    assert literature_meta["model"] == gateway.GEMINI_MODEL
     assert literature_meta["llm_profile"] == "low"
     assert literature_meta["thinking_level"] == "low"
     assert literature_meta["wants_literature"] is True
@@ -655,7 +663,7 @@ def test_gemini_35_flash_helper_profile_uses_minimal_thinking():
     """`gemini-3.5-flash` accepts `thinking_level='minimal'` and `temperature=0` cleanly."""
     import warnings
 
-    profile = gateway.profile(gateway.HELPER_MODEL)
+    profile = gateway.profile(config.HELPER_MODEL)
     minimal = gateway.call_profile(gateway.CALL_PROFILE_MINIMAL)
     extra = gateway.call_profile_parameters(profile, minimal)
     assert extra == {"thinking_level": "minimal"}
@@ -672,8 +680,8 @@ def test_gemini_35_flash_helper_profile_uses_minimal_thinking():
     assert client.thinking_budget is None
 
 
-def test_the_ehr_helper_steps_route_default_pin_to_primary_model(monkeypatch):
-    """On `GEMINI_MODEL`, background `/ehr` PubMed extraction runs on `FAST_COMMAND_MODEL` (`CALL_PROFILE_EXTRACTION`)."""
+def test_the_ehr_helper_steps_route_default_pin_to_fast_helper_model(monkeypatch):
+    """On `GEMINI_MODEL`, `/ehr` helper steps use `HELPER_MODEL` at `CALL_PROFILE_MINIMAL`."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -684,16 +692,16 @@ def test_the_ehr_helper_steps_route_default_pin_to_primary_model(monkeypatch):
     monkeypatch.setattr(deterministic, "extraction_llm_factory",
                         deterministic._DEFAULT_EXTRACTION_FACTORY)
     monkeypatch.setattr(model_gateway, "build_extraction_llm", _build)
-    deterministic._ehr_helper_llm(gateway.GEMINI_MODEL)
+    deterministic._ehr_helper_llm(config.GEMINI_MODEL)
 
     assert seen == {
-        "model": gateway.FAST_COMMAND_MODEL,
-        "call_profile": gateway.CALL_PROFILE_EXTRACTION,
+        "model": config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
 
-def test_meds_command_routes_default_pin_to_primary_hydrogen(monkeypatch):
-    """On `GEMINI_MODEL`, `/meds` extraction uses `FAST_COMMAND_MODEL` at `CALL_PROFILE_ZERO`."""
+def test_meds_command_routes_default_pin_to_fast_helper_model(monkeypatch):
+    """On `GEMINI_MODEL`, `/meds` extraction uses `HELPER_MODEL` at `CALL_PROFILE_MINIMAL`."""
     seen: dict = {}
 
     def _build(model, **kwargs):
@@ -702,10 +710,10 @@ def test_meds_command_routes_default_pin_to_primary_hydrogen(monkeypatch):
         return object()
 
     monkeypatch.setattr(model_gateway, "build_llm", _build)
-    deterministic._formatting_client(routing.command_for("meds"), gateway.GEMINI_MODEL)
+    deterministic._formatting_client(routing.command_for("meds"), config.GEMINI_MODEL)
     assert seen == {
-        "model": gateway.FAST_COMMAND_MODEL,
-        "call_profile": gateway.CALL_PROFILE_ZERO,
+        "model": config.HELPER_MODEL,
+        "call_profile": gateway.CALL_PROFILE_MINIMAL,
     }
 
     seen.clear()

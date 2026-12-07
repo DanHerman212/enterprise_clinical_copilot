@@ -2,38 +2,74 @@
 
 import asyncio
 import contextlib
-import inspect
 import json
 import logging
 import operator
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Mapping, NotRequired, TypedDict
+from typing import Annotated, Any, Callable, Mapping, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
+from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 
 from services.agent.engine import model as model_gateway
-from services.agent.engine import prompts
-from services.agent.engine.deterministic import run_command
-from services.agent.engine.mcp_client import MCPToolbox, _tools, cached_read
-from services.agent.engine.model import has_tool_call as _has_tool_call, streamed_turn as _streamed_turn, text_of
-from services.agent.engine.prompts import SYSTEM_PROMPT
-from services.agent.engine.tool_executor import (
+from services.agent.engine.model import text_of
+from services.agent.engine.mcp_client import (  # noqa: F401 — re-exported
+    MCPToolbox,
+    _clean_schema,
+    MAX_PASSAGE_CHARS,
     MAX_TOOL_CALLS_PER_TURN,
     ONCE_PER_TURN,
+    _DELIMITER_RE,
+    _MCPTool,
+    _escape_delimiter,
+    _call_key,
+    _passage_total,
+    _render_passage,
+    _render_tool_result,
+    _tools,
     RecordedToolCall,
-    execute_tool_calls as _execute_tool_calls,
-    passage_total,
-    presented_for_model,
-    record_text,
+    validate_recorded_tool_call,
+    _is_number,
+    _presented_factor,
+    _presented_call,
+    _record_text,
+    _presented_for_model,
+    _execute_tool_calls,
 )
-from services.agent.postprocess import answer as answer_text, citations, evidence_state as session_evidence
-from services.agent.routing import encounter, routing
-from services.agent.routing.admission_context import OUTPATIENT_LINE, administrative_values
-from services.agent.telemetry import observability, stages
+
+from services.agent.engine.deterministic import (  # noqa: E402
+    _context_block,
+    run_command,
+)
+
 from services.agent.telemetry.observability import MODEL_ID
-from shared.labels import analytes_canonical, cite_labels_from, label_for
+from services.agent.engine.model import (
+    MODEL_TIMEOUT_SECONDS,  # noqa: F401 — read by test_model_bounds
+    build_llm as _build_llm,
+    has_tool_call as _has_tool_call,  # noqa: F401 — re-exported; used in
+    streamed_turn as _streamed_turn,  #    `model_runtime.streamed_turn`.
+)
+from shared.labels import cite_labels_from
+from services.agent.telemetry.stages import emit as _emit
+from services.agent.postprocess import answer as answer_text
+from services.agent.postprocess import citations
+from services.agent.postprocess import evidence_state as session_evidence
+
+from services.agent.engine.prompts import SYSTEM_PROMPT
+from services.agent.engine import prompts
+from services.agent.telemetry import observability
+from services.agent.routing import routing
+from services.agent.routing import encounter
+from services.agent.routing.admission_context import administrative_values, cached_read
+from services.agent.telemetry import stages
+from shared.labels import analytes_canonical, label_for
 
 logger = logging.getLogger(__name__)
 
@@ -55,21 +91,28 @@ class AgentState(TypedDict):
     risk_driver_question: bool
     hadm_id: int | None
     admission_context: str
-    encounter_type: str | None
-    is_outpatient: bool | None
     evidence_state: Any
-    turn_overlay: NotRequired[str]
 
 
 RECURSION_LIMIT = 25
+
+ONCE_PER_TRANSCRIPT: frozenset[str] = routing.ONCE_PER_TRANSCRIPT_TOOLS
+
+FULL_FETCH_UNFILTERED: frozenset[str] = routing.FULL_FETCH_UNFILTERED_TOOLS
+
 BUDGET_EXHAUSTED_ANSWER = (
     "I've reached the limit on how much I can look up in one turn, and I don't "
     "have enough to answer this reliably. Ask a narrower question — about one "
     "part of the record, or one thing at a time — and I'll answer from that."
 )
+
+
 EVIDENCE_FLAG_KEY = "evidence_found"
+
 EVIDENCE_TEXT_KEYS = ("narrative_text", "answer", "text")
-_FENCED_REPLY_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n(?P<body>.*?)\r?\n?```\Z", re.DOTALL)
+
+_FENCED_REPLY_RE = re.compile(
+    r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n(?P<body>.*?)\r?\n?```\Z", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -98,37 +141,55 @@ def read_evidence_reply(text: str) -> EvidenceReply:
         return EvidenceReply(declined=False, text=text)
     if not parsed[EVIDENCE_FLAG_KEY]:
         return EvidenceReply(declined=True, text="")
-    val = next((parsed.get(k).strip() for k in EVIDENCE_TEXT_KEYS if isinstance(parsed.get(k), str) and parsed.get(k).strip()), "")
-    return EvidenceReply(declined=not bool(val), text=val)
+    for key in EVIDENCE_TEXT_KEYS:
+        value = parsed.get(key)
+        if isinstance(value, str) and value.strip():
+            return EvidenceReply(declined=False, text=value.strip())
+    return EvidenceReply(declined=True, text="")
 
 
-def _outbound_patient_identifier(name: str, args: dict, hadm_id: int | None) -> dict | None:
+def _outbound_patient_identifier(
+    name: str, args: dict, hadm_id: int | None
+) -> dict | None:
     """Refuse a call that reaches for an admission this turn is not about."""
     requested = args.get("hadm_id")
     if requested is not None and str(requested) != str(hadm_id):
         about = f"admission {hadm_id}" if hadm_id is not None else "no admission"
-        target = hadm_id if hadm_id is not None else "no admission"
-        return {"error": "patient_scope_refused", "message": (
-            f"The call was not run: it asked for admission {requested}, and this turn is about {about}. "
-            f"A turn answers for one patient only, and that admission is fixed by the request. Use {target} "
-            "— or say plainly that the question is about a different patient and cannot be answered here."
-        )}
+        return {
+            "error": "patient_scope_refused",
+            "message": (
+                f"The call was not run: it asked for admission {requested}, and this "
+                f"turn is about {about}. A turn answers for one patient only, and "
+                "that admission is fixed by the request. Use "
+                f"{hadm_id if hadm_id is not None else 'no admission'} — or say "
+                "plainly that the question is about a different patient and cannot "
+                "be answered here."
+            ),
+        }
     if name != "search_literature":
-        return None if hadm_id is not None else {"error": "patient_scope_refused", "message": (
-            f"The call was not run: this turn is about no admission, and {name} reads one admission's record. "
-            "Ask a question that names the patient's stay, or use a command instead."
-        )}
+        if hadm_id is None:
+            return {
+                "error": "patient_scope_refused",
+                "message": (
+                    "The call was not run: this turn is about no admission, and "
+                    f"{name} reads one admission's record. Ask a question that names "
+                    "the patient's stay, or use a command instead."
+                ),
+            }
+        return None
     if hadm_id is None:
         return None
-    needle, raw_syn = str(hadm_id), args.get("synonyms")
-    synonym_items = raw_syn if isinstance(raw_syn, (list, tuple)) else ((raw_syn,) if raw_syn else ())
-    if not any(needle in str(t or "") for t in (args.get("query"), *synonym_items)):
+    if str(hadm_id) not in str(args.get("query") or ""):
         return None
-    return {"error": "patient_identifier_refused", "message": (
-        "The search was not run: the search terms contained this admission's identifier. "
-        "A literature search takes de-identified clinical terms only — no admission id, "
-        "no patient details. Rewrite the terms without them."
-    )}
+    return {
+        "error": "patient_identifier_refused",
+        "message": (
+            "The search was not run: the search terms contained this admission's "
+            "identifier. A literature search takes de-identified clinical terms "
+            "only — no admission id, no patient details. Rewrite the terms "
+            "without them."
+        ),
+    }
 
 
 def turn_is_about_literature(question: str, question_kind: str | None) -> bool:
@@ -136,50 +197,76 @@ def turn_is_about_literature(question: str, question_kind: str | None) -> bool:
     return routing.asks_for_literature(question) or question_kind == "literature"
 
 
-def _freetext_allowed(
-    risk_driver_question: bool, wants_literature: bool,
-    lab_driver_question: bool = False, declared_follow_up: bool = False,
-    risk_score_question: bool = False, *,
-    question: str = "", intent: str | None = None, domains: frozenset[str] | None = None,
-) -> frozenset[str]:
+def _freetext_allowed(risk_driver_question: bool,
+                      wants_literature: bool,
+                      lab_driver_question: bool = False,
+                      declared_follow_up: bool = False,
+                      risk_score_question: bool = False,
+                      *,
+                      question: str = "",
+                      intent: str | None = None,
+                      domains: frozenset[str] | None = None) -> frozenset[str]:
     """The tools the reasoning loop may call on this turn."""
-    domains = (routing.question_domains(question, intent=intent) if question else frozenset()) if domains is None else domains
-    use_lit_tools = wants_literature and (
-        not declared_follow_up
-        or not (domains & {routing.DOMAIN_MEDICATIONS, routing.DOMAIN_LABS})
-    )
-    allowed = set(routing.LITERATURE_QUESTION_TOOLS if use_lit_tools else routing.FREETEXT_TOOLS)
-    if wants_literature and declared_follow_up:
+    allowed = set(routing.FREETEXT_TOOLS)
+    if wants_literature and not declared_follow_up:
+        allowed = set(routing.LITERATURE_QUESTION_TOOLS)
+    elif wants_literature:
         allowed.add("search_literature")
     if (risk_driver_question or risk_score_question) and not declared_follow_up:
         allowed.add("predict_readmission")
-    if risk_driver_question and not lab_driver_question and not _open_driver_question(intent, question):
-        allowed.discard("get_lab_trends")
+    if risk_driver_question and not lab_driver_question:
+        if not _open_driver_question(intent, question):
+            allowed.discard("get_lab_trends")
     if routing.asks_for_the_whole_panel(question):
         allowed.add("get_lab_trends")
+    if domains is None:
+        domains = (routing.question_domains(question, intent=intent)
+                   if question else frozenset())
     return routing.narrow_to_domains(frozenset(allowed), domains)
 
 
 def _open_driver_question(intent: str | None, question: str) -> bool:
     """Whether this driver turn asks what drives the risk without naming one factor."""
-    return intent != "risk_driver" and bool((question or "").strip()) and not routing.names_one_driver(question)
+    if intent == "risk_driver":
+        return False          # a clicked bar names the factor it was drawn for
+    if not (question or "").strip():
+        return False          # nothing to classify, so nothing is relaxed
+    return not routing.names_one_driver(question)
+
+
+def _spent(state: AgentState) -> int:
+    """How much of the tool budget this turn has used."""
+    return max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
 
 
 def _budget_exhausted_turn(response: AIMessage) -> AIMessage:
     """The turn's answer, with a lookup request that cannot be honoured removed."""
+    text = text_of(response.content).strip()
     return AIMessage(
-        content=text_of(response.content).strip() or BUDGET_EXHAUSTED_ANSWER,
+        content=text or BUDGET_EXHAUSTED_ANSWER,
         response_metadata=dict(response.response_metadata or {}),
-        usage_metadata=response.usage_metadata, id=response.id,
+        usage_metadata=response.usage_metadata,
+        id=response.id,
     )
 
 
 def _fulfilled_by_replay(name: str, replayed: list[dict]) -> bool:
     """Whether the replayed turns already hold what a call to `name` would return."""
-    made = [c for c in replayed if str(c.get("name") or "") == name]
+    made = [call for call in replayed if str(call.get("name")) == name]
     if not made:
         return False
-    return True if name not in routing.FULL_FETCH_UNFILTERED_TOOLS else any(not _arguments_of(c).get("analyte") for c in made)
+    if name not in FULL_FETCH_UNFILTERED:
+        return True
+    return any(not (call.get("args") or {}).get("analyte") for call in made)
+
+
+def _record_holds(record: Any, *source_tools: str) -> bool:
+    """Whether the session record already holds a passage one of these tools returned."""
+    wanted = set(source_tools)
+    return any(
+        str(getattr(item, "source_tool", "")) in wanted
+        for item in (getattr(record, "items", {}) or {}).values()
+    )
 
 
 def _redundant_on_declared_turn(name: str, state: AgentState) -> bool:
@@ -187,26 +274,53 @@ def _redundant_on_declared_turn(name: str, state: AgentState) -> bool:
     record = state.get("evidence_state")
     if record is None:
         return False
-    items = (getattr(record, "items", {}) or {}).values()
     if name == "discharge_medications":
-        return any(str(getattr(i, "source_tool", "")) == "discharge_medications" for i in items)
+        return _record_holds(record, "discharge_medications")
     if name == "get_lab_trends":
         return _lab_analyte_already_read(state, record)
     if name == "predict_readmission":
         return getattr(record, "prediction", None) is not None
+    if name == "search_literature":
+        return False
     if name in routing.NOTE_SEARCH_TOOLS:
-        wanted = set(routing.NOTE_SEARCH_TOOLS)
-        return any(str(getattr(i, "source_tool", "")) in wanted for i in items)
+        return _record_holds(record, *routing.NOTE_SEARCH_TOOLS)
     return False
 
 
 def _lab_analyte_already_read(state: AgentState, record: Any) -> bool:
     """Whether the record already holds the analyte THIS question asks about."""
     named = analytes_canonical(str(state.get("question") or ""))
-    held = {str(a).strip().lower() for a in (getattr(record, "checked_labs", {}) or {})}
+    held = {str(analyte).strip().lower()
+            for analyte in (getattr(record, "checked_labs", {}) or {})}
     if named:
-        return all(a in held for a in named)
-    return bool(held) or any(str(getattr(i, "source_tool", "")) == "get_lab_trends" for i in (getattr(record, "items", {}) or {}).values())
+        return all(analyte in held for analyte in named)
+    return _record_holds(record, "get_lab_trends") or bool(held)
+
+
+async def _prefetch_full_panel(
+    toolbox: Any, session: Any, *, question: str, hadm_id: int | None,
+    on_event: Any, cite_offset: int, replayed: list[dict],
+) -> list[dict]:
+    """Read the WHOLE panel when the question asks for blood counts as a set."""
+    if session is None or hadm_id is None:
+        return []
+    if not routing.asks_for_the_whole_panel(question):
+        return []
+    for call in replayed or []:
+        if str(call.get("name") or "") != "get_lab_trends":
+            continue
+        if not _arguments_of(call).get("analyte"):
+            return []
+    _messages, recorded = await _execute_tool_calls(
+        toolbox,
+        [{"name": "get_lab_trends", "args": {}, "id": ""}],
+        on_event=on_event,
+        guard=lambda name, args: _outbound_patient_identifier(name, args, hadm_id),
+        cite_offset=cite_offset,
+        evidence_state=session,
+        hadm_id=hadm_id,
+    )
+    return recorded
 
 
 def _arguments_of(call: dict) -> dict:
@@ -223,103 +337,102 @@ def _arguments_of(call: dict) -> dict:
     return {}
 
 
-async def _prefetch_labs(
+async def _prefetch_lab_series(
     toolbox: Any, session: Any, *, question: str, hadm_id: int | None,
-    on_event: Any, cite_offset: int, replayed: list[dict], include_named_analytes: bool = False,
+    on_event: Any, cite_offset: int,
 ) -> list[dict]:
-    """Prefetch named driver analytes and/or whole blood-count panel before the model runs."""
+    """Read the analyte a driver question names, before the model runs."""
     if session is None or hadm_id is None:
         return []
-    guard = lambda name, args: _outbound_patient_identifier(name, args, hadm_id)
-    recorded: list[dict] = []
-    if include_named_analytes:
-        held = {str(a).strip().lower() for a in (getattr(session, "checked_labs", {}) or {})}
-        wanted = [a for a in analytes_canonical(question) if a not in held]
-        if wanted:
-            calls = [{"name": "get_lab_trends", "args": {"analyte": a}, "id": ""} for a in wanted]
-            _, batch = await _execute_tool_calls(toolbox, calls, on_event=on_event, guard=guard, cite_offset=cite_offset, evidence_state=session, hadm_id=hadm_id)
-            recorded.extend(batch)
-    if routing.asks_for_the_whole_panel(question) and not _fulfilled_by_replay("get_lab_trends", [*(replayed or []), *recorded]):
-        offset = session.position_count() if session is not None else cite_offset
-        _, panel = await _execute_tool_calls(toolbox, [{"name": "get_lab_trends", "args": {}, "id": ""}], on_event=on_event, guard=guard, cite_offset=offset, evidence_state=session, hadm_id=hadm_id)
-        recorded.extend(panel)
+    held = {str(analyte).strip().lower()
+            for analyte in (getattr(session, "checked_labs", {}) or {})}
+    wanted = [analyte for analyte in analytes_canonical(question)
+              if analyte not in held]
+    if not wanted:
+        return []
+    _messages, recorded = await _execute_tool_calls(
+        toolbox,
+        [{"name": "get_lab_trends", "args": {"analyte": analyte}, "id": ""}
+         for analyte in wanted],
+        on_event=on_event,
+        guard=lambda name, args: _outbound_patient_identifier(name, args, hadm_id),
+        cite_offset=cite_offset,
+        evidence_state=session,
+        hadm_id=hadm_id,
+    )
     return recorded
-
-
-_ADDITIONAL_LITERATURE_CUES: tuple[str, ...] = (
-    "what else",
-    "anything else",
-    "other stud",
-    "more stud",
-    "additional stud",
-    "additional literature",
-    "more literature",
-    "beyond",
-    "further stud",
-    "new search",
-)
-
-
-def _asks_for_additional_literature(question: str) -> bool:
-    """Whether the question explicitly asks to search for further studies beyond session records."""
-    text = " ".join(str(question or "").lower().split())
-    return any(cue in text for cue in _ADDITIONAL_LITERATURE_CUES)
-
-
-def _call_succeeded(call: Mapping[str, Any]) -> bool:
-    """Whether a recorded tool call completed without an error payload."""
-    response = call.get("response")
-    return not (isinstance(response, dict) and response.get("error"))
 
 
 def _still_bound(allowed: frozenset[str], state: AgentState) -> frozenset[str]:
     """The tools still worth binding, given what this turn and its replay have run."""
     spent = {
-        str(c.get("name"))
-        for c in state.get("tool_calls") or []
-        if routing.spends_turn_allowance(str(c.get("name")), c.get("args") or {})
-        or (str(c.get("name")) == "search_literature" and _call_succeeded(c))
+        str(call.get("name"))
+        for call in state.get("tool_calls") or []
+        if routing.spends_turn_allowance(
+            str(call.get("name")), call.get("args") or {})
     }
-    replayed = [c for c in state.get("replayed_tool_calls") or [] if isinstance(c, dict)]
+    replayed = [
+        call for call in state.get("replayed_tool_calls") or [] if isinstance(call, dict)
+    ]
     declared = bool(state.get("follow_up_declared") or state.get("risk_driver_question"))
     return frozenset(
         name for name in allowed
-        if not ((name in ONCE_PER_TURN or name == "search_literature") and name in spent)
-        and not (name in routing.ONCE_PER_TRANSCRIPT_TOOLS and _fulfilled_by_replay(name, replayed))
+        if not (name in ONCE_PER_TURN and name in spent)
+        and not (name in ONCE_PER_TRANSCRIPT and _fulfilled_by_replay(name, replayed))
         and not (declared and _redundant_on_declared_turn(name, state))
     )
 
 
+def _transcript_carries_attribution(state: AgentState) -> bool:
+    """Whether the session already holds the model's risk attribution."""
+    record = state.get("evidence_state")
+    if record is not None:
+        return record.prediction is not None
+    return any(
+        call.get("name") == "predict_readmission"
+        for call in state.get("replayed_tool_calls") or []
+    )
+
+
 def _session_holds_evidence(
-    state: AgentState, *, wants_literature: bool = False,
-    risk_driver_question: bool = False, risk_score_question: bool = False,
+    state: AgentState,
+    *,
+    wants_literature: bool = False,
+    risk_driver_question: bool = False,
+    risk_score_question: bool = False,
 ) -> bool:
     """Whether the session already holds the evidence THIS question needs."""
-    record, replayed = state.get("evidence_state"), state.get("replayed_tool_calls") or []
+    record = state.get("evidence_state")
     if record is None:
         if risk_driver_question or risk_score_question:
-            return any(c.get("name") == "predict_readmission" for c in replayed)
+            return _transcript_carries_attribution(state)
         if wants_literature:
-            return bool(state.get("thread_literature")) or any(str(c.get("name")) in routing.LITERATURE_TOOLS for c in replayed)
-        return bool(replayed)
+            return bool(state.get("thread_literature")) or any(
+                str(call.get("name")) in routing.LITERATURE_TOOLS
+                for call in state.get("replayed_tool_calls") or []
+            )
+        return bool(state.get("replayed_tool_calls"))
     if risk_driver_question or risk_score_question:
         return record.prediction is not None
     if wants_literature:
         return bool(record.literature) or bool(state.get("thread_literature"))
-    return bool(record.position_count() or record.checked_sections or record.checked_labs or record.prediction is not None)
+    return bool(
+        record.position_count()
+        or record.checked_sections
+        or record.checked_labs
+        or record.prediction is not None
+    )
 
 
 def _record_has_content(record: Any) -> bool:
     """Whether this record says anything a model needs to be told."""
-    return bool(record.position_count() or record.checked_sections or record.checked_labs or record.prediction or record.literature)
-
-
-def _working_context_block(admission_context: str, encounter_type: str | None) -> str:
-    """Format explicit admission metadata and outpatient notice without hidden `ContextVar`s."""
-    parts = [(admission_context or "").strip()]
-    if encounter.is_outpatient(encounter_type) is True:
-        parts.append(prompts.encounter_notice_block())
-    return "\n\n".join(part for part in parts if part)
+    return bool(
+        record.position_count()
+        or record.checked_sections
+        or record.checked_labs
+        or record.prediction
+        or record.literature
+    )
 
 
 def _working_memory(state: AgentState, allowed: frozenset[str]) -> str:
@@ -327,415 +440,355 @@ def _working_memory(state: AgentState, allowed: frozenset[str]) -> str:
     parts: list[str] = []
     record = state.get("evidence_state")
     if record is not None and _record_has_content(record):
-        parts.append(record.render_for_prompt(administrative_values(state.get("admission_context") or "")))
+        parts.append(record.render_for_prompt(
+            administrative_values(state.get("admission_context") or "")))
     unread = _unqueried_analytes(state)
     if unread:
-        parts.append(prompts.UNQUERIED_ANALYTES_NOTICE.format(analytes=", ".join(unread)))
+        parts.append(prompts.UNQUERIED_ANALYTES_NOTICE.format(
+            analytes=", ".join(unread)))
     withdrawn = sorted(allowed - _still_bound(allowed, state))
     if withdrawn:
         parts.append(prompts.TRANSCRIPT_NOTICE.format(
-            contents=", ".join(routing.RESULT_NOUNS.get(n, n) for n in withdrawn).lower(),
+            contents=", ".join(
+                routing.RESULT_NOUNS.get(name, name) for name in withdrawn
+            ).lower(),
         ))
-    context = _working_context_block(state.get("admission_context") or "", state.get("encounter_type"))
-    return "\n\n".join([*parts, context] if context else parts)
+    context = _context_block(
+        state.get("admission_context") or "",
+        state.get("hadm_id"),
+    ).strip()
+    if context:
+        parts.append(context)
+    return "\n\n".join(parts)
 
 
 def _held_analyte_vocabulary(record: Any) -> str:
     """Every analyte word the session already has a statement about, as one haystack."""
     parts: list[str] = []
-    for factor in (getattr(record, "prediction", None) or {}).get("top_factors") or []:
-        feature = str(factor.get("feature") or "").strip() if isinstance(factor, dict) else ""
+    prediction = getattr(record, "prediction", None) or {}
+    for factor in prediction.get("top_factors") or []:
+        if not isinstance(factor, dict):
+            continue
+        feature = str(factor.get("feature") or "").strip()
         if feature:
-            parts.extend((feature.replace("_", " "), label_for(feature)))
+            parts.append(feature.replace("_", " "))
+            parts.append(label_for(feature))
     for item in (getattr(record, "items", {}) or {}).values():
-        parts.extend((str(getattr(item, "section", "") or "").strip().replace("_", " "), str(getattr(item, "text", "") or "")))
-    parts.extend(str(a) for a in (getattr(record, "checked_labs", {}) or {}))
+        section = str(getattr(item, "section", "") or "").strip()
+        if section:
+            parts.append(section.replace("_", " "))
+        text = str(getattr(item, "text", "") or "")
+        if text:
+            parts.append(text)
+    for analyte in (getattr(record, "checked_labs", {}) or {}):
+        parts.append(str(analyte))
     return " ".join(parts).lower()
+
+
+def _session_names_analyte(analyte: str, record: Any) -> bool:
+    """Whether the session can already speak to this analyte."""
+    stem = str(analyte or "").strip().lower()
+    if not stem:
+        return False
+    haystack = _held_analyte_vocabulary(record)
+    if not haystack:
+        return False
+    if stem.rstrip("s") in haystack:
+        return True
+    for word in stem.replace("_", " ").split():
+        if len(word) > 3 and word.rstrip("s") in haystack:
+            return True
+    return False
 
 
 def _unqueried_analytes(state: AgentState) -> list[str]:
     """The analytes this question names that the session has not read or refused."""
-    named = analytes_canonical(str(state.get("question") or ""))
-    if not named or "get_lab_trends" not in (state.get("allowed_tools") or routing.FREETEXT_TOOLS):
+    question = str(state.get("question") or "")
+    named = routing.lab_analytes_named(question)
+    if not named:
+        return []
+    allowed = state.get("allowed_tools") or routing.FREETEXT_TOOLS
+    if "get_lab_trends" not in allowed:
         return []
     record = state.get("evidence_state")
-    read = {str(k).strip().lower() for k in (getattr(record, "checked_labs", {}) or {})} if record is not None else set()
-    unread = [a for a in named if a not in read]
-    haystack = _held_analyte_vocabulary(record) if unread and record is not None else ""
-    if not haystack:
-        return unread
+    read = set(getattr(record, "checked_labs", {}) or {}) if record is not None else set()
     return [
-        a for a in unread
-        if a.rstrip("s") not in haystack and not any(len(w) > 3 and w.rstrip("s") in haystack for w in a.replace("_", " ").split())
+        analyte for analyte in named
+        if analyte not in read
+        and not (record is not None and _session_names_analyte(analyte, record))
     ]
 
 
 def _with_overlay(conversation: list[BaseMessage], overlay: str) -> list[BaseMessage]:
-    """Place the overlay immediately before the current turn's `HumanMessage`."""
+    """Place the overlay immediately before the message the model is answering."""
     message = HumanMessage(content=overlay)
-    for idx in range(len(conversation) - 1, -1, -1):
-        if isinstance(conversation[idx], HumanMessage):
-            return [*conversation[:idx], message, *conversation[idx:]]
+    if conversation and isinstance(conversation[-1], HumanMessage):
+        return [*conversation[:-1], message, conversation[-1]]
     return [*conversation, message]
 
 
-@dataclass(frozen=True)
-class GraphConfig:
-    """Typed configuration for compiling one free-text LangGraph turn."""
-
-    model: str = MODEL_ID
-    on_event: Callable[[dict[str, Any]], None] | None = None
-    question_kind: str | None = None
-    guard: Callable[[str, dict], dict | None] | None = None
-    prose_stream: bool = False
-    manifest_answers_question: bool = False
-    risk_driver_question: bool = False
-    wants_literature: bool = False
-    lab_driver_question: bool = False
-    follow_up_declared: bool = False
-    risk_score_question: bool = False
-    question: str = ""
-    domains: frozenset[str] | None = None
-    administrative: Mapping[str, str] | None = None
-    intent: str | None = None
-    allowed_tools: frozenset[str] | None = None
-
-
-@dataclass(frozen=True)
-class TurnSpec:
-    """Packaged request inputs shared across `ask`, `_ask_command`, and free-text setup."""
-
-    question: str
-    model: str = MODEL_ID
-    on_event: Callable[[dict[str, Any]], None] | None = None
-    question_kind: str | None = None
-    hadm_id: int | None = None
-    topic: str | None = None
-    turns: list[dict[str, str]] | None = None
-    prose_stream: bool = False
-    admission_context: str = ""
-    run_tag: str | None = None
-    intent: str | None = None
-    context_task: Any = None
-    encounter_type: str | None = None
-
-
-@dataclass(frozen=True)
-class _GraphRuntime:
-    toolbox: MCPToolbox
-    cfg: GraphConfig
-    allowed: frozenset[str]
-    chat_model: Any
-    llm: Any
-    llm_retrieving: Any
-
-
-def _session_covers_question(state: AgentState, cfg: GraphConfig) -> bool:
-    """Whether replayed session evidence already covers every domain this question asks about."""
-    if not state.get("replayed_tool_calls") or not (cfg.question or "").strip():
-        return False
-    record = state.get("evidence_state")
-    if record is None:
-        return False
-    if not _session_holds_evidence(
-        state,
-        wants_literature=cfg.wants_literature,
-        risk_driver_question=cfg.risk_driver_question,
-        risk_score_question=cfg.risk_score_question,
-    ):
-        return False
-    domains = cfg.domains if cfg.domains is not None else routing.question_domains(cfg.question, intent=cfg.intent)
-    if cfg.wants_literature or routing.DOMAIN_LITERATURE in domains:
-        if _asks_for_additional_literature(cfg.question):
-            return False
-        if not (getattr(record, "literature", None) or state.get("thread_literature")):
-            return False
-    if cfg.risk_score_question or cfg.risk_driver_question or routing.DOMAIN_RISK in domains or routing.mentions_readmission(cfg.question):
-        if getattr(record, "prediction", None) is None:
-            return False
-        if cfg.risk_driver_question and not cfg.lab_driver_question and not getattr(record, "checked_sections", None):
-            return False
-    if routing.DOMAIN_MEDICATIONS in domains:
-        items = list((getattr(record, "items", {}) or {}).values())
-        has_meds = any(str(getattr(i, "source_tool", "")) == "discharge_medications" for i in items)
-        has_notes = any(str(getattr(i, "source_tool", "")) in routing.NOTE_SEARCH_TOOLS for i in items)
-        if not (has_meds and has_notes):
-            return False
-    if routing.DOMAIN_LABS in domains or cfg.lab_driver_question:
-        if not getattr(record, "checked_labs", None):
-            return False
-        if routing.asks_for_the_whole_panel(cfg.question) and not _fulfilled_by_replay(
-            "get_lab_trends", state.get("replayed_tool_calls") or []
-        ):
-            return False
-    if routing.DOMAIN_CHART in domains or routing.DOMAIN_CARE_PLAN in domains:
-        if not getattr(record, "checked_sections", None):
-            return False
-    if not domains and not cfg.wants_literature and not cfg.risk_score_question and not cfg.risk_driver_question:
-        if not cfg.follow_up_declared:
-            return False
-    return True
-
-
-def _ready_for_direct_answer(state: AgentState, cfg: GraphConfig) -> bool:
-    """Whether tools can be unbound so the model streams prose live."""
-    if cfg.manifest_answers_question:
-        return True
-    calls = state.get("tool_calls") or []
-    if (state.get("retrieval_demanded") and not calls) or _unqueried_analytes(state):
-        return False
-    if calls:
-        if cfg.wants_literature:
-            if any(c.get("name") in routing.LITERATURE_TOOLS and _call_succeeded(c) for c in calls):
-                return True
-            if _asks_for_additional_literature(cfg.question) or not _session_holds_evidence(state, wants_literature=True):
-                return False
-        return any(
-            c.get("name") in routing.FREETEXT_TOOLS
-            and _call_succeeded(c)
-            and (c.get("name") != "rag_search_sections" or bool((c.get("response") or {}).get("passages")))
-            for c in calls
-        )
-    return False
-
-
-def _is_pre_tool_hop(state: AgentState, cfg: GraphConfig, remaining: frozenset[str]) -> bool:
-    """Whether `_route_after_agent` requires a tool call before accepting a prose reply."""
-    if not remaining:
-        return False
-    if state.get("retrieval_demanded") and not state.get("tool_calls"):
-        return True
-    if state.get("tool_calls") or cfg.manifest_answers_question:
-        return False
-    if cfg.wants_literature and _asks_for_additional_literature(cfg.question):
-        return True
-    return not _session_holds_evidence(
-        state,
-        wants_literature=cfg.wants_literature,
-        risk_driver_question=cfg.risk_driver_question,
-        risk_score_question=cfg.risk_score_question,
-    )
-
-
-def _bound_for(state: AgentState, rt: _GraphRuntime) -> Any:
-    """The model, bound to what this turn may still call."""
-    if _ready_for_direct_answer(state, rt.cfg):
-        return rt.chat_model
-    remaining = _still_bound(rt.allowed, state)
-    if not remaining:
-        return rt.chat_model
-    force_tool = bool(state.get("retrieval_demanded")) and not state.get("tool_calls")
-    if remaining == rt.allowed:
-        return rt.llm_retrieving if force_tool else rt.llm
-    tools = _tools(rt.toolbox, allowed=remaining)
-    if not tools:
-        return rt.chat_model
-    return rt.chat_model.bind_tools(tools, tool_choice="any") if force_tool else rt.chat_model.bind_tools(tools)
-
-
-def _is_malformed_tool_call(msg: Any) -> bool:
-    return (
-        model_gateway.finish_reason(msg) == "MALFORMED_FUNCTION_CALL"
-        and not getattr(msg, "tool_calls", None)
-        and not _has_tool_call(msg)
-        and not text_of(getattr(msg, "content", "")).strip()
-    )
-
-
-async def _call_model(
-    client: Any,
-    msgs: list[BaseMessage],
-    cfg: GraphConfig,
-    *,
-    immediate: bool,
-    emit_deltas: bool = True,
-) -> AIMessage:
-    if cfg.prose_stream and cfg.on_event is not None:
-        if not emit_deltas:
-            try:
-                sig = inspect.signature(_streamed_turn)
-                accepts_emit_deltas = (
-                    "emit_deltas" in sig.parameters
-                    or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                )
-            except (TypeError, ValueError):
-                accepts_emit_deltas = True
-            if accepts_emit_deltas:
-                return await _streamed_turn(
-                    client, msgs, cfg.on_event, immediate=immediate, emit_deltas=False,
-                )
-
-            def _filtered_on_event(event: dict[str, Any]) -> None:
-                if isinstance(event, dict) and event.get("stage") == stages.STAGE_ANSWER_DELTA:
-                    return
-                cfg.on_event(event)
-
-            return await _streamed_turn(client, msgs, _filtered_on_event, immediate=immediate)
-        return await _streamed_turn(client, msgs, cfg.on_event, immediate=immediate)
-    failover = getattr(model_gateway, "ainvoke_with_failover", None)
-    if callable(failover):
-        return await failover(client, msgs)
-    return await client.ainvoke(msgs)
-
-
-def _route_after_agent(state: AgentState, cfg: GraphConfig, allowed: frozenset[str]) -> str:
-    last = state["messages"][-1]
-    if isinstance(last, AIMessage) and last.tool_calls:
-        spent = max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
-        return END if spent >= MAX_TOOL_CALLS_PER_TURN else "tools"
-    if state["tool_calls"] or state["retrieval_demanded"] or not text_of(getattr(last, "content", "")).strip() or cfg.manifest_answers_question:
-        return END
-    if _session_holds_evidence(
-        state, wants_literature=cfg.wants_literature,
-        risk_driver_question=cfg.risk_driver_question, risk_score_question=cfg.risk_score_question,
-    ):
-        return END
-    return "demand_retrieval" if _still_bound(allowed, state) else END
-
-
-def _saw_current_turn_model_step(state: AgentState) -> bool:
-    """Whether this turn has already run a model round or prefetched/demanded retrieval."""
-    if state.get("tool_calls") or state.get("retrieval_demanded"):
-        return True
-    for message in reversed(state.get("messages") or []):
-        if isinstance(message, AIMessage):
-            return True
-        if isinstance(message, HumanMessage) and message.content != prompts.RETRIEVAL_DEMAND:
-            return False
-    return False
-
-
-async def _run_agent_step(state: AgentState, rt: _GraphRuntime) -> dict:
-    spent = max(len(state.get("tool_calls") or []), state.get("tool_attempts") or 0)
-    answering_llm = rt.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else _bound_for(state, rt)
-    remaining = _still_bound(rt.allowed, state)
-    pre_tool_hop = (
-        spent < MAX_TOOL_CALLS_PER_TURN
-        and not _ready_for_direct_answer(state, rt.cfg)
-        and bool(_tools(rt.toolbox, allowed=remaining))
-        and _is_pre_tool_hop(state, rt.cfg, remaining)
-    )
-    cites = cite_labels_from(state.get("evidence_state"), state.get("tool_calls"))
-    if _saw_current_turn_model_step(state):
-        stage_event = stages.reviewing_event(cite_labels=cites)
-    elif any(isinstance(m, AIMessage) for m in state["messages"]):
-        stage_event = stages.reviewing_event(
-            cite_labels=cites,
-            label="Planning Clinical Lookup" if pre_tool_hop else "Checking Session Evidence",
-        )
-    else:
-        stage_event = stages.planning_event(rt.cfg.question_kind)
-    stages.emit(rt.cfg.on_event, stage_event)
-    force_tool = bool(state.get("retrieval_demanded")) and not state.get("tool_calls")
-    can_stream_prose = (not force_tool) and not pre_tool_hop
-    conversation = list(state["messages"])
-    has_frozen_overlay = "turn_overlay" in state and state["turn_overlay"] is not None
-    overlay = state["turn_overlay"] if has_frozen_overlay else _working_memory(state, rt.allowed)
-    if overlay:
-        conversation = _with_overlay(conversation, overlay)
-    response = await _call_model(
-        answering_llm, conversation, rt.cfg,
-        immediate=can_stream_prose, emit_deltas=not pre_tool_hop,
-    )
-    if _is_malformed_tool_call(response) and answering_llm is not rt.chat_model:
-        logger.warning("agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance")
-        response = await _call_model(
-            answering_llm, [*conversation, HumanMessage(content=prompts.MALFORMED_TOOL_CALL_RETRY)],
-            rt.cfg, immediate=can_stream_prose, emit_deltas=not pre_tool_hop,
-        )
-    if _is_malformed_tool_call(response):
-        logger.warning("agent_node falling back to unbound model after MALFORMED_FUNCTION_CALL")
-        response = await _call_model(
-            rt.chat_model, [*conversation, HumanMessage(content=prompts.UNBOUND_FALLBACK_RETRY)],
-            rt.cfg, immediate=True, emit_deltas=True,
-        )
-    if spent >= MAX_TOOL_CALLS_PER_TURN:
-        response = _budget_exhausted_turn(response)
-    result: dict[str, Any] = {"messages": [response], "tool_calls": [], "tool_attempts": 0}
-    if not has_frozen_overlay:
-        result["turn_overlay"] = overlay
-    return result
-
-
-async def _run_tool_step(state: AgentState, rt: _GraphRuntime) -> dict:
-    last = state["messages"][-1]
-    calls = last.tool_calls if isinstance(last, AIMessage) else []
-    messages, recorded = await _execute_tool_calls(
-        rt.toolbox, calls, rt.cfg.on_event, guard=rt.cfg.guard,
-        project=lambda name, payload: presented_for_model(name, payload, rt.cfg.administrative),
-        already_called=list(state.get("tool_calls") or []),
-        used_up=rt.allowed - _still_bound(rt.allowed, state),
-        cite_offset=citations.citation_bound(
-            state.get("tool_calls") or [], state.get("replayed_tool_calls") or [],
-            evidence_state=state.get("evidence_state"),
-        ),
-        evidence_state=state.get("evidence_state"), hadm_id=state.get("hadm_id"),
-        attempted=state.get("tool_attempts") or 0,
-    )
-    return {"messages": messages, "tool_calls": recorded, "tool_attempts": len(calls), "evidence_state": state.get("evidence_state")}
-
-
-def build_graph(toolbox: MCPToolbox, config: GraphConfig | None = None):
-    """Compile the graph. `config.on_event` receives progress stages; None disables them."""
-    cfg = config or GraphConfig()
-    allowed = cfg.allowed_tools if cfg.allowed_tools is not None else _freetext_allowed(
-        cfg.risk_driver_question, cfg.wants_literature, cfg.lab_driver_question,
-        cfg.follow_up_declared, cfg.risk_score_question,
-        question=cfg.question, domains=cfg.domains, intent=cfg.intent,
-    )
+def build_graph(
+    toolbox: MCPToolbox,
+    model: str = MODEL_ID,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    question_kind: str | None = None,
+    guard: Callable[[str, dict], dict | None] | None = None,
+    prose_stream: bool = False,
+    manifest_answers_question: bool = False,
+    risk_driver_question: bool = False,
+    wants_literature: bool = False,
+    lab_driver_question: bool = False,
+    follow_up_declared: bool = False,
+    risk_score_question: bool = False,
+    question: str = "",
+    domains: frozenset[str] | None = None,
+    administrative: Mapping[str, str] | None = None,
+    intent: str | None = None,
+):
+    """Compile the graph. `on_event` receives progress stages; None disables them."""
+    allowed = _freetext_allowed(risk_driver_question, wants_literature,
+                               lab_driver_question, follow_up_declared,
+                               risk_score_question, question=question, domains=domains)
     freetext_tools = _tools(toolbox, allowed=allowed)
-    chat_model = model_gateway.build_llm(cfg.model, call_profile=model_gateway.CALL_PROFILE_LOW)
+    chat_model = model_gateway.build_llm(
+        model, call_profile=model_gateway.CALL_PROFILE_LOW)
     llm = chat_model.bind_tools(freetext_tools)
     llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
-    rt = _GraphRuntime(toolbox, cfg, allowed, chat_model, llm, llm_retrieving)
+
+    def _ready_for_direct_answer(state: AgentState) -> bool:
+        """Whether tools can be unbound so the model streams prose live."""
+        if manifest_answers_question:
+            return True
+        if state.get("retrieval_demanded") or _unqueried_analytes(state):
+            return False
+        calls = state.get("tool_calls") or []
+        if not calls or wants_literature:
+            return False
+        return any(
+            c.get("name") in routing.FREETEXT_TOOLS
+            and not (isinstance(c.get("response"), dict) and c["response"].get("error"))
+            and (
+                c.get("name") != "rag_search_sections"
+                or bool((c.get("response") or {}).get("passages"))
+            )
+            for c in calls
+        )
+
+    def bound_for(state: AgentState) -> Any:
+        """The model, bound to what this turn may still call."""
+        if _ready_for_direct_answer(state):
+            return chat_model
+        remaining = _still_bound(allowed, state)
+        if remaining == allowed:
+            return llm_retrieving if state["retrieval_demanded"] else llm
+        if not remaining:
+            return chat_model
+        tools = _tools(toolbox, allowed=remaining)
+        if not tools:
+            return chat_model
+        if state["retrieval_demanded"]:
+            return chat_model.bind_tools(tools, tool_choice="any")
+        return chat_model.bind_tools(tools)
 
     async def agent_node(state: AgentState) -> dict:
-        return await _run_agent_step(state, rt)
+        seen_a_model_turn = any(
+            isinstance(m, AIMessage) for m in state["messages"]
+        )
+        _emit(
+            on_event,
+            stages.reviewing_event(
+                cite_labels=cite_labels_from(
+                    state.get("evidence_state"), state.get("tool_calls"),
+                ),
+            )
+            if seen_a_model_turn
+            else stages.planning_event(question_kind),
+        )
+        response: AIMessage
+        spent = _spent(state)
+        if spent >= MAX_TOOL_CALLS_PER_TURN:
+            answering_llm = chat_model
+        else:
+            answering_llm = bound_for(state)
+        conversation = list(state["messages"])
+        overlay = _working_memory(state, allowed)
+        if overlay:
+            conversation = _with_overlay(conversation, overlay)
+        async def _call_model(client: Any, msgs: list[BaseMessage]) -> AIMessage:
+            if prose_stream and on_event is not None:
+                return await _streamed_turn(
+                    client, msgs, on_event, immediate=client is chat_model,
+                )
+            return await client.ainvoke(msgs)
+
+        def _is_malformed_tool_call(msg: Any) -> bool:
+            return (
+                model_gateway.finish_reason(msg) == "MALFORMED_FUNCTION_CALL"
+                and not getattr(msg, "tool_calls", None)
+                and not _has_tool_call(msg)
+                and not text_of(getattr(msg, "content", "")).strip()
+            )
+
+        unbound_retry_msg = (
+            "No tools are available for this response. Do not attempt a function or tool call; "
+            "answer directly in plain clinical prose using only the evidence already present "
+            "in the session."
+        )
+        response = await _call_model(answering_llm, conversation)
+        if _is_malformed_tool_call(response):
+            if answering_llm is chat_model:
+                logger.warning(
+                    "agent_node hit MALFORMED_FUNCTION_CALL on unbound model; retrying with prose-only guidance"
+                )
+                response = await _call_model(
+                    chat_model,
+                    [*conversation, HumanMessage(content=unbound_retry_msg)],
+                )
+            else:
+                logger.warning(
+                    "agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance"
+                )
+                retry_conversation = [
+                    *conversation,
+                    HumanMessage(
+                        content=(
+                            "Your previous tool call was rejected as a malformed function call. "
+                            "Retry using simple, valid JSON arguments matching the tool schema "
+                            "(for search_literature, pass only {\"query\": \"<2 to 5 clinical keywords>\", "
+                            "\"max_results\": 5}), or answer directly from the session evidence if no "
+                            "new tool call is needed."
+                        )
+                    ),
+                ]
+                response = await _call_model(answering_llm, retry_conversation)
+                if _is_malformed_tool_call(response):
+                    logger.warning(
+                        "agent_node retry still hit MALFORMED_FUNCTION_CALL; falling back to unbound model"
+                    )
+                    response = await _call_model(
+                        chat_model,
+                        [*conversation, HumanMessage(content=unbound_retry_msg)],
+                    )
+        if spent >= MAX_TOOL_CALLS_PER_TURN:
+            response = _budget_exhausted_turn(response)
+        return {
+            "messages": [response],
+            "tool_calls": [],
+            "tool_attempts": 0,
+        }
 
     async def tool_node(state: AgentState) -> dict:
-        return await _run_tool_step(state, rt)
+        last = state["messages"][-1]
+        calls = last.tool_calls if isinstance(last, AIMessage) else []
 
-    async def demand_retrieval_node(_state: AgentState) -> dict:
-        return {"messages": [HumanMessage(content=prompts.RETRIEVAL_DEMAND)], "retrieval_demanded": True}
+        messages, recorded = await _execute_tool_calls(
+            toolbox, calls, on_event, guard=guard,
+            project=lambda name, payload: _presented_for_model(
+                name, payload, administrative),
+            already_called=list(state.get("tool_calls") or []),
+            used_up=allowed - _still_bound(allowed, state),
+            cite_offset=citations.citation_bound(
+                state.get("tool_calls") or [], state.get("replayed_tool_calls") or [],
+                evidence_state=state.get("evidence_state"),
+            ),
+            evidence_state=state.get("evidence_state"),
+            hadm_id=state.get("hadm_id"),
+            attempted=state.get("tool_attempts") or 0,
+        )
+        return {"messages": messages, "tool_calls": recorded,
+                "tool_attempts": len(calls),
+                "evidence_state": state.get("evidence_state")}
 
-    async def route_after_agent(state: AgentState) -> str:
-        return _route_after_agent(state, cfg, allowed)
+    async def demand_retrieval_node(state: AgentState) -> dict:
+        return {
+            "messages": [HumanMessage(content=prompts.RETRIEVAL_DEMAND)],
+            "retrieval_demanded": True,
+        }
+
+    def route(state: AgentState) -> str:
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and last.tool_calls:
+            if len(state.get("tool_calls") or []) >= MAX_TOOL_CALLS_PER_TURN:
+                return END
+            return "tools"
+        if state["tool_calls"] or state["retrieval_demanded"]:
+            return END
+        answer = text_of(getattr(last, "content", ""))
+        if not answer.strip():
+            return END
+        if manifest_answers_question:
+            return END
+        if _session_holds_evidence(
+            state,
+            wants_literature=wants_literature,
+            risk_driver_question=risk_driver_question,
+            risk_score_question=risk_score_question,
+        ):
+            return END
+        if not _still_bound(allowed, state):
+            return END
+        return "demand_retrieval"
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
     graph.add_node("demand_retrieval", demand_retrieval_node)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "demand_retrieval": "demand_retrieval", END: END})
+    graph.add_conditional_edges(
+        "agent",
+        route,
+        {"tools": "tools", "demand_retrieval": "demand_retrieval", END: END},
+    )
     graph.add_edge("tools", "agent")
     graph.add_edge("demand_retrieval", "agent")
     return graph.compile()
 
 
-def _call_profile_for(question_kind: str | None, model: str | None = None) -> str:
-    """Which call profile a turn's model work runs on, from its route and model."""
-    return model_gateway.formatting_profile(question_kind, model=model) if routing.is_command(question_kind) else model_gateway.CALL_PROFILE_LOW
+def _call_profile_for(question_kind: str | None) -> str:
+    """Which call profile a turn's model work runs on, from its route alone."""
+    if not routing.is_command(question_kind):
+        return model_gateway.CALL_PROFILE_LOW
+    return model_gateway.formatting_profile(question_kind)
 
 
 def _trace_metadata(
     hadm_id: int | None, question_kind: str | None, run_tag: str | None = None,
     turns: list[dict[str, str]] | None = None, intent: str | None = None,
-    *, allowed_tools: frozenset[str] | None = None, predicates: dict[str, bool] | None = None,
-    call_profile: str | None = None, model: str | None = None,
+    *,
+    allowed_tools: frozenset[str] | None = None,
+    predicates: dict[str, bool] | None = None,
+    call_profile: str | None = None,
 ) -> dict:
     """What a Langfuse trace needs in order to be found again by patient or by run."""
+    tags: list[str] = []
+    meta: dict[str, object] = {}
     run_tag = run_tag or observability.current_run_tag()
+
     turn_index = 1 + len(turns or [])
-    tags, meta = [f"turn:{turn_index}"], {"turn": turn_index}
-    for key, prefix, val in (("hadm_id", "hadm", hadm_id), ("command", "command", question_kind), ("code_revision", "rev", observability.CODE_REVISION), ("intent", "intent", intent), ("run_tag", "run", run_tag)):
-        if val is not None and val != "":
-            tags.append(f"{prefix}:{val}")
-            meta[key] = str(val)
-    if run_tag and hadm_id is not None:
-        meta["langfuse_session_id"] = f"{run_tag}:hadm_{hadm_id}"
-    resolved_model, default_profile = model_gateway.command_model_and_profile(question_kind, model or MODEL_ID) if routing.is_command(question_kind) else (model or MODEL_ID, model_gateway.CALL_PROFILE_LOW)
-    profile_name = call_profile or default_profile
-    meta.update({"model": resolved_model, "llm_profile": profile_name, "thinking_level": model_gateway.resolved_thinking_level(profile_name), "allowed_tools": sorted(allowed_tools or ())})
+    tags.append(f"turn:{turn_index}")
+    meta["turn"] = turn_index
+
+    if hadm_id is not None:
+        tags.append(f"hadm:{hadm_id}")
+        meta["hadm_id"] = str(hadm_id)
+    if question_kind:
+        tags.append(f"command:{question_kind}")
+        meta["command"] = str(question_kind)
+    if observability.CODE_REVISION:
+        tags.append(f"rev:{observability.CODE_REVISION}")
+        meta["code_revision"] = str(observability.CODE_REVISION)
+    if intent:
+        tags.append(f"intent:{intent}")
+        meta["intent"] = str(intent)
+    if run_tag:
+        tags.append(f"run:{run_tag}")
+        meta["run_tag"] = str(run_tag)
+        if hadm_id is not None:
+            meta["langfuse_session_id"] = f"{run_tag}:hadm_{hadm_id}"
+    profile_name = call_profile or _call_profile_for(question_kind)
+    meta["llm_profile"] = profile_name
+    meta["thinking_level"] = model_gateway.resolved_thinking_level(profile_name)
+    meta["allowed_tools"] = sorted(allowed_tools or ())
     if predicates is None and routing.is_command(question_kind):
         predicates = {"wants_literature": turn_is_about_literature("", question_kind)}
     for name, value in (predicates or {}).items():
@@ -744,28 +797,46 @@ def _trace_metadata(
     return meta
 
 
-def turn_scope(
-    question_kind: str | None, hadm_id: int | None = None, turns: list[dict[str, str]] | None = None,
-    run_tag: str | None = None, intent: str | None = None, *, model: str | None = None,
-) -> tuple[str, dict]:
+def turn_scope(question_kind: str | None, hadm_id: int | None = None,
+               turns: list[dict[str, str]] | None = None,
+               run_tag: str | None = None, intent: str | None = None,
+               ) -> tuple[str, dict]:
     """The trace's name and metadata for one turn — one definition, both routes."""
-    metadata = _trace_metadata(hadm_id, question_kind, run_tag, turns, intent, model=model)
-    return (f"command.{question_kind}" if routing.is_command(question_kind) else f"free_text.turn{metadata.get('turn', 1)}"), metadata
+    metadata = _trace_metadata(hadm_id, question_kind, run_tag, turns, intent)
+    if routing.is_command(question_kind):
+        return f"command.{question_kind}", metadata
+    return f"free_text.turn{metadata.get('turn', 1)}", metadata
+
+
+INVALID_DECLINE_CORRECTION = """\
+Your last message was `{"evidence_found": false}`. That is not available to you here: this
+session has already retrieved evidence for this admission, and the evidence block above
+states what it holds. The application reads that object as "the chart does not cover the
+question" and tells the clinician exactly that, which would be untrue.
+
+Answer the question now, in prose, from the evidence you already have. If the evidence
+answers only part of it, answer that part and say plainly what it does not cover. Do not
+return the object again, and do not ask for another search: the retrieval for this turn has
+already run.
+"""
 
 
 async def _correct_invalid_decline(
-    state: dict, *, model: str, allowed: frozenset[str],
-    on_event: Callable[[dict[str, Any]], None] | None = None, callbacks: list[Any] | None = None,
+    state: dict,
+    *,
+    model: str,
+    allowed: frozenset[str],
+    on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> str | None:
     """Ask once more when a decline contradicts evidence the session already holds."""
     conversation = list(state.get("messages") or [])
     overlay = _working_memory(state, allowed)
     if overlay:
         conversation = _with_overlay(conversation, overlay)
-    conversation.append(HumanMessage(content=prompts.INVALID_DECLINE_CORRECTION))
-    stages.emit(on_event, stages.reviewing_event())
-    llm = model_gateway.build_llm(model, call_profile=model_gateway.CALL_PROFILE_LOW)
-    response = await (llm.ainvoke(conversation, config={"callbacks": callbacks}) if callbacks else llm.ainvoke(conversation))
+    conversation.append(HumanMessage(content=INVALID_DECLINE_CORRECTION))
+    _emit(on_event, stages.reviewing_event())
+    response = await model_gateway.build_llm(
+        model, call_profile=model_gateway.CALL_PROFILE_LOW).ainvoke(conversation)
     answer = read_evidence_reply(text_of(getattr(response, "content", "")).strip())
     if answer.declined or not answer.text:
         return None
@@ -776,248 +847,356 @@ async def _correct_invalid_decline(
 def _foreign_admission_turn(question: str, hadm_id: int, trace_id: str = "") -> dict:
     """A question about another admission, answered without asking the model anything."""
     return {
-        "messages": [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=question)],
-        "tool_calls": [], "replayed_tool_calls": [], "command": None, "hadm_id": hadm_id,
-        "evidence_state": session_evidence.SessionEvidenceState(hadm_id=hadm_id), "replay_positions": 0,
-        "question": question, "allowed_tools": frozenset(), "wants_literature": False, "retrieval_demanded": False,
-        "deterministic_answer": answer_text.foreign_admission_refusal(), "zero_llm": True, "langfuse_trace_id": trace_id,
+        "messages": [SystemMessage(content=SYSTEM_PROMPT),
+                     HumanMessage(content=question)],
+        "tool_calls": [],
+        "replayed_tool_calls": [],
+        "command": None,
+        "hadm_id": hadm_id,
+        "evidence_state": session_evidence.SessionEvidenceState(hadm_id=hadm_id),
+        "replay_positions": 0,
+        "question": question,
+        "allowed_tools": frozenset(),
+        "wants_literature": False,
+        "retrieval_demanded": False,
+        "deterministic_answer": answer_text.foreign_admission_refusal(),
+        "zero_llm": True,
+        "langfuse_trace_id": trace_id,
     }
 
 
-def _effective_encounter_type(encounter_type: str | None, admission_context: str) -> str | None:
-    """Resolve explicit encounter classification, inferring outpatient from rendered manifest if needed."""
-    return encounter_type if encounter_type is not None else (encounter.OUTPATIENT if (admission_context and OUTPATIENT_LINE in admission_context) else None)
-
-
-@contextlib.contextmanager
-def _turn_span_with_id(name: str, metadata: dict):
-    """Open `name` span (or reuse active turn span) and yield `(span, trace_id)`."""
-    turn_root = observability.current_turn_span()
-    if turn_root is not None and metadata and callable(getattr(turn_root, "update", None)):
-        clean_meta = {k: v for k, v in metadata.items() if not k.startswith("langfuse_")}
-        if clean_meta:
-            try:
-                turn_root.update(metadata=clean_meta)
-            except Exception:  # noqa: BLE001 — tracing never fails a turn
-                logger.debug("could not update active turn_root metadata", exc_info=True)
-    cm = observability.observation(name, trace_metadata=metadata) if turn_root is None else contextlib.nullcontext(turn_root)
-    with cm as span:
-        yield span, (observability.span_trace_id(span) or observability.span_trace_id(turn_root) or observability.current_trace_id())
-
-
-def _build_freetext_run_config(graph_cfg: GraphConfig, spec: TurnSpec, allowed: frozenset[str]) -> tuple[dict, dict]:
-    """Construct LangGraph `config` and trace metadata for one free-text turn."""
-    trace_meta = _trace_metadata(
-        spec.hadm_id, spec.question_kind, spec.run_tag, spec.turns, spec.intent, allowed_tools=allowed,
-        predicates={"risk_driver": graph_cfg.risk_driver_question, "wants_literature": graph_cfg.wants_literature, "lab_driver": graph_cfg.lab_driver_question, "follow_up_declared": graph_cfg.follow_up_declared, "risk_score": graph_cfg.risk_score_question},
-        call_profile=model_gateway.CALL_PROFILE_LOW, model=graph_cfg.model,
+def _turn_trace_id(root_span, turn_root) -> str:
+    """The trace this turn belongs to, resolved while the span is still OPEN."""
+    return (
+        observability.span_trace_id(root_span)
+        or observability.span_trace_id(turn_root)
+        or observability.current_trace_id()
     )
-    run_config: dict[str, Any] = {"recursion_limit": RECURSION_LIMIT}
-    if trace_meta:
-        run_config["metadata"] = trace_meta
-    if (tracing := observability.handler()) is not None:
-        run_config["callbacks"] = [tracing]
-    return trace_meta, run_config
-
-
-async def _resolve_freetext_reply(
-    state: dict, graph_cfg: GraphConfig, allowed: frozenset[str], callbacks: list[Any] | None,
-) -> None:
-    """Apply evidence-reply contract, invalid-decline recovery, and postprocess settlement."""
-    raw_text = final_text(state)
-    reply = read_evidence_reply(raw_text)
-    fallback = answer_text.no_evidence_answer(graph_cfg.question, state.get("tool_calls") or [], declined=reply.declined, evidence_state=state.get("evidence_state"))
-    if fallback is not None:
-        if reply.text != raw_text:
-            answer_text.apply_model_reply(state, reply.text)
-        state["deterministic_answer"] = fallback
-    elif reply.declined:
-        record = state.get("evidence_state")
-        corrected = await _correct_invalid_decline(state, model=graph_cfg.model, allowed=allowed, on_event=graph_cfg.on_event, callbacks=callbacks) if (raw_text and record is not None and _record_has_content(record)) else None
-        if corrected is not None:
-            answer_text.apply_model_reply(state, corrected)
-        else:
-            logger.warning("model declined with no absence to report; calls: %s", ",".join(c.get("name") or "?" for c in state.get("tool_calls") or []) or "none")
-            answer_text.reject_model_reply(state)
-    elif reply.text != raw_text:
-        answer_text.apply_model_reply(state, reply.text)
-    _settle(state, prose=final_text(state))
-
-
-def _stamp_turn_outcome(
-    state: dict, root_span: Any, meta: dict, trace_id: str,
-    *, encounter_type: str | None, served: str | None, thinking: str | None, zero_llm: bool = False,
-) -> None:
-    state["served_model"], state["thinking_level"] = served, thinking
-    if "encounter_type" not in state and encounter_type is not None:
-        state["encounter_type"] = encounter_type
-    if "is_outpatient" not in state:
-        state["is_outpatient"] = encounter.is_outpatient(state.get("encounter_type", encounter_type))
-    observability.stamp_trace_tags(root_span, [*meta.get("langfuse_tags", []), f"tools:{len(state.get('tool_calls') or [])}"])
-    observability.stamp_span_model_metadata(root_span, model=served, thinking_level=thinking, zero_llm=zero_llm)
-    state["langfuse_trace_id"] = trace_id
-
-
-async def _ask_command(toolbox: MCPToolbox, spec: TurnSpec) -> dict:
-    """Execute one slash-command turn inside a root trace span and settle its state."""
-    tracing = observability.handler()
-    command_name, command_meta = turn_scope(spec.question_kind, spec.hadm_id, spec.turns, spec.run_tag, spec.intent, model=spec.model)
-    with _turn_span_with_id(command_name, command_meta) as (root_span, trace_id):
-        replay_state: dict = {}
-        replay_kwargs: dict[str, Any] = {
-            "hadm_id": spec.hadm_id,
-            "record_sink": replay_state,
-            "administrative": administrative_values(spec.admission_context),
-        }
-        try:
-            replay_params = inspect.signature(replay_messages).parameters
-            if "hydrate_missing" in replay_params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in replay_params.values()
-            ):
-                replay_kwargs["hydrate_missing"] = spec.question_kind != "literature"
-        except (TypeError, ValueError):
-            pass
-        _, replayed_calls, _ = await replay_messages(toolbox, spec.turns, **replay_kwargs)
-        command_state = await run_command(
-            toolbox, routing.command_for(spec.question_kind), spec.hadm_id,
-            topic=spec.topic, question=spec.question, model=spec.model, on_event=spec.on_event,
-            callbacks=[tracing] if tracing is not None else None, prose_stream=spec.prose_stream,
-            trace_metadata=command_meta, admission_context=spec.admission_context,
-            context_task=spec.context_task, encounter_type=spec.encounter_type,
-            replayed_calls=replayed_calls, evidence_state=replay_state.get("record"),
-        )
-        command_state["wants_literature"] = turn_is_about_literature(spec.question, spec.question_kind)
-        zero_llm = bool(command_state.get("zero_llm"))
-        if zero_llm:
-            served, thinking = None, None
-            command_meta.update({"model": None, "thinking_level": None, "llm_profile": None})
-        else:
-            served = command_state.get("served_model") or model_gateway.served_model(final_message(command_state)) or str(command_meta.get("model") or spec.model)
-            thinking = command_state.get("thinking_level") or command_meta.get("thinking_level")
-            command_meta["model"], command_meta["thinking_level"] = served, thinking
-        if "encounter_type" not in command_state and spec.encounter_type is not None:
-            command_state["encounter_type"] = spec.encounter_type
-        if "is_outpatient" not in command_state:
-            command_state["is_outpatient"] = encounter.is_outpatient(command_state.get("encounter_type", spec.encounter_type))
-        _settle(command_state, prose=final_text(command_state))
-        _stamp_turn_outcome(command_state, root_span, command_meta, trace_id, encounter_type=spec.encounter_type, served=served, thinking=thinking, zero_llm=zero_llm)
-    return command_state
-
-
-def _ask_foreign_admission(spec: TurnSpec) -> dict:
-    """Refuse a turn asking about an admission other than `spec.hadm_id`."""
-    refusal_name, refusal_meta = turn_scope(spec.question_kind, spec.hadm_id, spec.turns, spec.run_tag, spec.intent, model=spec.model)
-    with _turn_span_with_id(refusal_name, refusal_meta) as (refusal_span, trace_id):
-        observability.stamp_trace_tags(refusal_span, [*refusal_meta.get("langfuse_tags", []), "tools:0", "foreign_admission_refused"])
-        return _foreign_admission_turn(spec.question, spec.hadm_id, trace_id=trace_id)
 
 
 async def ask(
-    toolbox: MCPToolbox, question: str, model: str = MODEL_ID,
+    toolbox: MCPToolbox,
+    question: str,
+    model: str = MODEL_ID,
+    name: str | None = None,
+    tags: list[str] | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
-    question_kind: str | None = None, hadm_id: int | None = None,
-    topic: str | None = None, turns: list[dict[str, str]] | None = None,
-    prose_stream: bool = False, admission_context: str = "",
-    run_tag: str | None = None, intent: str | None = None,
-    context_task: Any = None, encounter_type: str | None = None,
+    question_kind: str | None = None,
+    hadm_id: int | None = None,
+    topic: str | None = None,
+    turns: list[dict[str, str]] | None = None,
+    prose_stream: bool = False,
+    admission_context: str = "",
+    run_tag: str | None = None,
+    intent: str | None = None,
+    context_task: Any = None,
 ) -> dict:
     """Run one question to completion. Returns the final state."""
-    effective_enc = _effective_encounter_type(encounter_type, admission_context)
-    spec = TurnSpec(
-        question=question, model=model, on_event=on_event, question_kind=question_kind,
-        hadm_id=hadm_id, topic=topic, turns=turns, prose_stream=prose_stream,
-        admission_context=admission_context, run_tag=run_tag, intent=intent,
-        context_task=context_task, encounter_type=effective_enc,
-    )
     if routing.is_command(question_kind):
-        return await _ask_command(toolbox, spec)
-    if routing.requests_foreign_admission(question, hadm_id):
-        return _ask_foreign_admission(spec)
+        tracing = observability.handler()
+        turn_root = observability.current_turn_span()
+        command_name, command_meta = turn_scope(
+            question_kind, hadm_id, turns, run_tag, intent)
+        span = (
+            observability.observation(command_name, trace_metadata=command_meta)
+            if turn_root is None
+            else contextlib.nullcontext(turn_root)
+        )
+        with span as root_span:
+            trace_id = _turn_trace_id(root_span, turn_root)
+            replay_state: dict = {}
+            _, replayed_calls, _thread_published = await replay_messages(
+                toolbox, turns, hadm_id=hadm_id, record_sink=replay_state,
+                administrative=administrative_values(admission_context))
+            command_state = await run_command(
+                toolbox,
+                routing.command_for(question_kind),
+                hadm_id,
+                topic=topic,
+                question=question,
+                model=model,
+                on_event=on_event,
+                callbacks=[tracing] if tracing is not None else None,
+                prose_stream=prose_stream,
+                trace_metadata=command_meta,
+                admission_context=admission_context,
+                context_task=context_task,
+                replayed_calls=replayed_calls,
+                evidence_state=replay_state.get("record"),
+            )
+            command_state["wants_literature"] = turn_is_about_literature(
+                question, question_kind)
+            _settle(command_state, prose=final_text(command_state))
+            observability.stamp_trace_tags(
+                turn_root if turn_root is not None else root_span,
+                [*command_meta.get("langfuse_tags", []),
+                 f"tools:{len(command_state.get('tool_calls') or [])}"],
+            )
+            command_state["langfuse_trace_id"] = trace_id
+        return command_state
 
-    administrative = administrative_values(admission_context)
-    replay_state: dict = {}
-    replayed, replayed_calls, thread_literature = await replay_messages(toolbox, turns, hadm_id=hadm_id, record_sink=replay_state, administrative=administrative)
-    session = replay_state.get("record")
-    replayed_positions = session.position_count() if session is not None else citations.citation_bound([], replayed_calls)
-    wants_lit = turn_is_about_literature(question, question_kind)
-    risk_driver, risk_score = routing.wants_risk_driver(question, intent), routing.asks_for_risk_score(question)
-    lab_driver, follow_up = routing.asks_about_a_lab_analyte(question), intent == "follow_up"
-    domains = routing.question_domains(question, intent=intent)
-    allowed = _freetext_allowed(risk_driver, wants_lit, lab_driver, follow_up, risk_score, question=question, intent=intent, domains=domains)
-    graph_cfg = GraphConfig(
-        model=model, on_event=on_event, question_kind=question_kind,
-        guard=lambda tool_name, args: _outbound_patient_identifier(tool_name, args, hadm_id),
-        prose_stream=prose_stream, manifest_answers_question=bool(admission_context) and routing.asks_for_administrative_detail(question),
-        risk_driver_question=risk_driver, wants_literature=wants_lit, lab_driver_question=lab_driver,
-        follow_up_declared=follow_up, risk_score_question=risk_score, question=question,
-        domains=domains, administrative=administrative, intent=intent, allowed_tools=allowed,
+    if routing.requests_foreign_admission(question, hadm_id):
+        turn_root = observability.current_turn_span()
+        refusal_name, refusal_meta = turn_scope(
+            question_kind, hadm_id, turns, run_tag, intent)
+        refusal_tags = [*refusal_meta.get("langfuse_tags", []), "tools:0",
+                        "foreign_admission_refused"]
+        trace = observability.span_trace_id(turn_root) or observability.current_trace_id()
+        if turn_root is None:
+            with observability.observation(
+                refusal_name, trace_metadata=refusal_meta,
+            ) as refusal_span:
+                observability.stamp_trace_tags(refusal_span, refusal_tags)
+                return _foreign_admission_turn(
+                    question, hadm_id,
+                    trace_id=observability.span_trace_id(refusal_span) or trace,
+                )
+        observability.stamp_trace_tags(turn_root, refusal_tags)
+        return _foreign_admission_turn(question, hadm_id, trace_id=trace)
+
+    manifest_answers_question = bool(admission_context) and (
+        routing.asks_for_administrative_detail(question)
     )
-    graph = build_graph(toolbox, graph_cfg)
-    trace_meta, config = _build_freetext_run_config(graph_cfg, spec, allowed)
-    with _turn_span_with_id(f"free_text.turn{trace_meta.get('turn', 1)}", trace_meta) as (root_span, trace_id):
-        prefetched = await _prefetch_labs(toolbox, session, question=question, hadm_id=hadm_id, on_event=on_event, cite_offset=replayed_positions, replayed=replayed_calls, include_named_analytes=risk_driver and lab_driver)
+
+    wants_literature = turn_is_about_literature(question, question_kind)
+
+    replay_state: dict = {}
+    replayed, replayed_calls, thread_literature = await replay_messages(
+        toolbox, turns, hadm_id=hadm_id, record_sink=replay_state,
+        administrative=administrative_values(admission_context))
+    session = replay_state.get("record") if hadm_id is not None else None
+    replayed_positions = (
+        session.position_count() if session is not None
+        else citations.citation_bound([], replayed_calls)
+    )
+
+    risk_driver_question = routing.wants_risk_driver(question, intent)
+    risk_score_question = routing.asks_for_risk_score(question)
+    lab_driver_question = routing.asks_about_a_lab_analyte(question)
+    follow_up_declared = intent == "follow_up"
+    question_domains = routing.question_domains(question, intent=intent)
+
+    graph = build_graph(
+        toolbox, model=model, on_event=on_event, question_kind=question_kind,
+        guard=lambda name, args: _outbound_patient_identifier(name, args, hadm_id),
+        prose_stream=prose_stream,
+        manifest_answers_question=manifest_answers_question,
+        risk_driver_question=risk_driver_question,
+        risk_score_question=risk_score_question,
+        intent=intent,
+        follow_up_declared=follow_up_declared,
+        wants_literature=wants_literature,
+        lab_driver_question=lab_driver_question,
+        question=question,
+        domains=question_domains,
+        administrative=administrative_values(admission_context),
+    )
+
+    config: dict = {"recursion_limit": RECURSION_LIMIT}
+    allowed_for_prompt = _freetext_allowed(
+        risk_driver_question,
+        wants_literature,
+        lab_driver_question,
+        follow_up_declared,
+        risk_score_question,
+        question=question,
+        intent=intent,
+        domains=question_domains,
+    )
+    trace_meta = _trace_metadata(
+        hadm_id, question_kind, run_tag, turns, intent,
+        allowed_tools=allowed_for_prompt,
+        predicates={
+            "risk_driver": risk_driver_question,
+            "wants_literature": wants_literature,
+            "lab_driver": lab_driver_question,
+            "follow_up_declared": follow_up_declared,
+            "risk_score": risk_score_question,
+        },
+        call_profile=model_gateway.CALL_PROFILE_LOW,
+    )
+    if trace_meta:
+        config["metadata"] = trace_meta
+    if name is not None:
+        config["run_name"] = name
+    if tags:
+        config["tags"] = list(tags)
+
+    tracing = observability.handler()
+    if tracing is not None:
+        config["callbacks"] = [tracing]
+
+    turn_root = observability.current_turn_span()
+    inner_name = f"free_text.turn{trace_meta.get('turn', 1)}"
+    span = (
+        observability.observation(inner_name, trace_metadata=trace_meta)
+        if turn_root is None
+        else contextlib.nullcontext(turn_root)
+    )
+    with span as root_span:
+        trace_id = _turn_trace_id(root_span, turn_root)
+        prefetched = (
+            await _prefetch_lab_series(
+                toolbox, session, question=question, hadm_id=hadm_id,
+                on_event=on_event, cite_offset=replayed_positions,
+            )
+            if risk_driver_question and lab_driver_question else []
+        )
+        prefetched += await _prefetch_full_panel(
+            toolbox, session, question=question, hadm_id=hadm_id,
+            on_event=on_event, cite_offset=replayed_positions,
+            replayed=[*(replayed_calls or []), *prefetched],
+        )
         system_prompt = prompts.compose_system_prompt(
-            allowed_tools=allowed, wants_literature=wants_lit,
-            has_literature=bool((session.literature if session is not None else None) or thread_literature),
-            risk_driver_question=risk_driver, risk_score_question=risk_score, lab_driver_question=lab_driver,
+            allowed_tools=allowed_for_prompt,
+            wants_literature=wants_literature,
+            has_literature=bool((session.literature if session is not None else None)
+                                or thread_literature),
+            risk_driver_question=risk_driver_question,
+            risk_score_question=risk_score_question,
+            lab_driver_question=lab_driver_question,
             has_prediction=(session is not None and session.prediction is not None),
-            has_labs=(session is not None and any(i.source_tool == "get_lab_trends" for i in session.items.values())),
-            domains=domains,
+            has_labs=(
+                session is not None
+                and any(item.source_tool == "get_lab_trends" for item in session.items.values())
+            ),
+            domains=question_domains,
         )
         graph_payload = {
-            "messages": [SystemMessage(content=system_prompt), *replayed, HumanMessage(content=routing.strip_admission_suffix(question, hadm_id))],
-            "tool_calls": list(prefetched), "tool_attempts": 0, "replayed_tool_calls": replayed_calls,
-            "thread_literature": thread_literature, "retrieval_demanded": False, "wants_literature": wants_lit,
-            "hadm_id": hadm_id, "admission_context": admission_context, "encounter_type": effective_enc,
-            "is_outpatient": encounter.is_outpatient(effective_enc), "evidence_state": session,
-            "replay_positions": replayed_positions, "question": question, "allowed_tools": allowed,
-            "follow_up_declared": follow_up, "risk_driver_question": risk_driver,
+            "messages": [
+                SystemMessage(content=system_prompt),
+                *replayed,
+                HumanMessage(content=routing.strip_admission_suffix(question, hadm_id)),
+            ],
+            "tool_calls": list(prefetched),
+            "tool_attempts": 0,
+            "replayed_tool_calls": replayed_calls,
+            "thread_literature": thread_literature,
+            "retrieval_demanded": False,
+            "wants_literature": wants_literature,
+            "hadm_id": hadm_id,
+            "admission_context": admission_context,
+            "evidence_state": session,
+            "replay_positions": replayed_positions,
+            "question": question,
+            "allowed_tools": allowed_for_prompt,
+            "follow_up_declared": follow_up_declared,
+            "risk_driver_question": risk_driver_question,
         }
-        initial_overlay = _working_memory(graph_payload, allowed)
-        graph_payload["turn_overlay"] = initial_overlay
         state = await graph.ainvoke(graph_payload, config=config)
-        served = model_gateway.served_model(final_message(state)) or model
-        _stamp_turn_outcome(state, root_span, trace_meta, trace_id, encounter_type=effective_enc, served=served, thinking=trace_meta.get("thinking_level"))
-        state["manifest_answered"] = graph_cfg.manifest_answers_question
+        observability.stamp_trace_tags(
+            turn_root if turn_root is not None else root_span,
+            [*trace_meta.get("langfuse_tags", []),
+             f"tools:{len(state.get('tool_calls') or [])}"],
+        )
+        state["langfuse_trace_id"] = trace_id
+        state["manifest_answered"] = manifest_answers_question
 
-    await _resolve_freetext_reply(state, graph_cfg, allowed, config.get("callbacks"))
-    tracing_callbacks = config.get("callbacks") or []
-    state["langfuse_trace_id"] = state.get("langfuse_trace_id") or observability.trace_id(tracing_callbacks[0] if tracing_callbacks else None)
+    reply = read_evidence_reply(final_text(state))
+    if reply.text != final_text(state):
+        answer_text.apply_model_reply(state, reply.text)
+
+    fallback = answer_text.no_evidence_answer(
+        question,
+        state.get("tool_calls") or [],
+        declined=reply.declined,
+        evidence_state=state.get("evidence_state"),
+    )
+    if fallback is not None:
+        state["deterministic_answer"] = fallback
+    elif reply.declined:
+        corrected = None
+        record = state.get("evidence_state")
+        if final_text(state) and record is not None and _record_has_content(record):
+            corrected = await _correct_invalid_decline(
+                state, model=model, allowed=allowed_for_prompt, on_event=on_event)
+        if corrected is not None:
+            answer_text.apply_model_reply(state, corrected)
+        else:
+            logger.warning(
+                "model declined with no absence to report; calls: %s",
+                ",".join(call.get("name") or "?" for call in state.get("tool_calls") or [])
+                or "none",
+            )
+            answer_text.reject_model_reply(state)
+
+    _settle(state, prose=final_text(state))
+
+    state["langfuse_trace_id"] = observability.trace_id(tracing)
     return state
 
 
+def replayed_turns(turns: list[dict[str, str]] | None) -> list[BaseMessage]:
+    """Earlier turns as messages, in order, oldest first."""
+    messages: list[BaseMessage] = []
+    for turn in turns or []:
+        messages.append(HumanMessage(
+            content=routing.strip_admission_suffix(turn["question"])))
+        messages.append(AIMessage(content=turn["answer"]))
+    return messages
+
+
+def _pruned_literature_payload(payload: dict, cited: list[dict]) -> dict:
+    """A search's payload reduced to the records its turn actually rested on."""
+    pruned = dict(payload)
+    pruned["articles"] = list(cited)
+    pruned["returned"] = len(cited)
+    return pruned
+
+
 async def replay_messages(
-    toolbox: MCPToolbox, turns: list[dict[str, Any]] | None, hadm_id: int | None = None,
-    *, record_sink: dict | None = None, administrative: Mapping[str, str] | None = None,
-    hydrate_missing: bool = True,
+    toolbox: MCPToolbox, turns: list[dict[str, Any]] | None,
+    hadm_id: int | None = None,
+    *,
+    record_sink: dict | None = None,
+    administrative: Mapping[str, str] | None = None,
 ) -> tuple[list[BaseMessage], list[RecordedToolCall], list[dict]]:
     """The earlier conversation, as the messages the model would have seen."""
-    messages, calls, thread_articles, seen_pmids = [], [], [], set()
-    record = session_evidence.SessionEvidenceState(hadm_id=hadm_id) if hadm_id is not None else None
-    pending = [((ti, ci), c) for ti, t in enumerate(turns or []) for ci, c in enumerate(t.get("tool_calls") or []) if isinstance(c, dict) and c.get("payload") is None]
+    messages: list[BaseMessage] = []
+    calls: list[RecordedToolCall] = []
+    thread_articles: list[dict] = []
+    seen_pmids: set[str] = set()
+    record = (
+        session_evidence.SessionEvidenceState(hadm_id=hadm_id)
+        if hadm_id is not None else None
+    )
+    pending: list[tuple[tuple[int, int], dict]] = []
+    for turn_index, turn in enumerate(turns or []):
+        for call_index, call in enumerate(turn.get("tool_calls") or []):
+            if isinstance(call, dict) and call.get("payload") is None:
+                pending.append(((turn_index, call_index), call))
     resolved: dict[tuple[int, int], Any] = {}
-    if pending and hydrate_missing:
-        for (ti, _ci), call in pending:
-            logger.info("re-resolving %r for replayed turn %d from deterministic corpus", call.get("name"), ti)
-        payloads = await asyncio.gather(*(cached_read(toolbox, str(c.get("name") or ""), dict(c.get("args") or {}), hadm_id=hadm_id) for _k, c in pending))
-        resolved = dict(zip((k for k, _c in pending), payloads))
+    if pending:
+        for (turn_index, _call_index), call in pending:
+            logger.info(
+                "re-resolving %r for replayed turn %d: its payload is not "
+                "stored, and the corpus it reads is deterministic",
+                call.get("name"), turn_index,
+            )
+        payloads = await asyncio.gather(*(
+            cached_read(toolbox, str(call.get("name") or ""),
+                        dict(call.get("args") or {}), hadm_id=hadm_id)
+            for _key, call in pending
+        ))
+        for (key, _call), payload in zip(pending, payloads):
+            resolved[key] = payload
     offset = 0
     for turn_index, turn in enumerate(turns or []):
         turn_offset = record.position_count() if record is not None else offset
-        messages.append(HumanMessage(content=routing.strip_admission_suffix(turn["question"], hadm_id)))
+        messages.append(HumanMessage(
+            content=routing.strip_admission_suffix(turn["question"], hadm_id)))
         turn_markers: dict[str, str] = {}
         for call_index, call in enumerate(turn.get("tool_calls") or []):
-            if not isinstance(call, dict):
-                continue
-            name, call_args = str(call.get("name") or ""), dict(call.get("args") or {})
             payload = resolved.get((turn_index, call_index), call.get("payload"))
-            if name in routing.LITERATURE_TOOLS:
-                for number, pmid in citations.literature_marker_rewrites([{"name": name, "response": payload}]).items():
+            call_args = dict(call.get("args") or {})
+            if str(call.get("name")) in routing.LITERATURE_TOOLS:
+                for number, pmid in citations.literature_marker_rewrites(
+                        [{"name": call.get("name"), "response": payload}]).items():
                     turn_markers.setdefault(number, pmid)
                 cited = citations.cited_articles(payload, turn.get("answer") or "")
                 if not cited:
                     continue
-                payload = {**payload, "articles": list(cited), "returned": len(cited)}
+                payload = _pruned_literature_payload(payload, cited)
                 call_args.pop("scope", None)
                 for article in cited:
                     pmid = str(article.get("pmid") or "")
@@ -1025,12 +1204,24 @@ async def replay_messages(
                         seen_pmids.add(pmid)
                         thread_articles.append(article)
             if record is not None:
-                record.ingest_tool_output(name, call_args, record_text(presented_for_model(name, payload, administrative)))
+                record.ingest_tool_output(
+                    str(call.get("name") or ""),
+                    call_args,
+                    _record_text(_presented_for_model(
+                        str(call.get("name") or ""), payload, administrative)),
+                )
             else:
-                offset += passage_total(payload)
-            calls.append({"name": name, "args": call_args, "response": payload if isinstance(payload, dict) else {"result": payload}})
-        replayed_answer = citations.rewrite_literature_markers(turn.get("answer") or "", turn_markers)
-        messages.append(AIMessage(content=citations.restore_global_markers(replayed_answer, turn.get("citation_map"), turn_offset)))
+                offset += _passage_total(payload)
+            calls.append({
+                "name": call["name"],
+                "args": call_args,
+                "response": payload if isinstance(payload, dict) else {"result": payload},
+            })
+        replayed_answer = citations.rewrite_literature_markers(
+            turn.get("answer") or "", turn_markers)
+        messages.append(AIMessage(
+            content=citations.restore_global_markers(
+                replayed_answer, turn.get("citation_map"), turn_offset)))
     if record_sink is not None:
         record_sink["record"] = record
     return messages, calls, thread_articles
@@ -1038,16 +1229,17 @@ async def replay_messages(
 
 def _settle(state: dict, *, prose: str | None) -> None:
     """Apply settlement to this state — the engine's half of the boundary."""
-    labs, prediction = session_evidence.resolve_settlement_inputs(state)
     settled = answer_text.settle_answer(
-        prose=prose, deterministic=state.get("deterministic_answer"),
-        tool_calls=state.get("tool_calls") or [], replayed_tool_calls=state.get("replayed_tool_calls") or [],
-        wants_literature=bool(state.get("wants_literature")), comparators=state.get("comparators") or [],
-        fallback_literature=state.get("fallback_literature") or [], thread_literature=state.get("thread_literature") or [],
-        evidence_state=state.get("evidence_state"), command=state.get("command"),
-        question=str(state.get("question") or ""), has_discharge_section=state.get("has_discharge_section"),
-        driver_question=bool(state.get("risk_driver_question") or state.get("driver_question")),
-        labs=labs, prediction=prediction, pmid_numbers=state.get("pmid_numbers"),
+        prose=prose,
+        deterministic=state.get("deterministic_answer"),
+        tool_calls=state.get("tool_calls") or [],
+        replayed_tool_calls=state.get("replayed_tool_calls") or [],
+        wants_literature=bool(state.get("wants_literature")),
+        comparators=state.get("comparators") or [],
+        fallback_literature=state.get("fallback_literature") or [],
+        thread_literature=state.get("thread_literature") or [],
+        evidence_state=state.get("evidence_state"),
+        command=state.get("command"),
     )
     message = final_message(state)
     if message is not None and settled.prose is not None:
@@ -1056,30 +1248,36 @@ def _settle(state: dict, *, prose: str | None) -> None:
         state["deterministic_answer"] = settled.deterministic
     if settled.display:
         state["citation_display_map"] = dict(settled.display)
-    if settled.pmid_numbers:
-        state["pmid_numbers"] = dict(settled.pmid_numbers)
     if settled.flags:
-        state["guardrail_flags"] = [*(state.get("guardrail_flags") or []), *settled.flags]
+        state["guardrail_flags"] = [*(state.get("guardrail_flags") or []),
+                                    *settled.flags]
     state["citations_settled"] = True
 
 
 def final_message(state: dict) -> AIMessage | None:
     """The last message, when it is the model's — the turn the answer comes from."""
     messages = state.get("messages") or []
-    return messages[-1] if messages and isinstance(messages[-1], AIMessage) else None
+    last = messages[-1] if messages else None
+    return last if isinstance(last, AIMessage) else None
 
 
 def final_text(state: dict) -> str:
     """Text of the FINAL assistant message — never an earlier one."""
     message = final_message(state)
-    return text_of(message.content).strip() if message is not None else ""
+    if message is None:
+        return ""
+    return text_of(message.content).strip()
 
 
 def command_trace_output(state: dict) -> str:
     """What the trace table shows as a command turn's output."""
-    if (answer := str(state.get("deterministic_answer") or "").strip()):
+    answer = str(state.get("deterministic_answer") or "").strip()
+    if answer:
         return answer
-    if (prose := final_text(state)):
+    prose = final_text(state)
+    if prose:
         return prose
     payload = state.get("command_payload")
-    return json.dumps(payload, default=str)[:4000] if isinstance(payload, dict) and payload else ""
+    if isinstance(payload, dict) and payload:
+        return json.dumps(payload, default=str)[:4000]
+    return ""

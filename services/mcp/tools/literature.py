@@ -14,14 +14,7 @@ import httpx
 from pydantic import Field
 
 from ..config import NCBI_API_KEY, NCBI_EMAIL, NCBI_EUTILS_BASE, NCBI_TIMEOUT_SECONDS
-from ..contracts import (
-    LiteratureResult,
-    ToolContractError,
-    ToolError,
-    tool_error,
-    validate_literature_result,
-)
-from ..retrieval.sections import split_sentences
+from ..contracts import LiteratureResult, ToolError, tool_error
 
 MAX_RESULTS_MIN = 1
 MAX_RESULTS_MAX = 10
@@ -59,6 +52,14 @@ def _pooled_client() -> httpx.AsyncClient:
         client = httpx.AsyncClient(timeout=NCBI_TIMEOUT_SECONDS)
         _LOOP_CLIENTS[loop] = client
     return client
+
+
+async def close_http_clients() -> None:
+    """Close any open pooled HTTP clients on server shutdown."""
+    for client in list(_LOOP_CLIENTS.values()):
+        if not client.is_closed:
+            await client.aclose()
+    _LOOP_CLIENTS.clear()
 
 
 def _error(code: str, message: str, *, detail: str | None = None) -> ToolError:
@@ -293,47 +294,8 @@ async def _search(query: str, *, retmax: int, reldate_days: int) -> LiteratureRe
     return {"query": query, "returned": len(articles), "articles": articles}
 
 
-_PUBMED_EXPLICIT_SYNTAX = re.compile(r"\b(?:AND|OR|NOT)\b|[\[\"]")
-_LOW_SPECIFICITY_MODIFIERS = frozenset({
-    "acute", "uncomplicated", "complicated", "chronic", "recent",
-    "severe", "mild", "moderate", "recurrent", "bilateral",
-    "unilateral", "primary", "secondary",
-})
-
-
-def _relax_plain_keywords(query: str) -> str:
-    """Strip low-specificity modifier adjectives from plain-keyword queries if >= 2 tokens remain."""
-    normalized = " ".join(str(query or "").split())
-    if not normalized or _PUBMED_EXPLICIT_SYNTAX.search(normalized):
-        return ""
-    kept = [
-        token for token in normalized.split()
-        if token.lower().strip(",.;:") not in _LOW_SPECIFICITY_MODIFIERS
-    ]
-    if len(kept) < 2:
-        return ""
-    relaxed = " ".join(kept)
-    return relaxed if relaxed != normalized else ""
-
-
 async def _fetch(query: str, limit: int) -> LiteratureResult:
-    result = await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
-    if result.get("returned", 0) > 0 or result.get("degraded") or result.get("error"):
-        return result
-
-    wide_days = READMISSION_RECENCY_YEARS * 366
-    widened = await _search(query, retmax=limit, reldate_days=wide_days)
-    if widened.get("returned", 0) > 0 or widened.get("degraded") or widened.get("error"):
-        return {**widened, "query": query}
-
-    relaxed = _relax_plain_keywords(query)
-    if not relaxed:
-        return widened
-
-    relaxed_result = await _search(relaxed, retmax=limit, reldate_days=wide_days)
-    if relaxed_result.get("returned", 0) > 0 or relaxed_result.get("degraded") or relaxed_result.get("error"):
-        return {**relaxed_result, "query": query}
-    return widened
+    return await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
 
 
 READMISSION_OUTCOME_CLAUSE = (
@@ -384,6 +346,13 @@ _PEDIATRIC_MARKERS = re.compile(
     re.IGNORECASE,
 )
 
+_ABBREV_DOT = re.compile(
+    r"\b(?:et\s+al|vs|e\.g|i\.e|dr|fig|no|approx)\.\s+",
+    re.IGNORECASE,
+)
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
+
+
 def names_pediatric_population(*parts: Any) -> bool:
     """Return True when text describes a pediatric cohort (ignoring Child-Pugh / exclusions)."""
     for part in parts:
@@ -393,9 +362,17 @@ def names_pediatric_population(*parts: Any) -> bool:
     return False
 
 
+def _sentences(abstract: str) -> list[str]:
+    text = abstract or ""
+    if not text:
+        return []
+    masked = _ABBREV_DOT.sub(lambda m: m.group(0).replace(".", "\x00"), text)
+    return [part.replace("\x00", ".").strip() for part in _SENTENCE_BREAK.split(masked) if part.strip()]
+
+
 def readmission_rate_sentence(abstract: str) -> str:
     """Return the first sentence stating both readmission and a percentage, or ''."""
-    for sentence in split_sentences(abstract or ""):
+    for sentence in _sentences(abstract):
         if _READMISSION_TERM.search(sentence) and _PERCENT.search(sentence):
             return sentence
     return ""
@@ -425,7 +402,7 @@ def score_benchmark_candidate(
 
     rate_sentence = readmission_rate_sentence(abstract)
     states_rate = bool(rate_sentence)
-    horizon = bool(_THIRTY_DAY.search(rate_sentence) or _THIRTY_DAY.search(abstract))
+    horizon = bool(_THIRTY_DAY.search(rate_sentence or abstract))
 
     score = 0.0
     if states_rate:
@@ -588,44 +565,33 @@ async def search_literature(
     """Search PubMed for recent peer-reviewed literature using de-identified terms."""
     cleaned = " ".join(query.split())
     if not cleaned:
-        payload: Any = _error(
-            "bad_request", "A literature search needs search terms, not blank space."
-        )
-    else:
-        normalised_scope = str(scope or "general").strip().lower()
-        if normalised_scope not in ("general", "readmission"):
-            payload = _error(
-                "bad_request",
-                f"Unsupported literature scope {scope!r}; expected 'general' or 'readmission'.",
-            )
-        else:
-            bounded_query = cleaned[:MAX_QUERY_CHARS]
-            if not NCBI_EMAIL:
-                payload = _degraded(
-                    bounded_query,
-                    "literature_unavailable",
-                    "NCBI_EMAIL is not set",
-                    misconfiguration=True,
-                )
-            elif normalised_scope == "readmission":
-                limit = max(MAX_RESULTS_MIN, min(int(max_results), READMISSION_CANDIDATE_POOL))
-                terms: str | list[str] = bounded_query
-                if synonyms:
-                    terms = [
-                        bounded_query,
-                        *(
-                            str(synonym).strip()
-                            for synonym in synonyms
-                            if str(synonym or "").strip()
-                        ),
-                    ]
-                payload = await search_readmission_benchmarks(terms, max_results=limit)
-            else:
-                limit = max(MAX_RESULTS_MIN, min(int(max_results), MAX_RESULTS_MAX))
-                payload = await _fetch(bounded_query, limit)
+        return _error("bad_request", "A literature search needs search terms, not blank space.")
 
-    try:
-        return validate_literature_result(payload)
-    except ToolContractError:
-        _LOG.error("literature: produced payload outside its tool contract")
-        return _error("invalid_tool_response", "Literature response was malformed.")
+    normalised_scope = str(scope or "general").strip().lower()
+    if normalised_scope not in ("general", "readmission"):
+        return _error(
+            "bad_request",
+            f"Unsupported literature scope {scope!r}; expected 'general' or 'readmission'.",
+        )
+
+    bounded_query = cleaned[:MAX_QUERY_CHARS]
+    if not NCBI_EMAIL:
+        return _degraded(
+            bounded_query,
+            "literature_unavailable",
+            "NCBI_EMAIL is not set",
+            misconfiguration=True,
+        )
+
+    if normalised_scope == "readmission":
+        limit = max(MAX_RESULTS_MIN, min(int(max_results), READMISSION_CANDIDATE_POOL))
+        terms: str | list[str] = bounded_query
+        if synonyms:
+            terms = [
+                bounded_query,
+                *(str(synonym).strip() for synonym in synonyms if str(synonym or "").strip()),
+            ]
+        return await search_readmission_benchmarks(terms, max_results=limit)
+
+    limit = max(MAX_RESULTS_MIN, min(int(max_results), MAX_RESULTS_MAX))
+    return await _fetch(bounded_query, limit)

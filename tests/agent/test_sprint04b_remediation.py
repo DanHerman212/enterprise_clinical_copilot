@@ -15,10 +15,10 @@ from __future__ import annotations
 import pytest
 from langchain_core.tools import tool
 
-from services.agent.engine import comparators
+from services.agent.engine import deterministic
 from services.agent.engine import gateway
-from services.agent.engine import gateway as config
 from services.agent.engine import model as model_turn
+from services.mcp import config
 
 STRUCTURED = {"thinking_level": "minimal", "response_mime_type": "application/json"}
 
@@ -33,7 +33,7 @@ def test_the_default_profile_is_the_baseline_and_not_the_retired_pin():
 def test_the_retired_pin_is_gone_from_the_registry():
     assert "gemini-3.1-flash-lite" not in gateway.PROFILES
     assert set(gateway.PROFILES) == {
-        "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro", "gemini-3.5-flash", "gemini-2.5-flash",
+        "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro", "gemini-3.5-flash",
     }
 
 
@@ -56,21 +56,20 @@ def test_a_binding_keeps_the_profile_of_the_client_it_came_from():
     for derived in (client.bind(max_output_tokens=16), client.bind_tools([noop])):
         resolved = gateway.profile_for(derived)
         assert resolved.name == "gemini-3.8-flash"
-        assert gateway.call_profile_parameters(
-            resolved, gateway._coerce_call_profile(STRUCTURED, resolved)
-        ) == {
+        assert gateway.wire_bindings(resolved, STRUCTURED) == {
             "thinking_level": "low",
             "response_mime_type": "application/json",
         }
 
 
 def test_the_extraction_request_is_semantic_and_lands_on_the_accepted_level():
-    extraction = gateway.call_profile(gateway.CALL_PROFILE_EXTRACTION)
-    assert extraction.thinking_level is None
-    assert extraction.effort == gateway.EFFORT_EXTRACTION
-    assert extraction.json_mode is True
+    assert "thinking_level" not in deterministic._STRUCTURED_CALL_PARAMS
+    assert deterministic._STRUCTURED_CALL_PARAMS == {
+        "effort": gateway.EFFORT_EXTRACTION, "json_mode": True,
+    }
     for name in ("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro"):
-        assert gateway.call_profile_parameters(gateway.profile(name), extraction) == {
+        assert gateway.wire_bindings(gateway.profile(name),
+                                     deterministic._STRUCTURED_CALL_PARAMS) == {
             "thinking_level": "low",
             "response_mime_type": "application/json",
         }
@@ -82,19 +81,13 @@ def test_the_extraction_request_is_semantic_and_lands_on_the_accepted_level():
 
 def test_a_level_the_table_cannot_name_is_refused_rather_than_sent():
     with pytest.raises(gateway.UnsupportedLevel):
-        gateway._coerce_call_profile(
-            {"thinking_level": "off"}, gateway.profile("gemini-3.8-flash")
-        )
-    with pytest.raises(gateway.UnsupportedLevel):
-        gateway.call_profile_parameters(
-            gateway.profile("gemini-3.8-flash"),
-            gateway.CallProfile(name="bad", thinking_level="off"),
-        )
+        gateway.wire_bindings(gateway.profile("gemini-3.8-flash"),
+                              {"thinking_level": "off"})
 
 
 def test_the_output_ceiling_is_the_clients_and_it_is_16384():
     assert config.GEMINI_MAX_OUTPUT_TOKENS == 16384
-    assert comparators.COMPARATOR_REPLY_TOKENS == config.GEMINI_MAX_OUTPUT_TOKENS
+    assert deterministic.COMPARATOR_REPLY_TOKENS == config.GEMINI_MAX_OUTPUT_TOKENS
     client = gateway.chat_model("gemini-3.8-flash")
     assert client.max_output_tokens == 16384
 

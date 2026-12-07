@@ -392,6 +392,15 @@ def test_the_six_sections_the_index_used_to_omit_are_indexed():
         assert section in INDEX_SECTIONS, section
 
 
+def test_pertinent_results_datapoint_id_parses():
+    from services.mcp.tools import retrieval
+
+    assert retrieval._parse_datapoint_id("MT-2626-DS_pertinent_results_1") == (
+        "MT-2626-DS",
+        "pertinent_results",
+    )
+
+
 def test_chunks_are_frozen_and_typed():
     chunk = chunk_note(NOTE)[0]
     assert isinstance(chunk, Chunk)

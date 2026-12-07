@@ -415,11 +415,11 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
     if outpatient and not text:
         chips = [chip for chip in chips if chip.startswith(_LAB_PREFIXES)]
     elif not chips:
-        chips.extend(_record_anchors(state, rows=rows, labs=labs))
+        chips.extend(_record_anchors(state, text=text, rows=rows, labs=labs))
     return chips
 
 
-def _record_anchors(state: dict[str, Any], *,
+def _record_anchors(state: dict[str, Any], *, text: str,
                     rows: Sequence[dict[str, Any]],
                     labs: Sequence[dict[str, Any]]) -> list[str]:
     """Questions the record can answer, for a turn that produced no specific chip."""
@@ -512,6 +512,7 @@ def suggest(
     question: str,
     answer: str,
     *,
+    model: str | None = None,
     scope: str | None = None,
     state: dict[str, Any] | None = None,
     outpatient: bool = False,
@@ -527,12 +528,7 @@ def suggest(
     on_literature = literature or scope == "literature"
 
     if on_literature:
-        ran_literature_now = state.get("command") == "literature" or any(
-            isinstance(call, dict) and call.get("name") in routing.LITERATURE_TOOLS
-            for call in (state.get("tool_calls") or [])
-        )
-        lit_state = _view(state, replayed=False) if ran_literature_now else state
-        if not _literature_articles(lit_state):
+        if not _literature_articles(state):
             return []
         return _fit(_candidates(state=_view(state, replayed=True), scope=scope,
                                 question=question, outpatient=outpatient,

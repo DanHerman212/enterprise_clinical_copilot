@@ -10,7 +10,7 @@ payload, and a lab payload is treated like every other tool result.
 
 from __future__ import annotations
 
-from services.agent.engine import tool_executor
+from services.agent.engine import mcp_client
 
 TRENDS = {
     "trends": [
@@ -31,7 +31,7 @@ TRENDS = {
 
 
 def test_a_lab_panel_passes_through_untouched():
-    presented = tool_executor.presented_for_model("get_lab_trends", TRENDS)
+    presented = mcp_client._presented_for_model("get_lab_trends", TRENDS)
 
     assert presented == TRENDS
     for trend in presented["trends"]:
@@ -43,7 +43,7 @@ def test_the_ranking_machinery_no_longer_exists():
     """The removal, asserted rather than implied: no key, no helper, no projection."""
     for name in ("ABNORMALITY_RANK", "ABNORMALITY_RANK_AT_LATEST",
                  "_presented_labs", "_excursion"):
-        assert not hasattr(tool_executor, name), name
+        assert not hasattr(mcp_client, name), name
 
 
 def test_the_recorded_payload_is_untouched():
@@ -52,7 +52,7 @@ def test_the_recorded_payload_is_untouched():
               for trend in TRENDS["trends"]}
     before_trends = [dict(trend) for trend in TRENDS["trends"]]
 
-    tool_executor.presented_for_model("get_lab_trends", TRENDS)
+    mcp_client._presented_for_model("get_lab_trends", TRENDS)
 
     after = {trend["key"]: [dict(point) for point in trend["series"]]
              for trend in TRENDS["trends"]}
@@ -62,4 +62,4 @@ def test_the_recorded_payload_is_untouched():
 
 def test_another_tool_passes_through_untouched():
     payload = {"passages": [{"section": "discharge_medications", "text": "text"}]}
-    assert tool_executor.presented_for_model("discharge_medications", payload) == payload
+    assert mcp_client._presented_for_model("discharge_medications", payload) == payload

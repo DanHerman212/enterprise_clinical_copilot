@@ -18,7 +18,6 @@ Three things had to be true for the sentence to exist and to resolve:
 
 from __future__ import annotations
 
-from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import prompts
 from services.agent.postprocess import citations
@@ -53,7 +52,7 @@ TWO_ARM = dict(
 # --- the block the formatter reads ---------------------------------------------
 
 def test_the_block_names_the_pmid_the_rate_and_the_cohort():
-    block = prompts.comparator_block([COMPARATOR])
+    block = deterministic.comparator_block([COMPARATOR])
 
     assert block.startswith("<verified_comparators>")
     assert block.rstrip().endswith("</verified_comparators>")
@@ -66,20 +65,20 @@ def test_the_block_names_the_pmid_the_rate_and_the_cohort():
 
 
 def test_a_two_arm_rate_is_flagged_as_two_figures():
-    block = prompts.comparator_block([TWO_ARM])
+    block = deterministic.comparator_block([TWO_ARM])
 
     assert "2.6% vs. 0.4% (two arms, published as two figures — quote both)" in block
 
 
 def test_the_rate_sentence_stays_out_of_the_block():
     """It is the evidence the row was verified against, not prose to quote at a reader."""
-    assert "376 (4.9%) patients experienced" not in prompts.comparator_block(
+    assert "376 (4.9%) patients experienced" not in deterministic.comparator_block(
         [COMPARATOR])
 
 
 def test_no_rows_appends_nothing_at_all():
-    assert prompts.comparator_block([]) == ""
-    assert prompts.comparator_block(None) == ""
+    assert deterministic.comparator_block([]) == ""
+    assert deterministic.comparator_block(None) == ""
 
 
 def test_the_formatter_input_carries_the_block_after_the_evidence():
@@ -115,8 +114,7 @@ def test_a_verified_comparator_pmid_may_be_cited():
         "messages": [],
     })
 
-    assert guarded["pmid_numbers"] == {"32742739": 1}
-    assert "^[1]" in guarded["answer"]
+    assert "^[PMID: 32742739]" in guarded["answer"]
     assert not [f for f in guarded["flags"] if "citation" in f]
 
 

@@ -184,9 +184,9 @@ def test_a_cluster_is_still_normalised_and_renumbered():
 
 
 def test_a_cluster_survives_renumber_citations():
-    """`enforce_citations` preserves both markers in a comma-separated cluster."""
-    kept, flags = citations.enforce_citations(
-        citations.normalise_carets("Findings ^[2], [5]."), 5
-    )
-    assert kept == "Findings ^[2], ^[5]."
-    assert flags == []
+    """`renumber_citations` is the second reader, and it sees the same two markers.
+
+    Numbers are preserved and only the shape changes, so the two markers stay the two
+    positions the model wrote.
+    """
+    assert citations.renumber_citations("Findings ^[2], [5].") == "Findings ^[2] ^[5]."

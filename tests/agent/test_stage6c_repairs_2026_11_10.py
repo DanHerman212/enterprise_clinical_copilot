@@ -248,21 +248,9 @@ def test_a_follow_up_publishes_the_comparators_it_names_and_no_others():
         _comparator("35120405", "9.2%"),
     ]
 
-    settled = answer_text.settle_answer(
-        prose=answer,
-        deterministic=None,
-        tool_calls=[],
-        replayed_tool_calls=None,
-        wants_literature=True,
-        thread_literature=thread_literature,
-    )
     out = a2ui.compose_presentation(
-        "How does she compare with the published cohorts?", settled.prose, [],
-        None, None, literature_replay=True,
-        citation_map=settled.display,
-        thread_literature=thread_literature,
-        pmid_numbers=settled.pmid_numbers,
-    )
+        "How does she compare with the published cohorts?", answer, [],
+        None, None, literature_replay=True, thread_literature=thread_literature)
 
     published = [str(source.get("pmid")) for source in out["sources"]
                  if source.get("pmid")]

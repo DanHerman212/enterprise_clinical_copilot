@@ -703,8 +703,7 @@ def test_guard_answer_wires_the_identifiers_through():
 
     out = g.guard_answer("Bilateral disease is common ^[PMID: 35186616].", calls)
 
-    assert out["pmid_numbers"] == {"35186616": 1}
-    assert out["answer"] == "Bilateral disease is common ^[1]."
+    assert "^[PMID: 35186616]" in out["answer"]
     assert out["flags"] == []
 
 

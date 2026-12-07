@@ -21,7 +21,7 @@ from starlette.testclient import TestClient  # noqa: E402
 from services.agent.telemetry import observability as chain  # noqa: E402
 from services.agent.ingress import http as srv  # noqa: E402
 from services.agent.engine import model as model_turn  # noqa: E402
-from services.agent.engine import gateway as config  # noqa: E402
+from services.mcp import config  # noqa: E402
 
 
 def _usage(input_tokens=0, output_tokens=0, thinking=0, cached=0):

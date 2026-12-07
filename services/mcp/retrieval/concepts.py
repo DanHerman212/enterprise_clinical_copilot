@@ -103,6 +103,7 @@ ABSENCE_IS_THE_SIGNAL: frozenset[str] = frozenset({
 GATING_CONCEPTS: tuple[str, ...] = tuple(
     name for name in CONCEPT_RULES if name != "hedging"
 )
+HEDGING_SECTIONS: tuple[str, ...] = ("discharge_condition", "brief_hospital_course")
 
 
 @dataclass(frozen=True)

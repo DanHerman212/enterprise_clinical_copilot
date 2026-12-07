@@ -42,9 +42,16 @@ SUMMARIZE = routing.command_for("summarize")
 OUTPATIENT = sorted(OUTPATIENT_HADM_IDS)
 
 
-def _classify(hadm_id: int) -> str:
-    """What the pre-flight records before the command runs."""
-    return encounter.OUTPATIENT if hadm_id in OUTPATIENT_HADM_IDS else encounter.INPATIENT
+def _classify(hadm_id: int) -> None:
+    """What the pre-flight records before the command runs.
+
+    These tests enter `run_command` directly, skipping `admission_context.hydrate`, so
+    the encounter type has to be set here — which is the point of the ContextVar being
+    request-scoped: the value the command gate reads is the one the pre-flight wrote.
+    """
+    encounter.set_current(
+        encounter.OUTPATIENT if hadm_id in OUTPATIENT_HADM_IDS else encounter.INPATIENT
+    )
 
 
 class _EmptyToolbox:
@@ -76,11 +83,10 @@ class _RecordingModel:
 def _run(hadm_id: int, *, reply: str = "a summary", model: object | None = None):
     box = _EmptyToolbox()
     used = model or _RecordingModel(reply)
-    enc_type = _classify(hadm_id)
+    _classify(hadm_id)
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: used):
         state = asyncio.run(run_command(
             box, SUMMARIZE, hadm_id, question="/ehr", model="test-model",
-            encounter_type=enc_type,
         ))
     return state, box, used
 
@@ -181,11 +187,10 @@ def test_an_outpatient_formatter_that_says_nothing_uses_the_encounter_wording():
     labs = routing.command_for("labs")
     box = _EmptyToolbox()
     used = _RecordingModel(reply="")
-    enc_type = _classify(OUTPATIENT[0])
+    _classify(OUTPATIENT[0])
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: used):
         state = asyncio.run(run_command(
             box, labs, OUTPATIENT[0], question="/labs", model="test-model",
-            encounter_type=enc_type,
         ))
 
     assert state["deterministic_answer"] == answer.OUTPATIENT_SILENT_TURN_SENTENCE
@@ -214,11 +219,11 @@ def test_an_outpatient_record_with_a_note_gets_the_notice_not_a_summary():
     something, and a trace that could not show what would be a turn an audit cannot follow.
     """
     used = _RecordingModel(reply="**Clinical course.** A short visit.")
-    enc_type = _classify(OUTPATIENT[0])
+    _classify(OUTPATIENT[0])
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: used):
         state = asyncio.run(run_command(
             _PassageToolbox(), SUMMARIZE, OUTPATIENT[0], question="/ehr",
-            model="test-model", encounter_type=enc_type,
+            model="test-model",
         ))
 
     assert used.calls == 0, "an outpatient /ehr answer is composed, not written"
@@ -231,11 +236,11 @@ def test_an_inpatient_record_with_a_note_still_reaches_the_formatter():
     """The counterpart, so the gate above is a rule about encounters rather than about
     records that happen to have one passage."""
     used = _RecordingModel(reply="**Presentation & diagnosis.** A short stay.")
-    enc_type = _classify(90000015)
+    _classify(90000015)
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: used):
         state = asyncio.run(run_command(
             _PassageToolbox(), SUMMARIZE, 90000015, question="/ehr",
-            model="test-model", encounter_type=enc_type,
+            model="test-model",
         ))
 
     assert used.calls == 1

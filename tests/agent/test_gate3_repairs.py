@@ -18,9 +18,9 @@ import json
 
 import pytest
 
-from services.agent.engine.tool_executor import (
-    presented_for_model as _presented_for_model,
-    render_tool_result as _render_tool_result,
+from services.agent.engine.mcp_client import (
+    _render_tool_result,
+    _presented_for_model,
 )
 from services.agent.postprocess import followups
 from services.agent.routing import admission_context

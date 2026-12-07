@@ -45,8 +45,6 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from shared.labels import unit_for
-
 #: What these values are, in one word. Declared here, beside the generator that invents
 #: them, and stamped onto every payload at the tool boundary: a caller should not have to
 #: read the `note` sentence — or this docstring — to learn that nothing was measured.
@@ -102,33 +100,31 @@ class Analyte:
 #: having clicked a driver bar.
 PANEL: tuple[Analyte, ...] = (
     # --- scored by the model, therefore anchored on the feature row ---
-    Analyte("rdw", "RDW", unit_for("rdw", ascii=True), 11.5, 14.5, 1,
-            anchors=("rdw_max",), shape="rise"),
-    Analyte("rbc", "Red blood cells", unit_for("rbc", ascii=True), 4.20, 5.40, 2,
+    Analyte("rdw", "RDW", "%", 11.5, 14.5, 1, anchors=("rdw_max",), shape="rise"),
+    Analyte("rbc", "Red blood cells", "x10^6/uL", 4.20, 5.40, 2,
             anchors=("rbc_min", "rbc_last"), nadir=0.25, shape="dip"),
-    Analyte("hemoglobin", "Hemoglobin", unit_for("hemoglobin", ascii=True), 12.0, 15.5, 1,
+    Analyte("hemoglobin", "Hemoglobin", "g/dL", 12.0, 15.5, 1,
             anchors=("hemoglobin_min",), critical_low=7.0, nadir=0.25, shape="dip"),
-    Analyte("sodium", "Sodium", unit_for("sodium", ascii=True), 135.0, 145.0, 0,
+    Analyte("sodium", "Sodium", "mmol/L", 135.0, 145.0, 0,
             anchors=("sodium_min", "sodium_max", "sodium_last"), nadir=0.4,
             critical_low=120.0, critical_high=160.0, shape="bounded"),
-    Analyte("monocytes", "Monocytes", unit_for("monocytes", ascii=True), 0.20, 0.80, 1,
+    Analyte("monocytes", "Monocytes", "x10^3/uL", 0.20, 0.80, 1,
             anchors=("monocytes_min",), nadir=0.4, shape="dip"),
     # --- the clinical panel: never model inputs, so nothing to anchor to ---
-    Analyte("creatinine", "Creatinine", unit_for("creatinine", ascii=True), 0.50, 1.10, 2,
-            critical_high=4.0, nadir=0.75, shape="rise"),
-    Analyte("egfr", "eGFR", unit_for("egfr", ascii=True), 90.0, 120.0, 0, nadir=0.85,
+    Analyte("creatinine", "Creatinine", "mg/dL", 0.50, 1.10, 2, critical_high=4.0,
+            nadir=0.75, shape="rise"),
+    Analyte("egfr", "eGFR", "mL/min/1.73m2", 90.0, 120.0, 0, nadir=0.85,
             shape="fall"),
-    Analyte("potassium", "Potassium", unit_for("potassium", ascii=True), 3.5, 5.0, 1,
+    Analyte("potassium", "Potassium", "mmol/L", 3.5, 5.0, 1,
             critical_low=2.5, critical_high=6.5, nadir=0.5, shape="bounded"),
-    Analyte("wbc", "White blood cells", unit_for("wbc", ascii=True), 4.0, 11.0, 1,
-            nadir=0.2, shape="postop_rise"),
-    Analyte("nt_probnp", "NT-proBNP", unit_for("nt_probnp", ascii=True), 0.0, 300.0, 0,
-            critical_high=1000.0, nadir=0.85, shape="fall", conditional="cardiac"),
+    Analyte("wbc", "White blood cells", "x10^3/uL", 4.0, 11.0, 1, nadir=0.2,
+            shape="postop_rise"),
+    Analyte("nt_probnp", "NT-proBNP", "pg/mL", 0.0, 300.0, 0, critical_high=1000.0,
+            nadir=0.85, shape="fall", conditional="cardiac"),
 )
 
-_CARDIAC_MARKERS = ("heart failure", "cardiac arrest", "cardiac failure", "cardiac disease",
-                    "coronary", "myocardial", "chf", "atrial", "valve", "angina",
-                    "cardiomyopathy", "pacemaker")
+_CARDIAC_MARKERS = ("heart failure", "cardiac", "coronary", "myocardial", "chf",
+                    "atrial", "valve", "angina", "cardiomyopathy", "pacemaker")
 
 
 def seed_for(hadm_id: int, analyte: str) -> int:
@@ -173,7 +169,9 @@ def _window(analyte: Analyte, present: dict[str, float],
     highs = [v for k, v in present.items() if k.endswith("_max")]
     if lows and highs:
         lo, hi = min(lows), max(highs)
-        return lo, max(lo, hi)
+        if hi <= lo:
+            hi = lo + max(abs(lo) * 0.05, 0.1)
+        return lo, hi
     if highs:
         return min(analyte.low, min(highs)), max(highs)
     if lows:
@@ -266,6 +264,7 @@ def _phenotype(features: dict[str, Any], note_text: str) -> dict[str, Any]:
         "los": los,
         "points": int(min(MAX_POINTS, max(MIN_POINTS, round(los)))),
         "surgical": bool(features.get("has_procedure")),
+        "oncology": bool(features.get("oncology_flag")),
         "cardiac": any(marker in (note_text or "").lower()
                        for marker in _CARDIAC_MARKERS),
     }

@@ -18,8 +18,6 @@ Four behaviours, one file:
 
 from __future__ import annotations
 
-import contextlib
-
 from services.agent import turn
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
@@ -33,7 +31,7 @@ from services.mcp.runtime import timeout_chain
 
 
 def test_the_retry_ladder_finishes_inside_the_ask_deadline():
-    """Two attempts at 30 s, and room to spare before the question is cut off.
+    """Three attempts at 30 s, and room to spare before the question is cut off.
 
     The numbers are a budget, not a preference. At the values this replaced — 60 s and
     three retries — the worst case was 240 s inside a 110 s deadline, which is how
@@ -43,13 +41,13 @@ def test_the_retry_ladder_finishes_inside_the_ask_deadline():
     chain = timeout_chain()
 
     assert chain.model == 30.0
-    assert model_gateway.MODEL_MAX_RETRIES == 1
+    assert model_gateway.MODEL_MAX_RETRIES == 2
     ladder = (model_gateway.MODEL_MAX_RETRIES + 1) * chain.model
     assert ladder < chain.ask
     assert ladder <= chain.ask - 10
 
 
-def test_the_turn_trace_id_is_taken_from_the_span_before_anything_is_awaited(monkeypatch):
+def test_the_turn_trace_id_is_taken_from_the_span_before_anything_is_awaited():
     """A turn cancelled by the deadline never reached the old assignment.
 
     The id is a property of the span, so it exists the moment the span opens. Taking it
@@ -57,17 +55,10 @@ def test_the_turn_trace_id_is_taken_from_the_span_before_anything_is_awaited(mon
     which trace to read.
     """
     span = type("Span", (), {"trace_id": "9a1c2b3d4e5f"})()
-    monkeypatch.setattr(observability, "current_turn_span", lambda: span)
-    with graph._turn_span_with_id("turn", {}) as (opened, trace_id):
-        assert opened is span
-        assert trace_id == "9a1c2b3d4e5f"
+    assert graph._turn_trace_id(span, None) == "9a1c2b3d4e5f"
     # No span at all is not an error: the ambient context is the last resort, and an empty
     # string is how "no trace" is spelled.
-    monkeypatch.setattr(observability, "current_turn_span", lambda: None)
-    monkeypatch.setattr(observability, "observation", lambda *a, **kw: contextlib.nullcontext(None))
-    with graph._turn_span_with_id("turn", {}) as (opened, trace_id):
-        assert opened is None
-        assert trace_id == observability.current_trace_id()
+    assert graph._turn_trace_id(None, None) == observability.current_trace_id()
 
 
 def test_a_failure_record_carries_the_trace_the_turn_was_written_on(monkeypatch):
@@ -168,17 +159,16 @@ def test_a_free_text_turn_keeps_its_markers_beside_its_laboratory_records():
     """
     import inspect
 
-    from services.agent.postprocess import answer as answer_text
     from services.agent.presentation import a2ui
 
-    # Settlement owns marker stripping; presentation never mutates prose or markers.
-    a2ui_source = inspect.getsource(a2ui.compose_presentation)
-    assert "_without_markers" not in a2ui_source
+    source = inspect.getsource(a2ui.compose_presentation)
 
-    settle_source = inspect.getsource(answer_text.settle_answer)
-    assert "_has_lab_card" in settle_source
-    assert "remove_citations" in settle_source
-    assert "stray_lab_cites" not in settle_source
+    # The stripping is inside the driver branch, and there is no second branch doing it.
+    assert "stray_lab_cites" not in source
+    assert source.count("lab_cites") >= 1
+    driver_at = source.index("if labs is not None and driver_question:")
+    strip_at = source.index("_without_markers(answer, lab_cites)")
+    assert driver_at < strip_at
 
 
 # --------------------------------------------------------- 4. an arrival list, and what it means

@@ -39,7 +39,7 @@ def read_manifest() -> dict:
     if not MANIFEST_PATH.exists():
         raise FileNotFoundError(
             f"No note cache manifest at {MANIFEST_PATH}. "
-            f"Populate NOTE_CACHE_DIR ({CACHE_DIR}) first."
+            "Run scripts/fetch_note_cache.py first."
         )
     return json.loads(MANIFEST_PATH.read_text())
 
@@ -59,12 +59,12 @@ def iter_notes() -> Iterator[dict]:
     if seen != expected:
         raise RuntimeError(
             f"Note cache is corrupt: manifest says {expected} notes, "
-            f"file contains {seen}. Re-populate NOTE_CACHE_DIR ({CACHE_DIR})."
+            f"file contains {seen}. Re-run scripts/fetch_note_cache.py."
         )
 
 
 def iter_chunks() -> Iterator[dict]:
-    """Yield cached chunk records (scripts/agent/build_chunks.py output).
+    """Yield cached chunk records (scripts/build_chunks.py output).
 
     Manifest-verified like the note cache (ECC-45): a truncated chunks file
     otherwise reads as a short-but-valid corpus, and every datapoint/vector
@@ -72,11 +72,11 @@ def iter_chunks() -> Iterator[dict]:
     """
     if not CHUNKS_PATH.exists():
         raise FileNotFoundError(
-            f"No chunk cache at {CHUNKS_PATH}. Run scripts/agent/build_chunks.py first."
+            f"No chunk cache at {CHUNKS_PATH}. Run scripts/build_chunks.py first."
         )
     if not CHUNKS_MANIFEST.exists():
         raise FileNotFoundError(
-            f"No chunk manifest at {CHUNKS_MANIFEST}. Run scripts/agent/build_chunks.py first."
+            f"No chunk manifest at {CHUNKS_MANIFEST}. Run scripts/build_chunks.py first."
         )
     expected = json.loads(CHUNKS_MANIFEST.read_text())["chunk_count"]
     seen = 0
@@ -87,5 +87,5 @@ def iter_chunks() -> Iterator[dict]:
     if seen != expected:
         raise RuntimeError(
             f"Chunk cache is corrupt: manifest says {expected} chunks, "
-            f"file contains {seen}. Re-run scripts/agent/build_chunks.py."
+            f"file contains {seen}. Re-run scripts/build_chunks.py."
         )

@@ -10,6 +10,9 @@ def display_probability(value):
     return round(float(value), RISK_DECIMALS)
 
 
+from shared.labels import FEATURE_LABELS, humanize, label_for  # noqa: E402  (re-export)
+
+
 def is_matrix_eligible(*, is_outpatient: bool | None = None) -> bool:
     """Whether a cohort comparison can describe this record at all."""
     return is_outpatient is not True

@@ -365,8 +365,7 @@ def test_settlement_keeps_a_badge_naming_the_thread_record():
         thread_literature=state["thread_literature"],
     )
 
-    assert settled.pmid_numbers == {"24108298": 1}
-    assert "^[1]" in settled.prose
+    assert "^[PMID: 24108298]" in settled.prose
     assert [f for f in settled.flags if "citation" in f] == []
 
 
@@ -376,8 +375,7 @@ def test_the_guardrail_keeps_it_too():
     guarded = guard_answer(ANSWER, state["tool_calls"],
                            state["replayed_tool_calls"], state=state)
 
-    assert guarded["pmid_numbers"] == {"24108298": 1}
-    assert "^[1]" in guarded["answer"]
+    assert "^[PMID: 24108298]" in guarded["answer"]
     assert [f for f in guarded["flags"] if "citation" in f] == []
 
 
@@ -422,7 +420,6 @@ def test_the_badge_resolves_to_a_pill_and_a_reference_row():
         evidence=state["replayed_tool_calls"],
         citation_map=settled.display,
         thread_literature=state["thread_literature"],
-        pmid_numbers=settled.pmid_numbers,
     )
 
     narrative = _narrative(out["a2ui"])
@@ -660,8 +657,7 @@ def test_a_follow_up_without_a_literature_word_may_still_cite_the_thread():
         state={"thread_literature": [ARTICLE]},
     )
 
-    assert guarded["pmid_numbers"] == {"24108298": 1}
-    assert "^[1]" in guarded["answer"]
+    assert "24108298" in guarded["answer"]
     assert "citation_out_of_range" not in " ".join(guarded["flags"])
 
 

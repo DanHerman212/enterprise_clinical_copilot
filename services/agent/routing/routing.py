@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from services.agent.routing.admission_context import PREFLIGHT_TOOLS
 from services.agent.routing import encounter
-from shared.labels import analytes_named, names_an_analyte
+from shared.labels import LAB_ANALYTE_WORDS, analytes_named, names_an_analyte  # noqa: F401 — re-exported
 
 class UnknownCommand(ValueError):
     """An intent arrived that this table does not define."""
@@ -35,6 +35,7 @@ class ToolSpec:
 
     tool: str
     args: dict
+    skipped_without_admission: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Command:
     topic_arg: str | None = None
     forbidden: frozenset[str] = field(default_factory=frozenset)
     supplementary: tuple[ToolSpec, ...] = ()
+    prose: bool = True
 
     streams_prose: bool = False
 
@@ -419,21 +421,15 @@ def _templated_arguments(args: dict, hadm_id: int | None,
 
 def supplementary_arguments(
         command: Command, hadm_id: int | None,
-        topic: str | None = None,
-        *,
-        encounter_type: str | None = None,
-        is_outpatient: bool | None = None) -> list[tuple[str, dict]]:
+        topic: str | None = None) -> list[tuple[str, dict]]:
     """`(tool, arguments)` for each of this command's supplementary calls."""
     del topic
-    allow_inpatient = (
-        encounter.states_inpatient_fields(encounter_type)
-        if is_outpatient is None
-        else not is_outpatient
-    )
     return [
         (spec.tool, _templated_arguments(spec.args, hadm_id, command))
         for spec in command.supplementary
-        if not (spec.tool == "predict_readmission" and not allow_inpatient)
+        if not (spec.skipped_without_admission and hadm_id is None)
+        and not (spec.tool == "predict_readmission"
+                 and not encounter.states_inpatient_fields())
     ]
 
 
@@ -450,6 +446,8 @@ def tool_arguments(command: Command, hadm_id: int | None,
     arguments[command.topic_arg] = topic.strip()
     return arguments
 
+
+import re
 
 CHIP_QUESTIONS = {
     "meds": "What medications was this patient discharged on?",
@@ -625,11 +623,10 @@ def question_domains(question: str, intent: str | None = None) -> frozenset[str]
 
 def narrow_to_domains(allowed: frozenset[str],
                       domains: frozenset[str]) -> frozenset[str]:
-    """`allowed` reduced to the one domain the question named, when it named one."""
+    """`allowed` reduced to the tools one domain can use, when the question names one."""
     if len(domains) != 1:
         return allowed
-    domain = next(iter(domains))
-    preferred = DOMAIN_TOOLS.get(domain)
+    preferred = DOMAIN_TOOLS.get(next(iter(domains)))
     if not preferred:
         return allowed
     narrowed = allowed & preferred
@@ -677,13 +674,28 @@ LABEL_RESULT_FAILED = "The Tool Did Not Respond"
 LABEL_RESULT_RISK = "Read the Risk Score"
 
 
+LABEL_RESULT_PASSAGES = "Read the Note Passages"
+
+
+LABEL_RESULT_SECTIONS = "Read the Note Sections"
+
+
+LABEL_RESULT_MEDICATIONS = "Read the Discharge Medications"
+
+
+LABEL_RESULT_LITERATURE = "Read the Articles"
+
+
+LABEL_RESULT_LABS = "Read the Lab Trajectories"
+
+
 RESULT_LABELS = {
     "predict_readmission": LABEL_RESULT_RISK,
-    "rag_search": "Read the Note Passages",
-    "rag_search_sections": "Read the Note Sections",
-    "discharge_medications": "Read the Discharge Medications",
-    "search_literature": "Read the Articles",
-    "get_lab_trends": "Read the Lab Trajectories",
+    "rag_search": LABEL_RESULT_PASSAGES,
+    "rag_search_sections": LABEL_RESULT_SECTIONS,
+    "discharge_medications": LABEL_RESULT_MEDICATIONS,
+    "search_literature": LABEL_RESULT_LITERATURE,
+    "get_lab_trends": LABEL_RESULT_LABS,
 }
 
 

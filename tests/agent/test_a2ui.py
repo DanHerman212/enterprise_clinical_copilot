@@ -18,14 +18,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.presentation import AUDIENCE, CATALOG_ID, SURFACE_ID  # noqa: E402
 from services.agent.presentation.a2ui import (  # noqa: E402
+    AUDIENCE,
+    CATALOG_ID,
+    SURFACE_ID,
     compose_presentation,
+    compose_risk_canvas,
     predict_payload,
     rag_payload,
     resolve_source,
 )
-from services.agent.presentation.canvas import compose_risk_canvas  # noqa: E402
 
 # The pinned fixture from §14 — the same admission used everywhere else in the
 # suite, so a change in its numbers shows up as one obvious diff.
@@ -76,10 +78,6 @@ class TestMessageEnvelope:
         create = compose_risk_canvas(GOOD_PAYLOAD, GOOD_RAG)["messages"][0]["createSurface"]
         assert create["catalogId"] == CATALOG_ID
         assert create["surfaceId"] == SURFACE_ID
-
-    def test_catalog_id_matches_frontend_wire_contract(self):
-        """Pin the exact A2UI catalog URI expected by danielmherman's frontend."""
-        assert CATALOG_ID == "https://example.com/catalogs/readmission-risk-v1.json"
 
     def test_component_is_a_string_not_a_nested_object(self):
         """The v0.8 shape `{component: {Text: {...}}}` renders an empty box."""

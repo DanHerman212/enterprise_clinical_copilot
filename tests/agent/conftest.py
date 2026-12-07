@@ -55,16 +55,17 @@ os.environ.setdefault("PROJECT_ID", _project_id_from_repo_env() or "unit-test-pr
 def _forget_cached_reads():
     """Clear process-level agent and MCP read caches between tests."""
     from services.agent.engine import gateway, mcp_client
+    from services.agent.routing import admission_context
     from services.mcp.dependencies.features import clear_feature_cache
     from services.mcp.tools import retrieval
 
-    mcp_client.clear_read_cache()
+    admission_context.clear_read_cache()
     clear_feature_cache()
     retrieval.clear_caches()
     mcp_client.clear_pool()
     gateway.clear_client_cache()
     yield
-    mcp_client.clear_read_cache()
+    admission_context.clear_read_cache()
     clear_feature_cache()
     retrieval.clear_caches()
     mcp_client.clear_pool()
@@ -130,18 +131,3 @@ def _no_live_extraction(monkeypatch):
     from services.agent.engine import deterministic
 
     monkeypatch.setattr(deterministic, "extraction_llm_factory", lambda model: None)
-
-
-_LIVE_STDIO_TESTS = frozenset({
-    "test_known_patient_matches_fixture",
-    "test_response_carries_provenance",
-    "test_top_factors_are_well_formed",
-    "test_unknown_patient_returns_structured_error",
-})
-
-
-def pytest_collection_modifyitems(items):
-    """Mark deployed-endpoint MCP stdio assertions as live without editing locked test_mcp_stdio.py."""
-    for item in items:
-        if item.path.name == "test_mcp_stdio.py" and item.name in _LIVE_STDIO_TESTS:
-            item.add_marker(pytest.mark.live)

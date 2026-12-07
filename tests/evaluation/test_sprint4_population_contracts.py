@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from services.agent.routing.admission_context import SERVED_HADM_IDS
+from services.agent.ingress.contracts import SERVED_HADM_IDS
 
 REPO = Path(__file__).resolve().parents[2]
 INVENTORY = json.loads(

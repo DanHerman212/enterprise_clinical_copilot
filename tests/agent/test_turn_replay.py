@@ -38,7 +38,7 @@ TURNS = [
 
 
 def test_each_turn_becomes_a_question_and_an_answer_message():
-    messages, _, _ = asyncio.run(graph.replay_messages(None, TURNS))
+    messages = graph.replayed_turns(TURNS)
 
     assert [type(m) for m in messages] == [HumanMessage, AIMessage,
                                            HumanMessage, AIMessage]
@@ -49,19 +49,15 @@ def test_each_turn_becomes_a_question_and_an_answer_message():
 
 
 def test_no_turns_produces_no_messages():
-    assert asyncio.run(graph.replay_messages(None, None))[0] == []
-    assert asyncio.run(graph.replay_messages(None, []))[0] == []
+    assert graph.replayed_turns(None) == []
+    assert graph.replayed_turns([]) == []
 
 
 def test_the_text_is_replayed_verbatim():
     """Re-encoding a stored answer would change what the model is told happened."""
-    turn = {
-        "question": "Why?  ^[1]",
-        "answer": "See ^[1] and the 3.2 value.",
-        "citation_map": {"1": 1},
-    }
+    turn = {"question": "Why?  ^[1]", "answer": "See ^[1] and the 3.2 value."}
 
-    messages, _, _ = asyncio.run(graph.replay_messages(None, [turn]))
+    messages = graph.replayed_turns([turn])
 
     assert messages[0].content == turn["question"]
     assert messages[1].content == turn["answer"]
@@ -176,7 +172,7 @@ def test_a_replayed_risk_turn_carries_its_drivers_into_the_transcript():
     body: `agent_node` renders the record per round, so the block below is what the
     follow-up's model actually reads.
     """
-    from services.agent.engine.tool_executor import presented_call as _presented_call
+    from services.agent.engine.mcp_client import _presented_call
     from services.agent.postprocess.evidence_state import SessionEvidenceState
 
     messages, calls, _articles = asyncio.run(

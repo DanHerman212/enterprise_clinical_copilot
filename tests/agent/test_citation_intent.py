@@ -61,9 +61,8 @@ def test_a_composite_answer_resolves_by_the_models_own_number():
     )
     question = "What was the discharge disposition and follow-up plan?"
 
-    compacted, display_map = citations.compact_display_numbers(citations.normalise_carets(answer))
     sources = a2ui.resolve_sources(
-        compacted, display_map,
+        a2ui.renumber_citations(answer), a2ui.citation_remap(answer),
         {"passages": passages, "query": "discharge disposition follow-up"},
         citations.intent_sections(question),
     )
@@ -98,8 +97,8 @@ def test_two_retrieval_calls_number_globally_across_both():
     assert merged["returned"] == 3
 
     answer = "Follow-up is in one week ^[3]."
-    compacted, display_map = citations.compact_display_numbers(citations.normalise_carets(answer))
-    sources = a2ui.resolve_sources(compacted, display_map, merged, ())
+    sources = a2ui.resolve_sources(
+        a2ui.renumber_citations(answer), a2ui.citation_remap(answer), merged, ())
 
     assert len(sources) == 1
     assert "one week" in sources[0]["text"], sources[0]

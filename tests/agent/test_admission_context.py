@@ -23,11 +23,10 @@ from unittest.mock import patch
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import graph
-from services.agent.engine import mcp_client
-from services.agent.engine import model
-from services.agent.engine import model as model_gateway
 from services.agent.routing import admission_context
+from services.agent.engine import model as model_gateway
+from services.agent.engine import graph
+from services.agent.engine import model
 from services.mcp.dependencies.features.profile import decode_profile
 
 
@@ -160,7 +159,7 @@ class _Box:
 def test_hydration_reads_the_profile_once_for_the_admission():
     box = _Box({"hadm_id": 90000015, "profile": decode_profile(_row())})
 
-    block, _ = asyncio.run(mcp_client.hydrate_admission_context(box, 90000015))
+    block = asyncio.run(admission_context.hydrate(box, 90000015))
 
     assert box.calls == [("get_admission_profile", {"hadm_id": 90000015})]
     assert "admission_type: Urgent" in block
@@ -169,20 +168,20 @@ def test_hydration_reads_the_profile_once_for_the_admission():
 def test_a_turn_with_no_admission_does_not_call_anything():
     box = _Box({})
 
-    assert asyncio.run(mcp_client.hydrate_admission_context(box, None))[0] == ""
+    assert asyncio.run(admission_context.hydrate(box, None)) == ""
     assert box.calls == []
 
 
 def test_a_refused_profile_leaves_the_prompt_untouched():
     box = _Box({"error": "unknown_patient", "message": "no row"})
 
-    assert asyncio.run(mcp_client.hydrate_admission_context(box, 90000015))[0] == ""
+    assert asyncio.run(admission_context.hydrate(box, 90000015)) == ""
 
 
 def test_a_failing_profile_call_never_fails_the_turn():
     box = _Box(RuntimeError("transport down"))
 
-    assert asyncio.run(mcp_client.hydrate_admission_context(box, 90000015))[0] == ""
+    assert asyncio.run(admission_context.hydrate(box, 90000015)) == ""
 
 
 # --- the manifest replaces the forced retrieval -------------------------------

@@ -15,7 +15,7 @@ import asyncio
 import json
 import re
 
-from services.agent.engine.tool_executor import render_tool_result as _render_tool_result
+from services.agent.engine.mcp_client import _render_tool_result
 from services.agent.engine.prompts import SYSTEM_PROMPT
 from services.agent.routing import routing
 
@@ -89,10 +89,10 @@ def test_the_prompt_no_longer_calls_an_empty_section_unavailable():
 # --- 4. the judge: global endpoint, and a backoff that clears the window ------------
 
 def test_the_judge_location_defaults_to_global_and_stays_overridable():
-    from evaluation.platform import judge_client
+    from services.mcp import config
 
-    assert judge_client.JUDGE_LOCATION == "global"
-    source = open(judge_client.__file__, encoding="utf-8").read()
+    assert config.JUDGE_LOCATION == "global"
+    source = open(config.__file__, encoding="utf-8").read()
     assert 'os.environ.get("VERTEX_JUDGE_LOCATION")' in source
 
 

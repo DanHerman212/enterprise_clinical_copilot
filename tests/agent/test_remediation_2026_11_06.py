@@ -12,11 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 
-from services.agent.engine import comparators
 from services.agent.engine import deterministic
 from services.agent.engine import mcp_client
 from services.agent.engine import prompts
-from services.agent.engine import tool_executor
 from services.agent.postprocess import answer
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.presentation import canvas
@@ -106,7 +104,7 @@ def test_no_record_means_no_marker_rather_than_a_wrong_one():
 # ------------------------------------------------- Fix 2: one unparseable reply made
 # the table say the literature stated no rate for the condition.
 
-FEMORAL = comparators.ClinicalTarget(
+FEMORAL = deterministic.ClinicalTarget(
     condition="Hip fracture", procedure="Hemiarthroplasty",
     anchors=("hip fracture",),
 )
@@ -161,7 +159,7 @@ def test_a_truncated_reply_is_a_degraded_pass_not_an_empty_literature():
     llm = _Reply(["no json object in this reply"])
 
     rows, rejected, outcome = asyncio.run(
-        comparators._extract_pass(llm, FEMORAL, [_abstract("111")], None))
+        deterministic._extract_pass(llm, FEMORAL, [_abstract("111")], None))
 
     assert rows == []
     assert rejected and rejected[0]["pmid"] == ""
@@ -175,7 +173,7 @@ def test_a_failed_reply_is_retried_over_halves_and_a_half_that_reads_wins():
     llm = _Reply(["not json", _reply_json(ROW), _reply_json(None)])
 
     rows, _rejected, outcome = asyncio.run(
-        comparators._extract_pass(llm, FEMORAL, pool, None))
+        deterministic._extract_pass(llm, FEMORAL, pool, None))
 
     assert [row["pmid"] for row in rows] == ["111"]
     assert outcome == routing.OUTCOME_VERIFIED
@@ -187,28 +185,28 @@ def test_the_extraction_call_carries_an_explicit_output_ceiling():
     abstract["abstract"] = "The 30-day readmission rate was 8.4%."
     llm = _Reply([_reply_json(ROW)])
 
-    asyncio.run(comparators._extract_pass(llm, FEMORAL, [abstract], None))
+    asyncio.run(deterministic._extract_pass(llm, FEMORAL, [abstract], None))
 
-    assert llm.bound and llm.bound[-1].get("max_output_tokens") == comparators.COMPARATOR_REPLY_TOKENS
+    assert {"max_output_tokens": deterministic.COMPARATOR_REPLY_TOKENS} in llm.bound
 
 
 def test_the_outcomes_reduce_to_one_word_for_the_turn():
-    verified = comparators.ComparatorPass(
+    verified = deterministic.ComparatorPass(
         query="q", wide=True, candidates=1, aligned=1, verified=1,
         outcome=routing.OUTCOME_VERIFIED)
-    empty = comparators.ComparatorPass(
+    empty = deterministic.ComparatorPass(
         query="q", wide=True, candidates=1, aligned=1, verified=0,
         outcome=routing.OUTCOME_VERIFIED_EMPTY)
-    failed = comparators.ComparatorPass(
+    failed = deterministic.ComparatorPass(
         query="q", wide=True, candidates=1, aligned=1, verified=0,
         outcome=routing.OUTCOME_EXTRACTION_DEGRADED)
 
-    assert comparators.benchmark_outcome([verified, failed]) == \
+    assert deterministic.benchmark_outcome([verified, failed]) == \
         routing.OUTCOME_VERIFIED
-    assert comparators.benchmark_outcome([empty]) == routing.OUTCOME_VERIFIED_EMPTY
-    assert comparators.benchmark_outcome([empty, failed]) == \
+    assert deterministic.benchmark_outcome([empty]) == routing.OUTCOME_VERIFIED_EMPTY
+    assert deterministic.benchmark_outcome([empty, failed]) == \
         routing.OUTCOME_EXTRACTION_DEGRADED
-    assert comparators.benchmark_outcome([]) == routing.OUTCOME_VERIFIED_EMPTY
+    assert deterministic.benchmark_outcome([]) == routing.OUTCOME_VERIFIED_EMPTY
 
 
 def test_the_table_says_which_empty_it_is_drawing():
@@ -275,11 +273,11 @@ def test_a_tool_that_declares_no_admission_is_left_untouched():
 
 
 def test_the_session_still_completes_the_call_it_completed_before():
-    assert tool_executor.with_session_admission(
+    assert mcp_client._with_session_admission(
         "discharge_medications", {}, HADM) == {"hadm_id": HADM}
-    assert tool_executor.with_session_admission(
+    assert mcp_client._with_session_admission(
         "search_literature", {"query": "q"}, HADM) == {"query": "q"}
-    assert tool_executor.with_session_admission(
+    assert mcp_client._with_session_admission(
         "discharge_medications", {}, None) == {}
 
 

@@ -79,7 +79,8 @@ def build_body(*, question: str | None, hadm_id: int, run_tag: str,
                turns: list[dict[str, Any]] | None = None,
                follow_ups: bool = False,
                intent: str | None = None,
-               chip: str | None = None) -> dict[str, Any]:
+               chip: str | None = None,
+               stream_prose: bool = True) -> dict[str, Any]:
     """The request body, exactly as the service accepts it.
 
     `session_id` is deliberately absent: the service refuses it as a conversation
@@ -111,6 +112,8 @@ def build_body(*, question: str | None, hadm_id: int, run_tag: str,
         body["follow_ups"] = True
     if intent:
         body["intent"] = intent
+    if stream_prose:
+        body["stream_prose"] = True
     return body
 
 

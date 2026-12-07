@@ -264,3 +264,51 @@ def test_a_degraded_payload_satisfies_the_declared_contract():
     }
 
     assert validate_literature_result(payload) is payload
+
+
+def test_crisp_pubmed_query_skips_distillation_retry(monkeypatch):
+    """A keyword query that returns articles on the first pass incurs zero extra search calls."""
+    monkeypatch.setattr(lit, "NCBI_EMAIL", "test@example.com")
+    queries: list[str] = []
+
+    async def fake_search(query: str, *, retmax: int, reldate_days: int):
+        queries.append(query)
+        return {
+            "query": query,
+            "returned": 1,
+            "articles": [{"pmid": "39000001", "title": "Paper"}],
+        }
+
+    monkeypatch.setattr(lit, "_search", fake_search)
+    result = asyncio.run(lit.search_literature("ceftriaxone cellulitis", max_results=3))
+
+    assert queries == ["ceftriaxone cellulitis"]
+    assert result["returned"] == 1
+
+
+def test_conversational_pubmed_query_retries_with_distilled_terms(monkeypatch):
+    """An empty conversational `/pubmed` query retries once with stopword-distilled clinical terms."""
+    monkeypatch.setattr(lit, "NCBI_EMAIL", "test@example.com")
+    queries: list[str] = []
+
+    async def fake_search(query: str, *, retmax: int, reldate_days: int):
+        queries.append(query)
+        if len(queries) == 1:
+            return {"query": query, "returned": 0, "articles": []}
+        return {
+            "query": query,
+            "returned": 1,
+            "articles": [{"pmid": "39000002", "title": "Heart Failure Guideline"}],
+        }
+
+    monkeypatch.setattr(lit, "_search", fake_search)
+    result = asyncio.run(
+        lit.search_literature("What are the latest guidelines for HFrEF SGLT2i?", max_results=3)
+    )
+
+    assert queries == [
+        "What are the latest guidelines for HFrEF SGLT2i?",
+        "guidelines HFrEF SGLT2i",
+    ]
+    assert result["returned"] == 1
+    assert result["articles"][0]["pmid"] == "39000002"

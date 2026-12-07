@@ -294,8 +294,41 @@ async def _search(query: str, *, retmax: int, reldate_days: int) -> LiteratureRe
     return {"query": query, "returned": len(articles), "articles": articles}
 
 
+_PUBMED_STOPWORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "what", "which", "who", "how", "when", "where", "why",
+    "do", "does", "did", "can", "could", "should", "would",
+    "for", "of", "in", "on", "to", "with", "about", "from", "by", "at", "as",
+    "or", "and", "this", "that", "these", "those",
+    "patient", "patients", "recent", "latest", "literature", "studies", "study",
+    "articles", "pubmed", "search", "find", "show", "tell", "me", "please",
+    "recommended", "say", "says",
+})
+
+
+def _distill_pubmed_query(query: str) -> str:
+    """Strip punctuation and conversational filler while preserving clinical terms."""
+    cleaned = re.sub(r"[?,.;:]+", " ", query)
+    tokens = [
+        tok for tok in cleaned.split()
+        if tok.lower() not in _PUBMED_STOPWORDS
+    ]
+    return " ".join(tokens)
+
+
 async def _fetch(query: str, limit: int) -> LiteratureResult:
-    return await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
+    result = await _search(query, retmax=limit, reldate_days=RECENCY_DAYS)
+    if (
+        result.get("returned", 0) == 0
+        and not result.get("degraded")
+        and "error" not in result
+    ):
+        distilled = _distill_pubmed_query(query)
+        if distilled and distilled.lower() != query.strip().lower():
+            retry = await _search(distilled, retmax=limit, reldate_days=RECENCY_DAYS)
+            if retry.get("returned", 0) > 0:
+                return retry
+    return result
 
 
 READMISSION_OUTCOME_CLAUSE = (

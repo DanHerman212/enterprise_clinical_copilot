@@ -1,7 +1,7 @@
 """Runtime contracts for MCP tool results."""
 
 from math import isfinite
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 
 class ToolError(TypedDict, total=False):
@@ -102,12 +102,12 @@ def tool_error(
     return payload
 
 
-def _validate_error(payload: dict[str, Any]) -> dict[str, Any]:
+def _validate_error(payload: dict[str, Any]) -> ToolError:
     if not isinstance(payload.get("error"), str) or not isinstance(
         payload.get("message"), str
     ):
         raise ToolContractError("Tool error payload is malformed.")
-    return payload
+    return cast(ToolError, payload)
 
 
 def _number(value: Any) -> bool:
@@ -145,7 +145,7 @@ def validate_prediction_result(payload: Any) -> PredictionResult | ToolError:
             factor.get("direction"), str
         ):
             raise ToolContractError("Prediction factor is malformed.")
-    return payload
+    return cast(PredictionResult, payload)
 
 
 def validate_retrieval_result(payload: Any) -> RetrievalResult | ToolError:
@@ -175,7 +175,7 @@ def validate_retrieval_result(payload: Any) -> RetrievalResult | ToolError:
             continue
         if not _number(passage.get("score")):
             raise ToolContractError("Retrieval passage is malformed.")
-    return payload
+    return cast(RetrievalResult, payload)
 
 
 def validate_literature_result(payload: Any) -> LiteratureResult | ToolError:
@@ -204,7 +204,7 @@ def validate_literature_result(payload: Any) -> LiteratureResult | ToolError:
             raise ToolContractError("Literature article has a malformed journal_abbrev.")
     if "degraded" in payload and not isinstance(payload["degraded"], bool):
         raise ToolContractError("Literature degraded flag is invalid.")
-    return payload
+    return cast(LiteratureResult, payload)
 
 
 class LabTrendPoint(TypedDict):
@@ -286,7 +286,7 @@ def validate_lab_trend_result(payload: Any) -> LabTrendResult | ToolError:
                 raise ToolContractError(
                     f"Lab-trend flag {point.get('flag')!r} is not one this contract defines."
                 )
-    return payload
+    return cast(LabTrendResult, payload)
 
 
 def validate_admission_profile_result(
@@ -309,7 +309,7 @@ def validate_admission_profile_result(
             raise ToolContractError("Admission-profile value is not a string.")
     if not isinstance(payload["feature_source"], str) or not payload["feature_source"]:
         raise ToolContractError("Admission-profile feature_source is invalid.")
-    return payload
+    return cast(AdmissionProfileResult, payload)
 
 
 TOOL_CONTRACTS = {

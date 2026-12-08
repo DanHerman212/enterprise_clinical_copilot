@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from services.agent.routing import routing
 from services.agent.routing.routing import UnknownChip, compose_question, own_words
@@ -170,7 +170,7 @@ def _parse_tool_calls(value: Any, turn_index: int) -> list[dict[str, Any]]:
     return calls
 
 
-def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
+def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, Any]]:
     """Validate the earlier turns a caller wants this question considered with."""
     if value is None:
         return []
@@ -183,7 +183,7 @@ def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
             413,
         )
 
-    turns: list[dict[str, str]] = []
+    turns: list[dict[str, Any]] = []
     for index, turn in enumerate(value):
         if not isinstance(turn, dict):
             raise AgentRequestError(
@@ -387,7 +387,7 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
         parsed["intent"] = intent
     if run_tag is not None:
         parsed["run_tag"] = run_tag
-    return parsed
+    return cast(AgentRequest, parsed)
 
 
 def _draws_the_answer(payload: dict) -> bool:
@@ -479,7 +479,7 @@ def validate_agent_success(payload: Any) -> AgentSuccess:
     ):
         raise AgentResponseError("Agent produced malformed workflow steps.")
 
-    return payload
+    return cast(AgentSuccess, payload)
 
 
 SERVED_HADM_IDS: frozenset[int] = frozenset({

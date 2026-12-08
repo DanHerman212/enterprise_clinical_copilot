@@ -130,7 +130,7 @@ async def _run_chain(
 ) -> dict:
     """The seam the route tests stub through."""
     return await turn.run_chain(
-        parsed, on_event=on_event, ask=ask, toolbox=toolbox,
+        parsed, on_event=on_event, ask_fn=ask, toolbox_fn=toolbox,
         deadline=ASK_TIMEOUT_SECONDS,
     )
 

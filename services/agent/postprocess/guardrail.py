@@ -378,8 +378,8 @@ def normalise_factor_values(answer: str,
         if len(frac.rstrip("0")) < 3:
             continue
         def _replace(match: re.Match, *, _feature: str = feature,
-                     _value: float = value) -> str:
-            if _HOSPITAL_DAY.search(out[: match.start()]):
+                     _value: float = value, _out: str = out) -> str:
+            if _HOSPITAL_DAY.search(_out[: match.start()]):
                 return match.group(0)
             try:
                 written = float(match.group(0))

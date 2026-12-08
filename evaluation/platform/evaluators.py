@@ -966,9 +966,12 @@ def _citation_marker_failures(marker: str, output: dict[str, Any]) -> list[str]:
                 this_turn[number] = entry
                 published[number] = entry
 
-        def _resolve(number: int) -> dict[str, Any] | None:
+        def _resolve(
+            number: int,
+            _this_turn: dict[int, dict[str, Any]] = this_turn,
+        ) -> dict[str, Any] | None:
             """This turn's unit for the number, else whatever an earlier turn published."""
-            return this_turn.get(number) or published.get(number)
+            return _this_turn.get(number) or published.get(number)
 
         for body in _INLINE_MARKER.findall(answer):
             numbers = _numeric_markers(body)

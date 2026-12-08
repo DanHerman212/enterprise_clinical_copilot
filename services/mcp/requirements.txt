@@ -6,3 +6,4 @@ google-cloud-aiplatform==1.161.0
 google-cloud-bigquery==3.41.0
 google-cloud-storage==2.19.0
 google-genai==2.17.0
+defusedxml==0.7.1

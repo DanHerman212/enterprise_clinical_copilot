@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage

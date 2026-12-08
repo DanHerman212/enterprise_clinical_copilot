@@ -45,7 +45,7 @@ def _is_candidate_pool(tool_args: Mapping[str, Any] | None) -> bool:
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def recognized_tool(name: str) -> bool:

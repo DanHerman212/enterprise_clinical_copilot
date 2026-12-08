@@ -6,7 +6,6 @@ against the shapes that actually cost a live run rather than against a descripti
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from evaluation.platform import dataset_audit, selection_slice

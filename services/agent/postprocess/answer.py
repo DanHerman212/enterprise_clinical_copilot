@@ -8,12 +8,9 @@ from typing import Any, Iterable
 
 from langchain_core.messages import AIMessage
 
-from services.agent.postprocess import citations
-from services.agent.postprocess import discharge_section
+from services.agent.postprocess import citations, discharge_section
 from services.agent.routing import routing
-from shared import labels
-from shared import model_outcomes
-
+from shared import labels, model_outcomes
 
 NO_EVIDENCE_TEMPLATE = (
     'There is no information in the patient\'s chart regarding "{topic}".'

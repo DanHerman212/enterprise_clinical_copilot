@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "scripts" / "agent"
 sys.path.insert(0, str(SCRIPTS))
 
-import _deploy_guard  # noqa: E402
+import _deploy_guard
 
 
 def test_guard_allows_synthetic_scale():

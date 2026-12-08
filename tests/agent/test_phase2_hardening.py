@@ -10,7 +10,8 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, AIMessageChunk
 from starlette.testclient import TestClient
 
-from services.agent.engine import gateway, mcp_client, model as model_turn
+from services.agent.engine import gateway, mcp_client
+from services.agent.engine import model as model_turn
 from services.agent.ingress import http as srv
 from services.agent.routing import admission_context, encounter
 from services.agent.telemetry import stages

@@ -26,7 +26,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
 
 OUTPATIENT = sorted(OUTPATIENT_HADM_IDS)
 INPATIENT = [90000015, 90000023, 90000106]

@@ -3,8 +3,6 @@ so the report shape is testable without any cloud dependency."""
 
 import csv
 
-import pytest
-
 from services.mcp.retrieval.eval_report import EvalResult, render_html, write_artifacts
 
 

@@ -27,13 +27,13 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from pydantic import ValidationError  # noqa: E402
+from pydantic import ValidationError
 
-from evaluation.platform import evaluators as ev  # noqa: E402
-from evaluation.platform.fixtures import census_items, suite2_items  # noqa: E402
-from evaluation.platform.judge_call import build_user_prompt  # noqa: E402
-from evaluation.platform.schemas import DIMENSIONS, DatasetItemInput  # noqa: E402
-from evaluation.platform.task import make_task  # noqa: E402
+from evaluation.platform import evaluators as ev
+from evaluation.platform.fixtures import census_items, suite2_items
+from evaluation.platform.judge_call import build_user_prompt
+from evaluation.platform.schemas import DIMENSIONS, DatasetItemInput
+from evaluation.platform.task import make_task
 
 MANIFEST = {
     "age": "70",
@@ -115,7 +115,7 @@ class FakeJudge:
     # 2026-11-04 (`evaluators.make_judge_composite`). This fake did not accept it, so the
     # dry run died with `TypeError: unexpected keyword argument 'expected_output'` on the
     # first judged item and the gate could not report at all.
-    def __call__(self, *, input, output, expected_output=None):  # noqa: A002
+    def __call__(self, *, input, output, expected_output=None):
         self.calls += 1
         self.manifests.append(dict(input.get("patient_manifest") or {}))
         self.answer_keys.append(expected_output)

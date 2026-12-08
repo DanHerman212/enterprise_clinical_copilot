@@ -17,7 +17,7 @@ medspacy = pytest.importorskip("medspacy", reason="concept tagging runs in .venv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.mcp.retrieval.concepts import (  # noqa: E402
+from services.mcp.retrieval.concepts import (
     CONCEPT_RULES,
     GATING_CONCEPTS,
     positive_concepts,

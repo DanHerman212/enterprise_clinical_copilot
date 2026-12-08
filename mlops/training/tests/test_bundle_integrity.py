@@ -19,8 +19,6 @@ import hashlib
 import json
 import pathlib
 
-import pytest
-
 from mlops.training.components.register_model import assemble_serving_bundle
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]

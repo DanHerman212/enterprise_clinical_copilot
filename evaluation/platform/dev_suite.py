@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from evaluation.platform.schemas import DatasetItemInput, MAX_TURNS
+from evaluation.platform.schemas import MAX_TURNS, DatasetItemInput
 
 REPO = Path(__file__).resolve().parents[2]
 DEV_SUITE_PATH = REPO / "evaluation" / "datasets" / "dev_suite.jsonl"

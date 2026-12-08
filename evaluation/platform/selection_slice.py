@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from evaluation.platform import dev_suite
-from evaluation.platform.schemas import DatasetItemInput, MAX_TURNS
+from evaluation.platform.schemas import MAX_TURNS, DatasetItemInput
 
 REPO = Path(__file__).resolve().parents[2]
 SELECTION_SLICE_PATH = REPO / "evaluation" / "datasets" / "selection_slice.jsonl"

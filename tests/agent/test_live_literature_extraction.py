@@ -28,13 +28,12 @@ import json
 
 import pytest
 
-from services.agent.engine import deterministic
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
+from services.agent.engine import deterministic, prompts
 from services.agent.engine import model as model_gateway
-from services.agent.engine import prompts
 from services.agent.ingress import contracts as served_admissions
 from services.agent.telemetry import observability
 from services.mcp.tools import literature, rag_search_sections
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
 
 # --- fixtures: abstracts, and the targets a chart would produce --------------
 

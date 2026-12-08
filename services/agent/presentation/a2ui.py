@@ -4,54 +4,59 @@ from __future__ import annotations
 
 import re
 
-from services.agent.postprocess.citations import (
+from services.agent.postprocess.citations import (  # noqa: F401 — re-exported
     LAB_SECTION,
     MARKER_PATTERN,
     RETRIEVAL_TOOLS,
     EvidenceLedger,
     allowed_literature_pmids,
+    citable_passages,
+    citation_remap,
     cited_numbers,
     cited_pmids,
-    citable_passages,
     first_citation,
     intent_sections,
     literature_articles,
     literature_calls,
+    renumber_citations,
     rewrite_pmid_markers,
 )
-from services.agent.postprocess.citations import (  # noqa: F401 — re-exported
-    citation_remap,
-    renumber_citations,
-)
 from services.agent.postprocess.evidence_state import SessionEvidenceState
+from services.agent.presentation import (  # noqa: F401 — re-exported
+    A2UI_VERSION,
+    AUDIENCE,
+    CATALOG_ID,
+    SURFACE_ID,
+)
+from services.agent.presentation.canvas import (  # noqa: F401 — re-exported
+    _draws_matrix,
+    _usable_estimate,
+    compose_risk_canvas,
+)
 from services.agent.presentation.domain import (
     _LITERATURE_FIELDS,
     _usable_articles,
     is_matrix_eligible,
 )
 from shared.labels import (
-    PILL_SECTION_LABELS as _PILL_SECTION_LABELS,
-    SECTION_LABELS as _SECTION_LABELS,
+    PILL_SECTION_LABELS as _PILL_SECTION_LABELS,  # noqa: F401 — re-exported for tests
+)
+from shared.labels import (
+    SECTION_LABELS as _SECTION_LABELS,  # noqa: F401 — re-exported for tests
+)
+from shared.labels import (
     analytes_canonical,
     asks_about_labs,
     names_an_analyte,
+)
+from shared.labels import (
     pill_journal_label as _pill_journal,
+)
+from shared.labels import (
     pill_section_label as _pill_section_label,
+)
+from shared.labels import (
     section_label as _section_label,
-    title_case as _title_case,
-)
-
-from services.agent.presentation.canvas import (  # noqa: F401 — re-exported
-    _draws_matrix,
-    _usable_estimate,
-    compose_risk_canvas,
-)
-
-from services.agent.presentation import (  # noqa: F401 — re-exported
-    A2UI_VERSION,
-    AUDIENCE,
-    CATALOG_ID,
-    SURFACE_ID,
 )
 
 
@@ -372,10 +377,9 @@ def compose_presentation(question: str, answer: str,
 
 
 from services.agent.postprocess.citations import (
-    citable_passages,
-    cited_numbers,
     extract_section,
 )
+
 
 def _unavailable_text(section: str) -> str:
     """The deterministic message for a question whose target section the note

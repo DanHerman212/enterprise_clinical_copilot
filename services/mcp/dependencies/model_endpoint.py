@@ -1,9 +1,9 @@
 """Thread-safe cached Vertex endpoint lookup and retry wrapper."""
 
-from functools import lru_cache
 import inspect
 import threading
 import time
+from functools import lru_cache
 from typing import Any
 
 from google.api_core import exceptions as google_exceptions

@@ -17,8 +17,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.mcp.retrieval import sections  # noqa: E402
-from services.mcp.retrieval.sections import (  # noqa: E402
+from services.mcp.retrieval import sections
+from services.mcp.retrieval.sections import (
     BRIEF_HOSPITAL_COURSE,
     DISCHARGE_CONDITION,
     DISCHARGE_DIAGNOSIS,

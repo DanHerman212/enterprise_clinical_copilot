@@ -10,7 +10,8 @@ import weakref
 from typing import TYPE_CHECKING, Annotated, Any, Sequence
 
 import httpx
-from defusedxml import DefusedXmlException, ElementTree as DefusedET
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as DefusedET
 from pydantic import Field
 
 if TYPE_CHECKING:

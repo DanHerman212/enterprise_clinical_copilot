@@ -24,13 +24,11 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import graph
+from services.agent.engine import graph, prompts
 from services.agent.engine import model as model_gateway
-from services.agent.engine import prompts
 from services.agent.engine.mcp_client import MCPToolbox
 from services.agent.postprocess import evidence_state as session_evidence
-from services.agent.routing import admission_context
-from services.agent.routing import routing
+from services.agent.routing import admission_context, routing
 
 HADM = 90000015
 

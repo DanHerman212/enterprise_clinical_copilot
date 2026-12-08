@@ -6,8 +6,12 @@ from services.agent.presentation import (
     CATALOG_ID,
     SURFACE_ID,
 )
-from services.agent.presentation.domain import display_probability, humanize
-from services.agent.presentation.domain import _usable_articles
+from services.agent.presentation.domain import (
+    _usable_articles,
+    display_probability,
+    humanize,
+)
+
 
 def _band(probability: float, threshold: float) -> str:
     """low = below threshold · borderline = threshold to threshold + 0.08."""

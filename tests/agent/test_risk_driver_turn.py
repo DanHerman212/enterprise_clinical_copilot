@@ -12,10 +12,9 @@ carries.
 
 from __future__ import annotations
 
-from services.agent.engine import graph
-from services.agent.engine import prompts
-from services.agent.routing import routing
+from services.agent.engine import graph, prompts
 from services.agent.postprocess.guardrail import normalise_factor_values
+from services.agent.routing import routing
 
 NON_LAB_DRIVER = ("Why does prior inpatient days increase this patient's readmission "
                   "risk driver profile?")

@@ -30,8 +30,8 @@ for _path in (_REPO,):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-import evaluation.build_census as build_census  # noqa: E402
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
+import evaluation.build_census as build_census
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
 
 #: The three suite-2 cases that failed. Named so the test fails loudly if one of them
 #: ever stops being an outpatient record: the assertion would then be about different

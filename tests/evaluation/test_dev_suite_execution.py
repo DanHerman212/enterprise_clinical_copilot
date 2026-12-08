@@ -20,8 +20,8 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform import run_evals  # noqa: E402
-from evaluation.platform.evaluators import structural_check  # noqa: E402
+from evaluation.platform import run_evals
+from evaluation.platform.evaluators import structural_check
 
 
 def _check(expectations: dict, output: dict) -> tuple[bool, list[str]]:
@@ -175,8 +175,8 @@ def test_the_item_input_sent_to_langfuse_validates_as_a_dataset_item():
     the input carried `hadm_id` and the contract reads `patient_id`. The payload is
     checked here instead of after a run.
     """
-    from evaluation.platform.schemas import DatasetItemInput  # noqa: PLC0415
-    from evaluation.platform.sync_dev_suite import build_items  # noqa: PLC0415
+    from evaluation.platform.schemas import DatasetItemInput
+    from evaluation.platform.sync_dev_suite import build_items
 
     payloads = build_items(manifests={
         hadm: {"encounter": "inpatient"} for hadm in

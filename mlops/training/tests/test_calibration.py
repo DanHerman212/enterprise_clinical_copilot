@@ -11,6 +11,7 @@ from mlops.training.components.calibrate_threshold import (
 )
 from mlops.training.components.evaluate_test import _build_eval_html
 
+
 def _write_train(tmp_path):
     """Synthetic patient-grouped train split written as parquet (like load_data)."""
     rng = np.random.RandomState(3)

@@ -26,7 +26,6 @@ from langchain_core.messages import AIMessage
 
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
-from services.agent.engine import model
 from services.agent.telemetry import stages
 
 HADM_ID = 90000015

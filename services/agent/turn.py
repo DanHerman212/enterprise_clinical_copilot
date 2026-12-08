@@ -7,28 +7,35 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from services.agent.routing import admission_context, encounter, routing
-from services.agent.postprocess import citations, followups
 from services.agent.engine import model as model_turn
-from services.agent.telemetry import observability, stages
-from services.agent.presentation.a2ui import compose_presentation
+from services.agent.engine.graph import (
+    ask,  # noqa: F401 — re-exported for ingress
+    command_trace_output,
+    final_message,
+    final_text,
+    turn_scope,
+)
+from services.agent.engine.graph import (
+    ask as _REAL_ASK,
+)
+from services.agent.engine.mcp_client import (
+    MCP_TRANSPORT,
+    MCP_URL,  # noqa: F401 — re-exported for ingress
+    close_http_pools,
+    toolbox,  # noqa: F401 — re-exported for ingress
+)
+from services.agent.engine.model import finish_reason
 from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
     AgentResponseError,
     is_served,
     validate_agent_success,
 )
-from services.agent.engine.graph import (
-    ask as _REAL_ASK,
-    ask,
-    command_trace_output,
-    final_message,
-    final_text,
-    turn_scope,
-)
+from services.agent.postprocess import citations, followups
 from services.agent.postprocess.guardrail import guard_answer
-from services.agent.engine.mcp_client import MCP_TRANSPORT, MCP_URL, close_http_pools, toolbox
-from services.agent.engine.model import finish_reason
+from services.agent.presentation.a2ui import compose_presentation
+from services.agent.routing import admission_context, encounter, routing
+from services.agent.telemetry import observability, stages
 
 logger = logging.getLogger(__name__)
 chain = observability

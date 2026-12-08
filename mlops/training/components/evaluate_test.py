@@ -14,9 +14,9 @@ the test-optimal F-beta.
 
 from typing import NamedTuple
 
-import joblib
 import numpy as np
 import pandas as pd
+from kfp import dsl
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import (
     average_precision_score,
@@ -25,16 +25,17 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
-from kfp import dsl
-from ._image import TRAINING_IMAGE, component
-from ._artifact_integrity import load as _model_load
-from .benchmark_gate import MIN_GATE_MARGIN, validate_baseline
+
 from mlops.data.thresholds import (
     net_benefit,
     net_benefit_curve,
     point_metrics,
     select_threshold_fbeta,
 )
+
+from ._artifact_integrity import load as _model_load
+from ._image import TRAINING_IMAGE, component
+from .benchmark_gate import MIN_GATE_MARGIN, validate_baseline
 
 MAX_VAL_TEST_DEGRADATION = 0.02  # max absolute AUCPR drop val → test
 _ROC_MAX_POINTS = 300  # downsample ROC points for a responsive UI chart
@@ -281,9 +282,14 @@ def evaluate_test(
     two gates cannot be given two different numbers (or one convenient one).
     """
     from mlops.training.components._baselines import hospital_aucpr
-    from mlops.training.components.evaluate_test import _build_eval_html, run_evaluate_test
     from mlops.training.components._experiment import (
-        companion_run, safe_log_metrics, safe_log_params,
+        companion_run,
+        safe_log_metrics,
+        safe_log_params,
+    )
+    from mlops.training.components.evaluate_test import (
+        _build_eval_html,
+        run_evaluate_test,
     )
 
     hospital_baseline = hospital_aucpr()

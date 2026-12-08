@@ -12,15 +12,9 @@
 
 from __future__ import annotations
 
-import asyncio
-
-import pytest
-
 from services.agent.engine.mcp_client import _render_tool_result
 from services.agent.engine.prompts import SYSTEM_PROMPT
 from services.agent.postprocess import followups
-from services.agent.routing import admission_context, routing
-
 
 # --- 1. the chip row is never empty on a record with something to ask about ---------
 
@@ -93,7 +87,7 @@ def test_the_prompt_forbids_calling_a_fluctuating_series_flat():
 
 def test_a_passage_carries_no_local_identifier():
     """`MT-…_discharge_medications_2` prints a 2 beside a global `^[3]`."""
-    import json  # noqa: PLC0415
+    import json
 
     rendered = json.loads(_render_tool_result({"passages": [
         {"id": "MT-2616-DS_discharge_medications_2", "section": "discharge_medications",
@@ -107,7 +101,7 @@ def test_a_passage_carries_no_local_identifier():
 
 
 def test_the_global_number_survives_the_offset_of_a_later_turn():
-    import json  # noqa: PLC0415
+    import json
 
     rendered = json.loads(_render_tool_result(
         {"passages": [{"id": "x_2", "section": "brief_hospital_course", "text": "t"}]},

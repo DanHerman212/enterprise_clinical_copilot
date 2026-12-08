@@ -7,19 +7,19 @@ import contextlib
 import json
 import logging
 import os
-from pathlib import Path
 import random
 import re
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
 import weakref
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
 
-from google.genai import types
 import httpx2
+from google.genai import types
 from langchain_core.tools import BaseTool
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -27,19 +27,19 @@ from mcp.client.streamable_http import streamable_http_client
 
 from services.agent.engine import tool_executor
 from services.agent.engine.tool_executor import (
+    _DELIMITER_RE,
     MAX_PASSAGE_CHARS,
     MAX_TOOL_CALLS_PER_TURN,
     ONCE_PER_TURN,
     PER_TOOL_CALL_LIMIT,
     RecordedToolCall,
-    _DELIMITER_RE,
-    _MCPTool,
     _call_key,
     _canonical_analyte,
     _escape_delimiter,
     _execute_tool_calls,
     _is_binary_feature,
     _is_number,
+    _MCPTool,
     _passage_total,
     _presented_call,
     _presented_factor,

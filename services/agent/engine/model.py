@@ -216,7 +216,7 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                     except Exception:  # noqa: BLE001 — ignore stream close errors
                         pass
             break
-        except Exception as exc:  # noqa: BLE001 — fallback only before visible output/tool calls
+        except Exception as exc:
             if seen_output:
                 raise
             kind = gateway.classify_error(exc)

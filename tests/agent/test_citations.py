@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.postprocess.citations import (  # noqa: E402
+from services.agent.postprocess.citations import (
     SECTION_ALIASES,
     citation_remap,
     cited_numbers,
@@ -22,7 +22,7 @@ from services.agent.postprocess.citations import (  # noqa: E402
     intent_sections,
     renumber_citations,
 )
-from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
+from services.mcp.retrieval.sections import KNOWN_HEADINGS
 
 
 class TestLiteratureCitations:

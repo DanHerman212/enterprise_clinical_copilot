@@ -1,13 +1,12 @@
 """Validated request contract for the private agent HTTP service."""
 from __future__ import annotations
 
-from shared.errors import AgentResponseError  # noqa: F401 — re-exported
-
 import re
 from typing import Any, TypedDict
 
 from services.agent.routing import routing
 from services.agent.routing.routing import UnknownChip, compose_question, own_words
+from shared.errors import AgentResponseError
 
 
 class AgentRequest(TypedDict):

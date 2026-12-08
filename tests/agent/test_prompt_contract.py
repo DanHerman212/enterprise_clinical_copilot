@@ -24,12 +24,11 @@ import re
 
 import pytest
 
-from services.agent.engine import graph
+from services.agent.engine import graph, prompts
 from services.agent.engine.graph import _execute_tool_calls
-from services.agent.postprocess import answer as answer_text
 from services.agent.engine.mcp_client import MCPToolbox
-from services.agent.engine import prompts
 from services.agent.engine.prompts import SYSTEM_PROMPT
+from services.agent.postprocess import answer as answer_text
 
 #: Single source of truth for prompt block word ceilings.
 #: GOVERNANCE RULE: Never delete, compress, or reword existing clinical or citation
@@ -72,7 +71,7 @@ def _toolbox() -> MCPToolbox:
     """A toolbox whose calls return a payload and touch nothing."""
     box = MCPToolbox(session=object())
 
-    async def call(name, args):  # noqa: ANN001 - mirrors MCPToolbox.call
+    async def call(name, args):
         return {"name": name, "args": args}
 
     box.call = call
@@ -355,8 +354,8 @@ def test_the_free_text_prompt_is_told_when_the_record_is_an_outpatient_visit():
     appends to it. Live on 2026-10-21, "Summarize the note" on 90000073 — a
     speech-therapy progress note — produced "this admission" and a hospital course.
     """
-    from services.agent.routing import encounter
     from services.agent.engine.prompts import OUTPATIENT_ENCOUNTER_NOTICE
+    from services.agent.routing import encounter
 
     outpatient = 90000073  # a speech-therapy progress note, verified as such below
     encounter.set_current(encounter.OUTPATIENT)
@@ -523,7 +522,6 @@ def test_the_prompt_pins_medication_names_sections_and_both_timepoints():
     assert "RETRIEVED and contained no listed items is empty" in SYSTEM_PROMPT
     assert "state both the extreme value of the admission" in SYSTEM_PROMPT
 
-    from services.agent.routing import routing
 
     assert "BOTH the most extreme value" in prompts.LABS_FORMATTING
     assert "value the series ends on at discharge" in prompts.LABS_FORMATTING
@@ -536,7 +534,6 @@ def test_the_lab_command_prompt_carries_the_same_three_rules():
     analyte series, and now asks for none, because the trajectory table under the sentence
     already attributes every reading it states.
     """
-    from services.agent.routing import routing
 
     assert "Never open with \"all laboratory values remained within their reference ranges\"" \
         in prompts.LABS_FORMATTING
@@ -549,7 +546,6 @@ def test_a_concern_question_is_answered_with_every_abnormal_analyte_not_a_winner
     """Different analytes are in different units, so a ratio of excursions is not a
     comparison. The rule names all of them with their own bounds instead — the ranking
     used to be delegated to a cross-unit division the model was asked to perform."""
-    from services.agent.routing import routing
 
     prompt = " ".join(prompts.LABS_FORMATTING.split())
 

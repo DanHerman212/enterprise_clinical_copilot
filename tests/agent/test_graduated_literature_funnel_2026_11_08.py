@@ -23,8 +23,7 @@ from __future__ import annotations
 
 import asyncio
 
-from services.agent.engine import deterministic
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, prompts
 from services.agent.postprocess import citations
 from services.agent.postprocess.guardrail import guard_answer
 from services.agent.presentation import a2ui
@@ -62,8 +61,9 @@ class _FakeLLM:
 
     async def ainvoke(self, messages, config=None):
         self.prompts.append(str(messages[-1].content))
-        from langchain_core.messages import AIMessage
         import json
+
+        from langchain_core.messages import AIMessage
         payload = self._payloads.pop(0) if self._payloads else {"comparators": []}
         return AIMessage(content=json.dumps(payload))
 

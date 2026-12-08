@@ -33,13 +33,12 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.selection_slice import (  # noqa: E402
-    DEPTH_TIERS,
+from evaluation.platform.selection_slice import (
     EXPECTED_ITEMS,
     EXPECTED_TURNS,
     MATRIX,
-    SELECTION_SLICE_PATH,
     SELECTED_HADM_IDS,
+    SELECTION_SLICE_PATH,
     item_payload,
     read_rows,
     validate_rows,
@@ -55,7 +54,7 @@ RUBRIC_VERSION = "v8"
 
 
 def _manifest_provider():
-    from evaluation.platform.fixtures import manifest_from_bigquery  # noqa: PLC0415
+    from evaluation.platform.fixtures import manifest_from_bigquery
 
     return manifest_from_bigquery
 
@@ -77,7 +76,7 @@ def audit_guard(path: Path | None = None) -> None:
     `evaluation/platform/dataset_audit.py` writes the attestation; this reads it and
     nothing else.
     """
-    from evaluation.platform import dataset_audit  # noqa: PLC0415
+    from evaluation.platform import dataset_audit
 
     audit_path = dataset_audit.AUDIT_PATH
     source = path or SELECTION_SLICE_PATH
@@ -173,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.verify:
-        from langfuse import Langfuse  # noqa: PLC0415
+        from langfuse import Langfuse
 
         ids = existing_item_ids(Langfuse(), args.dataset)
         print(f"{args.dataset}: {len(ids)} item(s)")
@@ -211,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
               f"(rubric {RUBRIC_VERSION}) — pass --commit to write")
         return 0
 
-    from langfuse import Langfuse  # noqa: PLC0415
+    from langfuse import Langfuse
 
     client = Langfuse()
     client.create_dataset(

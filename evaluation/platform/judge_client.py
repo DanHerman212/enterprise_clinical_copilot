@@ -40,7 +40,7 @@ import time
 from typing import Any
 
 from evaluation.platform import pricing
-from evaluation.platform.schemas import DIMENSIONS, PASS_DIMENSIONS, pass_dimensions_for
+from evaluation.platform.schemas import DIMENSIONS, pass_dimensions_for
 from services.mcp.config import (  # noqa: F401
     JUDGE_LOCATION,
     JUDGE_MODEL,

@@ -12,18 +12,15 @@ Two rules from the spec are enforced here rather than trusted to a model:
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable
 
 from langfuse import Evaluation
 
-from evaluation.platform import diagnostics
-from evaluation.platform import pricing
+from evaluation.platform import diagnostics, pricing
 from evaluation.platform.judge_call import turn_questions
 from evaluation.platform.schemas import (
     DIMENSIONS,
     MIN_PASS_RATE,
-    PASS_DIMENSIONS,
     pass_dimensions_for,
 )
 from services.agent.postprocess.citations import MARKER_PATTERN
@@ -106,7 +103,7 @@ def _channel_key(output: object) -> str | None:
         lookup = record.get
     else:
         record = output
-        lookup = lambda name: getattr(record, name, None)  # noqa: E731
+        lookup = lambda name: getattr(record, name, None)
     value = lookup("langfuse_trace_id")
     if isinstance(value, str) and value.strip():
         return value.strip()

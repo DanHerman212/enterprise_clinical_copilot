@@ -18,12 +18,11 @@ from __future__ import annotations
 
 import pytest
 
-from services.agent.engine import deterministic
-from services.agent.routing import routing
 from services.agent.engine import prompts
+from services.agent.engine.prompts import SYSTEM_PROMPT
 from services.agent.postprocess import answer as answer_text
 from services.agent.presentation.a2ui import compose_presentation
-from services.agent.engine.prompts import SYSTEM_PROMPT
+from services.agent.routing import routing
 from services.agent.telemetry.stages import RESULT_LABELS, RESULT_NOUNS, TOOL_LABELS
 
 

@@ -17,18 +17,17 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from services.agent.postprocess import followups  # noqa: E402
-from services.agent.routing import routing  # noqa: E402
-
-from evaluation.inventory.dev_followup_matrix import (  # noqa: E402
+from evaluation.inventory.dev_followup_matrix import (
     ANSWER,
     COMMANDS,
     ROW,
     _cells,
     _drivers,
 )
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
-from evaluation.platform import dev_suite  # noqa: E402
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
+from evaluation.platform import dev_suite
+from services.agent.postprocess import followups
+from services.agent.routing import routing
 
 OUT = REPO / "evaluation" / "holdout_followup_matrix.md"
 

@@ -12,12 +12,13 @@ import json
 import re
 from typing import Any, Callable
 
-from shared import a2ui
 from evaluation.platform.schemas import DatasetItemInput, TaskOutput
+
 #: Which tool results a replayed turn must carry, and which it must leave for the agent
 #: to re-resolve. Declared by the ingress contract, so the harness holds no second copy
 #: of the classification.
 from services.agent.ingress.contracts import RE_DERIVABLE_TOOLS
+from shared import a2ui
 
 #: `ask(**kw) -> dict` — the agent round-trip. Injected so the dry run can use a fake.
 Ask = Callable[..., dict]

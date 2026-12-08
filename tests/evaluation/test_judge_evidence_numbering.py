@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.judge_call import build_user_prompt  # noqa: E402
+from evaluation.platform.judge_call import build_user_prompt
 
 SOURCES = [
     {"cite": 1, "section": "history_of_present_illness", "text": "A 61-year-old woman."},

@@ -6,16 +6,17 @@ Runs in parallel with evaluate_test after train-final.
 
 from typing import NamedTuple
 
-import joblib
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import shap
 from kfp import dsl
-from ._image import TRAINING_IMAGE, component
+
 from ._artifact_integrity import load as _model_load
+from ._image import TRAINING_IMAGE, component
 
 
 def run_shap_explain(
@@ -137,9 +138,9 @@ def shap_explain(
     ],
 ):
     """KFP component: Tree SHAP global importance + per-patient values."""
-    from mlops.training.components.shap_explain import run_shap_explain
-
     import os
+
+    from mlops.training.components.shap_explain import run_shap_explain
     
     # We render the PNGs into an HTML artifact (Vertex's Markdown viewer strips
     # raw <img> tags; HTML artifacts render them).

@@ -8,7 +8,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.mcp.retrieval.embed import (  # noqa: E402
+from services.mcp.retrieval.embed import (
     DOCUMENT_TASK_TYPE,
     EMBEDDING_MODEL,
     OUTPUT_DIMENSIONALITY,

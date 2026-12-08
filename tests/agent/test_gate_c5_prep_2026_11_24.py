@@ -28,8 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from services.agent.engine import deterministic
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, prompts
 from services.agent.routing import admission_context  # noqa: F401  (import side effect)
 
 #: The panel `90000103` is served: four timepoints over a 1.2-day stay, every reading inside

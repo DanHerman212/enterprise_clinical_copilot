@@ -62,7 +62,7 @@ def _jobs(*runs):
 
 def test_a_run_that_built_another_index_is_not_accepted():
     """Recency is not provenance: this is the whole point of the join."""
-    reader = lambda uri: {"tree_ah_index": INDEX_B}  # noqa: E731
+    reader = lambda uri: {"tree_ah_index": INDEX_B}
     with pytest.raises(SystemExit) as exc:
         recall_gate.run_for_index(
             INDEX_A,
@@ -75,7 +75,7 @@ def test_a_run_that_built_another_index_is_not_accepted():
 
 
 def test_the_run_that_built_the_index_supplies_the_measurement_inputs():
-    reader = lambda uri: {"tree_ah_index": INDEX_A,  # noqa: E731
+    reader = lambda uri: {"tree_ah_index": INDEX_A,
                           "data_fingerprint": "abc123"}
     source = recall_gate.run_for_index(
         INDEX_A,
@@ -115,7 +115,7 @@ def test_a_matching_run_is_found_behind_a_newer_unrelated_one():
 
 def test_a_run_without_artifacts_cannot_authorise_a_measurement():
     """A manifest alone is not enough; the job needs the corpus to read."""
-    reader = lambda uri: {"tree_ah_index": INDEX_A}  # noqa: E731
+    reader = lambda uri: {"tree_ah_index": INDEX_A}
     with pytest.raises(SystemExit):
         recall_gate.run_for_index(
             INDEX_A,

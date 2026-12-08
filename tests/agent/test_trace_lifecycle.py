@@ -25,14 +25,14 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO))
 
-from services.agent import turn  # noqa: E402
-from services.agent.telemetry import observability  # noqa: E402
+from services.agent import turn
+from services.agent.telemetry import observability
 
 
 class _Span:
     """A Langfuse observation, reduced to what the trace writer touches."""
 
-    def __init__(self, name: str, input=None) -> None:  # noqa: A002
+    def __init__(self, name: str, input=None) -> None:
         self.name = name
         self.input = input
         self.output = None
@@ -55,7 +55,7 @@ class _Client:
         self.trace_io: list[dict] = []
         self.open_now: list[_Span] = []
 
-    def start_as_current_observation(self, *, as_type, name, input=None):  # noqa: A002
+    def start_as_current_observation(self, *, as_type, name, input=None):
         span = _Span(name, input)
         self.spans.append(span)
         client = self
@@ -71,7 +71,7 @@ class _Client:
 
         return _open()
 
-    def set_current_trace_io(self, *, input=None, output=None) -> None:  # noqa: A002
+    def set_current_trace_io(self, *, input=None, output=None) -> None:
         self.trace_io.append({
             "input": input,
             "output": output,

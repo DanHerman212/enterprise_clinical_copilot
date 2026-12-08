@@ -7,9 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from services.agent.routing import admission_context
-from services.agent.routing import routing
 from services.agent.postprocess import citations
+from services.agent.routing import admission_context, routing
 
 _LAB_TOOL = "get_lab_trends"
 _PREDICTION_TOOL = "predict_readmission"

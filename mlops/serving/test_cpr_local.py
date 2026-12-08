@@ -23,9 +23,10 @@ from google.cloud.aiplatform.prediction import LocalModel
 CPR_SRC = str(Path(__file__).resolve().parent / "cpr")
 sys.path.insert(0, CPR_SRC)
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from predictor import ReadmissionPredictor  # noqa: E402
-from mlops.data.config import get_project_id  # noqa: E402
-from mlops.serving.deploy_cpr import ensure_image  # noqa: E402
+from predictor import ReadmissionPredictor
+
+from mlops.data.config import get_project_id
+from mlops.serving.deploy_cpr import ensure_image
 
 PROJECT = get_project_id()
 LOCATION = "us-east1"

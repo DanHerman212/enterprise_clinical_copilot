@@ -28,10 +28,10 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from google.cloud import bigquery  # noqa: E402
+from google.cloud import bigquery
 
-from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
+from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE
+from services.mcp.tools import (
     discharge_medications,
     get_admission_profile,
     get_lab_trends,

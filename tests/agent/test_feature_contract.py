@@ -16,8 +16,8 @@ import pathlib
 
 import pytest
 
-from services.mcp.dependencies.features import bigquery_source
 from mlops.data.encoding import feature_order
+from services.mcp.dependencies.features import bigquery_source
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 

@@ -28,15 +28,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import pytest  # noqa: E402
-from langchain_core.messages import AIMessage  # noqa: E402
-from langchain_google_genai.chat_models import GoogleRateLimitError  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_google_genai.chat_models import GoogleRateLimitError
+from starlette.testclient import TestClient
 
-from services.agent.engine import graph  # noqa: E402
 from services.agent.engine import model as model_gateway
-from services.agent.engine import model
-from services.agent.ingress import http as srv  # noqa: E402
+from services.agent.ingress import http as srv
 
 RECORD_LOGGER = "services.agent.telemetry.observability"
 

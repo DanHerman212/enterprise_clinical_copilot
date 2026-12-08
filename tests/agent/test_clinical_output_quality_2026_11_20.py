@@ -20,8 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from services.agent.engine import deterministic
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, prompts
 from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import (
@@ -29,7 +28,6 @@ from services.agent.postprocess.guardrail import (
     verify_med_tokens,
 )
 from services.agent.routing import admission_context
-
 
 # ---------------------------------------------------------------------------------------
 # 1. The model-facing risk projection carries no SHAP weight and no encoding

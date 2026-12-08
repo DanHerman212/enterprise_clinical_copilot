@@ -25,17 +25,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage, AIMessageChunk  # noqa: E402
+from langchain_core.messages import AIMessage, AIMessageChunk
 
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
-from services.agent.engine import model
+from services.agent.engine.deterministic import run_command
+from services.agent.engine.model import text_of
 from services.agent.ingress import http
+from services.agent.ingress.contracts import AgentRequestError, parse_agent_request
 from services.agent.routing import routing
-from services.agent.telemetry import stages  # noqa: E402
-from services.agent.ingress.contracts import AgentRequestError, parse_agent_request  # noqa: E402
-from services.agent.engine.model import text_of  # noqa: E402
-from services.agent.engine.deterministic import run_command  # noqa: E402
+from services.agent.telemetry import stages
 
 PREDICTION = {
     "hadm_id": 90000015,

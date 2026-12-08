@@ -15,61 +15,60 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
 )
-from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 
 from services.agent.engine import model as model_gateway
-from services.agent.engine.model import text_of
-from services.agent.engine.mcp_client import (  # noqa: F401 — re-exported
-    MCPToolbox,
-    _clean_schema,
-    MAX_PASSAGE_CHARS,
-    MAX_TOOL_CALLS_PER_TURN,
-    ONCE_PER_TURN,
-    _DELIMITER_RE,
-    _MCPTool,
-    _escape_delimiter,
-    _call_key,
-    _passage_total,
-    _render_passage,
-    _render_tool_result,
-    _tools,
-    RecordedToolCall,
-    validate_recorded_tool_call,
-    _is_number,
-    _presented_factor,
-    _presented_call,
-    _record_text,
-    _presented_for_model,
-    _execute_tool_calls,
-)
-
-from services.agent.engine.deterministic import (  # noqa: E402
+from services.agent.engine import prompts
+from services.agent.engine.deterministic import (
     _context_block,
     run_command,
 )
-
-from services.agent.telemetry.observability import MODEL_ID
+from services.agent.engine.mcp_client import (  # noqa: F401 — re-exported
+    _DELIMITER_RE,
+    MAX_PASSAGE_CHARS,
+    MAX_TOOL_CALLS_PER_TURN,
+    ONCE_PER_TURN,
+    MCPToolbox,
+    RecordedToolCall,
+    _call_key,
+    _clean_schema,
+    _escape_delimiter,
+    _execute_tool_calls,
+    _is_number,
+    _MCPTool,
+    _passage_total,
+    _presented_call,
+    _presented_factor,
+    _presented_for_model,
+    _record_text,
+    _render_passage,
+    _render_tool_result,
+    _tools,
+    validate_recorded_tool_call,
+)
 from services.agent.engine.model import (
     MODEL_TIMEOUT_SECONDS,  # noqa: F401 — read by test_model_bounds
-    build_llm as _build_llm,
-    has_tool_call as _has_tool_call,  # noqa: F401 — re-exported; used in
+    text_of,
+)
+from services.agent.engine.model import (
+    build_llm as _build_llm,  # noqa: F401 — re-exported for tests
+)
+from services.agent.engine.model import (
+    has_tool_call as _has_tool_call,
+)
+from services.agent.engine.model import (
     streamed_turn as _streamed_turn,  #    `model_runtime.streamed_turn`.
 )
-from shared.labels import cite_labels_from
-from services.agent.telemetry.stages import emit as _emit
+from services.agent.engine.prompts import SYSTEM_PROMPT
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations
 from services.agent.postprocess import evidence_state as session_evidence
-
-from services.agent.engine.prompts import SYSTEM_PROMPT
-from services.agent.engine import prompts
-from services.agent.telemetry import observability
 from services.agent.routing import routing
-from services.agent.routing import encounter
 from services.agent.routing.admission_context import administrative_values, cached_read
-from services.agent.telemetry import stages
-from shared.labels import analytes_canonical, label_for
+from services.agent.telemetry import observability, stages
+from services.agent.telemetry.observability import MODEL_ID
+from services.agent.telemetry.stages import emit as _emit
+from shared.labels import analytes_canonical, cite_labels_from, label_for
 
 logger = logging.getLogger(__name__)
 

@@ -521,7 +521,7 @@ async def _structured_reply(
             what="the literature extraction",
             attempts=STRUCTURED_MAX_ATTEMPTS,
         )
-    except Exception as exc:  # noqa: BLE001 - re-raised below unless it is capacity
+    except Exception as exc:
         if not _rate_limited(exc):
             raise
         logger.warning(

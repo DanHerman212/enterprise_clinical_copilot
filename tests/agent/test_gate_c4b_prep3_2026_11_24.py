@@ -19,9 +19,8 @@ Four behaviours, one file:
 from __future__ import annotations
 
 from services.agent import turn
-from services.agent.engine import graph
+from services.agent.engine import graph, prompts
 from services.agent.engine import model as model_gateway
-from services.agent.engine import prompts
 from services.agent.postprocess.guardrail import normalise_factor_values
 from services.agent.routing import admission_context
 from services.agent.telemetry import observability

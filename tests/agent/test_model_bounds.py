@@ -17,13 +17,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.engine import graph  # noqa: E402
-from services.agent.engine import model as model_gateway  # noqa: E402
-from services.mcp.config import (  # noqa: E402
+from services.agent.engine import graph
+from services.agent.engine import model as model_gateway
+from services.mcp.config import (
     GEMINI_MAX_OUTPUT_TOKENS,
     GEMINI_REASONING_EFFORT,
 )
-from services.mcp.runtime import timeout_chain  # noqa: E402
+from services.mcp.runtime import timeout_chain
 
 #: The question's own wall clock, which the retry ladder has to fit inside. Read from the
 #: same chain the route reads, so a changed deadline moves both rather than one.
@@ -125,6 +125,7 @@ def test_the_extraction_client_carries_the_same_bound():
 
 def test_streamed_turn_retries_once_on_pre_first_chunk_504(monkeypatch):
     import asyncio
+
     from langchain_core.messages import AIMessageChunk, HumanMessage
 
     async def _no_sleep(_seconds):
@@ -151,6 +152,7 @@ def test_streamed_turn_retries_once_on_pre_first_chunk_504(monkeypatch):
 
 def test_streamed_turn_does_not_retry_after_first_chunk_or_on_400(monkeypatch):
     import asyncio
+
     import pytest
     from langchain_core.messages import AIMessageChunk, HumanMessage
 

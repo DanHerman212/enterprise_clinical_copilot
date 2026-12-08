@@ -18,8 +18,7 @@ Three things had to be true for the sentence to exist and to resolve:
 
 from __future__ import annotations
 
-from services.agent.engine import deterministic
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, prompts
 from services.agent.postprocess import citations
 from services.agent.postprocess.guardrail import guard_answer
 

@@ -15,7 +15,6 @@ call moved to `judge_client.py`.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from pathlib import Path
@@ -121,7 +120,7 @@ def judge_client_instance() -> Any:
     slow call is reported as a transport error rather than as a timeout, and the ladder
     treats those two differently on purpose.
     """
-    from openai import OpenAI  # noqa: PLC0415 — heavy import, needed only here
+    from openai import OpenAI
 
     return OpenAI(
         base_url=endpoint_url(),

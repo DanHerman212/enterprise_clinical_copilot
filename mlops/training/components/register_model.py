@@ -27,12 +27,14 @@ import json
 import os
 import re
 import shutil
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from kfp import dsl
-from ._image import TRAINING_IMAGE, component
+
 from mlops.serving.image_ref import require_serving_image
+
+from ._image import TRAINING_IMAGE, component
 
 # The Custom Prediction Routine (CPR) serving image is recorded on the
 # provenance entry so lineage points at the correct serving image; the actual
@@ -224,7 +226,7 @@ def run_register_model(
         "benchmark_aucpr": float(benchmark_aucpr),
         "tuned_threshold": float(tuned_threshold),
         "beta": float(beta),
-        "registered_at_utc": datetime.now(timezone.utc).isoformat(),
+        "registered_at_utc": datetime.now(UTC).isoformat(),
     }
     assemble_serving_bundle(
         booster_path=booster_path,
@@ -242,7 +244,7 @@ def run_register_model(
     with open(os.path.join(bundle_dir, "manifest.json")) as f:
         data_reference = json.load(f).get("data")
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     display_name = f"readmission-final-{ts}"
 
     aiplatform.init(project=project_id, location=location)

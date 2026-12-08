@@ -23,8 +23,7 @@ from __future__ import annotations
 
 import pytest
 
-from services.agent.engine import deterministic
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, prompts
 from services.agent.engine.deterministic import parse_medications
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations

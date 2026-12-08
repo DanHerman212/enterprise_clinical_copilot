@@ -33,6 +33,8 @@ def _datasets() -> tuple[str, ...]:
     """
     from evaluation.platform.run_evals import (
         DATASETS as DEFAULTS,
+    )
+    from evaluation.platform.run_evals import (
         DEV_SUITE_DATASET,
         HOLDOUT_SUITE_DATASET,
         SELECTION_SLICE_DATASET,

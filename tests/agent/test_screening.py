@@ -18,13 +18,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage
+from starlette.testclient import TestClient
 
-from services.agent.engine import graph  # noqa: E402
-from services.agent.ingress import http as srv  # noqa: E402
-from services.agent.engine import model as model_turn  # noqa: E402
-from services.mcp.config import GEMINI_SAFETY_THRESHOLDS  # noqa: E402
+from services.agent.engine import graph
+from services.agent.engine import model as model_turn
+from services.agent.ingress import http as srv
+from services.mcp.config import GEMINI_SAFETY_THRESHOLDS
 
 # The four categories a request can configure. The CSAM and personal-data filters
 # are not in this list because they are not configurable at all.

@@ -32,18 +32,17 @@ MORE records than the thread holds, so a declared literature follow-up keeps
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.postprocess import followups
-from services.agent.engine import model as model_gateway
 from services.agent.engine import graph
-from services.agent.engine import model
+from services.agent.engine import model as model_gateway
 from services.agent.engine.mcp_client import MCPToolbox
+from services.agent.postprocess import followups
 
 ANSWER = "Discharged home in stable condition."
 

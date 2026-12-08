@@ -27,7 +27,6 @@ provenance entry; the servable Custom Prediction Routine (probability + native
 TreeSHAP attributions) is built and deployed separately by ``scripts/deploy_cpr.py``.
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -61,6 +60,8 @@ EXPERIMENT_NAME = "readmission-mlops"
 # one-hot vector below; there are no native categoricals at train time, so
 # CAT_FEATURES is empty. To change the feature set, edit mlops.data.encoding and
 # regenerate the encoded Dataform view.
+from datetime import UTC
+
 from mlops.data.encoding import feature_order as _feature_order
 
 SELECTED_FEATURES = _feature_order()
@@ -278,14 +279,14 @@ def compile_pipeline(package_path: str | None = None) -> str:
 def submit() -> None:
     """Compile and submit the pipeline to Vertex AI Pipelines."""
     import os
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from google.cloud import aiplatform
 
     from mlops.data.config import FULL_TABLE_REF_ENCODED, PROJECT_ID
 
     package_path = compile_pipeline()
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     aiplatform.init(project=PROJECT_ID, location="us-east1", experiment=EXPERIMENT_NAME)
     job = aiplatform.PipelineJob(
         display_name=f"{PIPELINE_NAME}-{ts}",

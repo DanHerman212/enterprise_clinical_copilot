@@ -24,8 +24,8 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform import dev_suite  # noqa: E402
-from evaluation.platform.dev_suite import (  # noqa: E402
+from evaluation.platform import dev_suite
+from evaluation.platform.dev_suite import (
     DEV_HADM_IDS,
     DEV_SUITE_PATH,
     HOLDOUT_HADM_IDS,
@@ -33,12 +33,11 @@ from evaluation.platform.dev_suite import (  # noqa: E402
     read_rows,
     validate_rows,
 )
-from evaluation.platform.evaluators import (  # noqa: E402
-    ARTEFACT_TOKENS, structural_check)
-from evaluation.platform.judge_call import RUBRIC, build_user_prompt  # noqa: E402
-from evaluation.platform.runner import build_body  # noqa: E402
-from evaluation.platform.schemas import DatasetItemInput  # noqa: E402
-from evaluation.platform.task import (  # noqa: E402
+from evaluation.platform.evaluators import ARTEFACT_TOKENS, structural_check
+from evaluation.platform.judge_call import RUBRIC, build_user_prompt
+from evaluation.platform.runner import build_body
+from evaluation.platform.schemas import DatasetItemInput
+from evaluation.platform.task import (
     FOLLOW_UP_PLACEHOLDER,
     make_task,
     placeholder_turns,
@@ -433,7 +432,7 @@ def test_the_rubric_covers_the_three_refusal_classes_the_suite_tests():
 def test_the_rubric_version_is_recorded_so_runs_stay_comparable():
     assert RUBRIC.startswith("# Evaluation Rubric v9")
     assert "Version 7, 2026-10-29" in RUBRIC
-    from evaluation.platform.sync_dev_suite import RUBRIC_VERSION  # noqa: PLC0415
+    from evaluation.platform.sync_dev_suite import RUBRIC_VERSION
 
     assert RUBRIC_VERSION == "v9"
 

@@ -13,7 +13,6 @@ Pins:
 import hashlib
 import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +20,6 @@ import pandas as pd
 import pytest
 
 from mlops.training.components.load_data import assert_patient_disjoint
-
 
 # ---------------------------------------------------------------------------
 # ECC-64 — patient disjointness across splits

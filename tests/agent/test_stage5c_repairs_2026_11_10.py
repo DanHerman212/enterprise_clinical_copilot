@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from services.agent.engine import graph

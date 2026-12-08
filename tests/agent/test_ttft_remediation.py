@@ -9,14 +9,20 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
 import pytest
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    HumanMessage,
+    SystemMessage,
+)
 
 from services.agent import turn
-from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client, model as model_turn
+from services.agent.engine import comparators, deterministic, gateway, graph, mcp_client
+from services.agent.engine import model as model_turn
 from services.agent.ingress import http
 from services.agent.postprocess import answer as answer_text
-from services.agent.routing import admission_context, routing
+from services.agent.routing import routing
 from services.agent.telemetry import observability, stages
 from services.mcp.dependencies.features import bigquery_source
 

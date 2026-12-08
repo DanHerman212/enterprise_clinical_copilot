@@ -13,7 +13,7 @@ chunks instead of paying for the whole corpus again.
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.cloud import aiplatform
@@ -21,15 +21,16 @@ from kfp import compiler, dsl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from pipelines.components.build_index import build_index  # noqa: E402
-from pipelines.components.chunk_notes import DEFAULT_SECTIONS, chunk_notes  # noqa: E402
-from pipelines.components.embed_chunks import embed_chunks  # noqa: E402
-from pipelines.components.eval_ingest import eval_ingest  # noqa: E402
-from services.mcp.config import PROJECT as PROJECT_ID  # noqa: E402
-from services.mcp.retrieval.chunking import DEFAULT_PACK_TO  # noqa: E402
-from services.mcp.retrieval.index_config import load as load_rag_config  # noqa: E402
-from services.mcp.retrieval.embed import OUTPUT_DIMENSIONALITY  # noqa: E402
-from services.mcp.retrieval.source_fingerprint import (  # noqa: E402
+from pipelines.components.build_index import build_index
+from pipelines.components.chunk_notes import DEFAULT_SECTIONS, chunk_notes
+from pipelines.components.embed_chunks import embed_chunks
+from pipelines.components.eval_ingest import eval_ingest
+
+from services.mcp.config import PROJECT as PROJECT_ID
+from services.mcp.retrieval.chunking import DEFAULT_PACK_TO
+from services.mcp.retrieval.embed import OUTPUT_DIMENSIONALITY
+from services.mcp.retrieval.index_config import load as load_rag_config
+from services.mcp.retrieval.source_fingerprint import (
     source_fingerprint,
 )
 
@@ -181,7 +182,7 @@ def submit() -> None:
     )
 
     package_path = compile_pipeline()
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     aiplatform.init(project=cfg.project, location=cfg.location)
     job = aiplatform.PipelineJob(
         display_name=f"{PIPELINE_NAME}-{ts}",

@@ -17,11 +17,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.mcp.contracts import (  # noqa: E402
+from services.mcp.contracts import (
     ToolContractError,
     validate_lab_trend_result,
 )
-from services.mcp.dependencies.labs import synthetic as syn  # noqa: E402
+from services.mcp.dependencies.labs import synthetic as syn
 
 #: Admission 90000015's own feature values, as served — read from the scored cohort the
 #: demo seed is built from. Inline rather than read from that file: it is a build artifact

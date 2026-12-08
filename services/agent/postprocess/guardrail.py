@@ -8,10 +8,8 @@ import re
 from typing import Callable
 
 from services.agent.postprocess import answer as answer_text
-from services.agent.postprocess import citations
-from services.agent.postprocess import discharge_section
-from services.agent.routing import admission_context
-from services.agent.routing import routing
+from services.agent.postprocess import citations, discharge_section
+from services.agent.routing import admission_context, routing
 
 logger = logging.getLogger(__name__)
 

@@ -9,20 +9,9 @@ from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from services.agent.routing import routing
-from services.agent.routing import encounter
-from services.agent.routing import admission_context as admission_block
-from services.agent.telemetry import stages
-from services.agent.postprocess import citations
-from services.agent.postprocess import answer as answer_text
-from services.agent.postprocess import evidence_state as session_evidence
-from shared.labels import cite_labels_from
-from services.agent.engine.model import text_of
-from services.agent.engine import comparators, gateway
+from services.agent.engine import comparators, gateway, prompts
 from services.agent.engine import model as model_gateway
 from services.agent.engine import model as model_turn
-from services.agent.engine import prompts
-from services.agent.telemetry.stages import emit as _emit
 from services.agent.engine.mcp_client import (
     RecordedToolCall,
     _execute_tool_calls,
@@ -30,22 +19,31 @@ from services.agent.engine.mcp_client import (
     _presented_for_model,
     _presented_prediction,
 )
-from services.agent.engine.prompts import SYSTEM_PROMPT
+from services.agent.engine.model import text_of
 from services.agent.engine.prompts import (
     EHR_RECORD_QUERY,
     FORMATTER_PREAMBLE,
     MEDS_FALLBACK_FORMATTING,
     MEDS_FORMATTING,
     OUTPATIENT_ENCOUNTER_NOTICE,
+    SYSTEM_PROMPT,
     formatting_for,
 )
+from services.agent.postprocess import answer as answer_text
+from services.agent.postprocess import citations
+from services.agent.postprocess import evidence_state as session_evidence
+from services.agent.routing import admission_context as admission_block
+from services.agent.routing import encounter, routing
 from services.agent.routing.routing import (
     Command,
     supplementary_arguments,
     tool_arguments,
 )
+from services.agent.telemetry import stages
+from services.agent.telemetry.stages import emit as _emit
 from services.mcp import config as mcp_config
 from services.mcp.retrieval.sections import ADMISSION_DIAGNOSIS  # noqa: F401
+from shared.labels import cite_labels_from
 
 logger = logging.getLogger(__name__)
 
@@ -1529,25 +1527,6 @@ async def run_command(
 
 from services.agent.engine import comparators
 from services.agent.engine.comparators import (  # noqa: F401
-    COMPARATOR_POOL_SPLIT_THRESHOLD,
-    COMPARATOR_REPLY_TOKENS,
-    CandidatePass,
-    ClinicalTarget,
-    ComparatorPass,
-    ComparatorResult,
-    MAX_ANCHORS,
-    MAX_COMPARATORS,
-    MAX_EXTRACTION_CANDIDATES,
-    MAX_FALLBACK_LITERATURE,
-    MIN_COMPARATORS,
-    REPLY_NOT_JSON,
-    REPLY_RATE_LIMITED,
-    REPLY_WITHHELD,
-    RETRY_BASE_SECONDS,
-    RETRY_MAX_ATTEMPTS,
-    RETRY_MAX_SECONDS,
-    STRUCTURED_MAX_ATTEMPTS,
-    TargetResult,
     _AMBIGUOUS_ANCHOR_WORDS,
     _COMPARATOR_HORIZON_DAYS,
     _DISPERSION_LABEL_AFTER,
@@ -1563,6 +1542,25 @@ from services.agent.engine.comparators import (  # noqa: F401
     _TARGET_SECTION_ORDER,
     _THIRTY_DAY,
     _VERBAL_ZERO,
+    COMPARATOR_POOL_SPLIT_THRESHOLD,
+    COMPARATOR_REPLY_TOKENS,
+    MAX_ANCHORS,
+    MAX_COMPARATORS,
+    MAX_EXTRACTION_CANDIDATES,
+    MAX_FALLBACK_LITERATURE,
+    MIN_COMPARATORS,
+    REPLY_NOT_JSON,
+    REPLY_RATE_LIMITED,
+    REPLY_WITHHELD,
+    RETRY_BASE_SECONDS,
+    RETRY_MAX_ATTEMPTS,
+    RETRY_MAX_SECONDS,
+    STRUCTURED_MAX_ATTEMPTS,
+    CandidatePass,
+    ClinicalTarget,
+    ComparatorPass,
+    ComparatorResult,
+    TargetResult,
     _articles_of,
     _bounded,
     _bounded_call,

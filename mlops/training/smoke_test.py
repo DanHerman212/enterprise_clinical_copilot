@@ -33,12 +33,13 @@ from google.cloud import aiplatform, bigquery, storage
 # the repo root (fixed 2026-10-12).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from mlops.data.config import get_project_id  # noqa: E402
+from mlops.data.config import get_project_id
+
 # The table the predict path reads, imported rather than repeated: the demo serves
 # the hybrid cohort (90000001+), and a smoke test pointed at the MIMIC-derived
 # analytics table validates a row no live request can reach. That is how this
 # script's fixture and the serving path drifted apart, and the tests with them.
-from services.mcp.config import TABLE  # noqa: E402
+from services.mcp.config import TABLE
 
 PROJECT = get_project_id()
 LOCATION = "us-east1"

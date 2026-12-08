@@ -15,9 +15,7 @@ from __future__ import annotations
 import pytest
 from langchain_core.tools import tool
 
-from services.agent.engine import deterministic
-from services.agent.engine import gateway
-from services.agent.engine import model as model_turn
+from services.agent.engine import deterministic, gateway
 from services.mcp import config
 
 STRUCTURED = {"thinking_level": "minimal", "response_mime_type": "application/json"}

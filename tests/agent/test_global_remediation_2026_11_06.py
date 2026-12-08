@@ -19,10 +19,8 @@ import contextlib
 
 import pytest
 
-from services.agent.engine import mcp_client
-from services.agent.engine import prompts
-from services.agent.postprocess import citations
-from services.agent.postprocess import guardrail
+from services.agent.engine import mcp_client, prompts
+from services.agent.postprocess import citations, guardrail
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 
 HADM = 90000069

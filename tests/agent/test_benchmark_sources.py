@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.presentation.a2ui import compose_presentation  # noqa: E402
+from services.agent.presentation.a2ui import compose_presentation
 
 COMPARATOR_PMID = "34793857"
 #: What the table calls the row: the journal and the year. This stays the pill's label.

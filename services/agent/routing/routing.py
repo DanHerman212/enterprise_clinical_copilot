@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import re
-
 from dataclasses import dataclass, field
 
-from services.agent.routing.admission_context import PREFLIGHT_TOOLS
 from services.agent.routing import encounter
+from services.agent.routing.admission_context import PREFLIGHT_TOOLS
 from shared.labels import LAB_ANALYTE_WORDS, analytes_named, names_an_analyte  # noqa: F401 — re-exported
+
 
 class UnknownCommand(ValueError):
     """An intent arrived that this table does not define."""

@@ -26,8 +26,8 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform import judge_call, run_evals, runner, task  # noqa: E402
-from evaluation.platform.evaluators import structural_check  # noqa: E402
+from evaluation.platform import judge_call, run_evals, runner, task
+from evaluation.platform.evaluators import structural_check
 
 
 def _medication_surface(rows: list[dict]) -> dict:

@@ -20,11 +20,9 @@ happened.
 import asyncio
 
 import pytest
-
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from services.agent.engine import graph
-from services.agent.engine import prompts
+from services.agent.engine import graph, prompts
 from services.agent.ingress.contracts import (
     MAX_REPLAYED_TURNS,
     AgentRequestError,
@@ -91,7 +89,7 @@ def test_the_prompt_stays_a_template_and_the_history_is_data(monkeypatch):
     captured: dict = {}
 
     class _Graph:
-        async def ainvoke(self, state, config=None):  # noqa: D401 - test double
+        async def ainvoke(self, state, config=None):
             captured["state"] = state
             return state
 

@@ -39,7 +39,7 @@ def handler():
         from langfuse.langchain import CallbackHandler
 
         return CallbackHandler()
-    except Exception:  # noqa: BLE001 — see rule 1: tracing may not fail a run
+    except Exception:
         logger.warning(
             "langfuse tracing is configured but the callback handler could not be "
             "built; continuing without tracing",
@@ -73,7 +73,7 @@ def observation(name: str, *, as_type: str = "span",
                 propagate = langfuse.propagate_attributes(
                     **{k: v for k, v in attrs.items() if v}
                 )
-        except Exception:  # noqa: BLE001 — rule 1
+        except Exception:
             logger.warning("could not open the langfuse span %r", name, exc_info=True)
             manager = None
             propagate = None
@@ -120,7 +120,7 @@ def stamp_trace_tags(span, tags: list[str]) -> None:
             metadata["tags"] = markers
         if metadata:
             span.update(metadata=metadata)
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not append turn outcome to the langfuse span",
                        exc_info=True)
 
@@ -144,7 +144,7 @@ def record_turn_signals(
             "meds_dropped_count": int(meds_dropped_count or 0),
             "deterministic_turn": bool(deterministic_turn),
         })
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not record the turn's safety signals", exc_info=True)
 
 
@@ -169,7 +169,7 @@ def record_turn_timing(
                 "llm_ttft_ms": llm_ttft_ms,
                 "duration_ms": duration_ms,
             })
-        except Exception:  # noqa: BLE001 — rule 1
+        except Exception:
             logger.warning("could not record turn timing metadata", exc_info=True)
 
     if ttft_s is None:
@@ -188,7 +188,7 @@ def record_turn_timing(
                 value=ttft_s,
                 data_type="NUMERIC",
             )
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not record ttft_s score on langfuse trace", exc_info=True)
 
 
@@ -216,7 +216,7 @@ def record_turn_tools(tool_calls: list[dict] | None, *, replayed: int = 0,
                     entry["returned"] = len(response["trends"])
             summary.append(entry)
         span.update(metadata={"tool_calls": summary, "replayed_calls": replayed})
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not record the turn's tool calls", exc_info=True)
 
 
@@ -236,7 +236,7 @@ def record_presentation(presentation: dict | None, span=None) -> None:
                 "verified": bool(presentation.get("verified")),
             },
         })
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not record the turn's presentation", exc_info=True)
 
 
@@ -312,14 +312,14 @@ def set_trace_io(user_input: str | None, output: str | None, span=None) -> None:
         langfuse.get_client().set_current_trace_io(
             input=(user_input or None), output=(output or None),
         )
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not set the langfuse trace input/output", exc_info=True)
     span = span or current_turn_span()
     if span is None:
         return
     try:
         span.update(input=(user_input or None), output=(output or None))
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not set the langfuse span input/output", exc_info=True)
 
 
@@ -332,7 +332,7 @@ def record_span_output(span, output, *, is_error: bool = False) -> None:
         if is_error:
             fields["level"] = "ERROR"
         span.update(**fields)
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not record the langfuse span output", exc_info=True)
 
 
@@ -367,7 +367,7 @@ def trace_id(handler=None) -> str:
         import langfuse
 
         return str(langfuse.get_client().get_current_trace_id() or "")
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("could not read the langfuse trace id", exc_info=True)
         return ""
 
@@ -380,15 +380,14 @@ def flush() -> None:
         import langfuse
 
         langfuse.get_client().flush()
-    except Exception:  # noqa: BLE001 — rule 1
+    except Exception:
         logger.warning("langfuse flush failed; some traces may not have shipped",
                        exc_info=True)
 
 
 import json
 import logging
-import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 
 from services.mcp.config import AGENT_MODEL
 

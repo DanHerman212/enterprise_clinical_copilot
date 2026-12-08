@@ -12,11 +12,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.postprocess import answer as answer_text  # noqa: E402
-from services.agent.postprocess import citations  # noqa: E402
-from services.agent.postprocess import guardrail as g  # noqa: E402
-from services.agent.presentation.domain import display_probability  # noqa: E402
-
+from services.agent.postprocess import answer as answer_text
+from services.agent.postprocess import citations
+from services.agent.postprocess import guardrail as g
+from services.agent.presentation.domain import display_probability
 
 # --- risk-number guard (ECC-04) ----------------------------------------------
 

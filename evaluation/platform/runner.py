@@ -61,7 +61,7 @@ def _rubric_version() -> str:
     compared with anything. The rubric's own first line is the only source: both runners
     now derive it from there rather than keeping a copy that rots.
     """
-    from evaluation.platform.run_evals import rubric_version  # noqa: PLC0415
+    from evaluation.platform.run_evals import rubric_version
 
     return rubric_version()
 
@@ -170,7 +170,7 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
     """
     import httpx
 
-    from evaluation.platform.http_auth import identity_token  # noqa: PLC0415
+    from evaluation.platform.http_auth import identity_token
 
     body = build_body(question=question, hadm_id=hadm_id, run_tag=run_tag, turns=turns,
                       follow_ups=follow_ups, intent=intent, chip=chip)
@@ -205,7 +205,7 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
             )
             if callable(clear_fn):
                 clear_fn()
-            from evaluation.platform.http_auth import identity_token as refresh_token  # noqa: PLC0415
+            from evaluation.platform.http_auth import identity_token as refresh_token
 
             headers = {"Authorization": f"Bearer {refresh_token(AGENT_URL)}"}
             refreshed_auth = True
@@ -228,13 +228,13 @@ def http_ask(*, question: str | None, hadm_id: int, run_tag: str,
 def run(names: list[str], *, run_tag: str, max_concurrency: int = 5) -> dict[str, Any]:
     check_scope(names)
 
-    from langfuse import Langfuse  # noqa: PLC0415
+    from langfuse import Langfuse
 
-    from evaluation.platform import evaluators as ev  # noqa: PLC0415
-    from evaluation.platform.experiment import record_run_scores, run_linked  # noqa: PLC0415
-    from evaluation.platform.judge_call import make_judge_fn, RUBRIC  # noqa: PLC0415
-    from evaluation.platform.schemas import MIN_PASS_RATE  # noqa: PLC0415
-    from evaluation.platform.task import make_task  # noqa: PLC0415
+    from evaluation.platform import evaluators as ev
+    from evaluation.platform.experiment import record_run_scores, run_linked
+    from evaluation.platform.judge_call import make_judge_fn
+    from evaluation.platform.schemas import MIN_PASS_RATE
+    from evaluation.platform.task import make_task
 
     client = Langfuse()
     task = make_task(http_ask, run_tag=run_tag,

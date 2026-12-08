@@ -17,12 +17,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage
+from starlette.testclient import TestClient
 
-from services.agent.telemetry import observability as chain
 from services.agent.ingress import http as srv
-from services.agent.telemetry import stages  # noqa: E402
+from services.agent.telemetry import observability as chain
+from services.agent.telemetry import stages
 
 
 @asynccontextmanager

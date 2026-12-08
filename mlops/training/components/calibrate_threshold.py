@@ -175,11 +175,14 @@ def calibrate_threshold(
     """KFP component: select the operating threshold via OOF F-beta."""
     import json
 
-    from mlops.training.components.calibrate_threshold import (
-        _build_threshold_html, run_calibrate_threshold,
-    )
     from mlops.training.components._experiment import (
-        companion_run, safe_log_metrics, safe_log_params,
+        companion_run,
+        safe_log_metrics,
+        safe_log_params,
+    )
+    from mlops.training.components.calibrate_threshold import (
+        _build_threshold_html,
+        run_calibrate_threshold,
     )
 
     threshold = run_calibrate_threshold(

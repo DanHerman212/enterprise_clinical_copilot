@@ -18,13 +18,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import pytest  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
+import pytest
+from starlette.testclient import TestClient
 
 from services.agent.engine import graph
 from services.agent.ingress import http as srv
+from services.agent.routing import routing
 from services.agent.routing import routing as questions
-from services.agent.routing import routing  # noqa: E402
 
 
 def _ask(body: dict):

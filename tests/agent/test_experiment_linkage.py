@@ -21,10 +21,10 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from langfuse import Evaluation  # noqa: E402
+from langfuse import Evaluation
 
-from evaluation.platform import evaluators as ev  # noqa: E402
-from evaluation.platform.experiment import (  # noqa: E402
+from evaluation.platform import evaluators as ev
+from evaluation.platform.experiment import (
     record_run_scores,
     retry_unscored,
     run_linked,

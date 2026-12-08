@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -29,7 +29,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from mlops.data.bigquery import run_query
-from mlops.data.config import PROJECT_ID, FULL_TABLE_REF, LABEL_COLUMN
+from mlops.data.config import LABEL_COLUMN, PROJECT_ID
 
 # ---------------------------------------------------------------------------
 # Experiment identity — reused by all downstream pipeline runs
@@ -65,7 +65,7 @@ def log_to_vertex_experiments(
         experiment=EXPERIMENT_NAME,
     )
 
-    run_name = f"hospital-baseline-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    run_name = f"hospital-baseline-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}"
 
     with aiplatform.start_run(run_name) as run:
         run.log_params({
@@ -155,7 +155,7 @@ def main() -> int:
         "score_distribution": {
             k: round(v * 100, 1) for k, v in dist.items()
         },
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
     }
 
     summary_path = (

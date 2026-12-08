@@ -13,8 +13,7 @@ import asyncio
 
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import deterministic
-from services.agent.engine import graph
+from services.agent.engine import deterministic, graph
 from services.agent.engine import model as model_gateway
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.mcp import config

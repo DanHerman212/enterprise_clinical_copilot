@@ -23,7 +23,7 @@ import asyncio
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,22 +31,22 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from google.cloud import bigquery  # noqa: E402
+from google.cloud import bigquery
 
-from services.agent.ingress.contracts import SERVED_HADM_IDS  # noqa: E402
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
-from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
+from services.agent.ingress.contracts import SERVED_HADM_IDS
+from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE
+from services.mcp.retrieval.sections import (
+    DISCHARGE_INSTRUCTIONS,
+    DISCHARGE_MEDICATIONS,
+)
+from services.mcp.tools import (
     discharge_medications,
     get_lab_trends,
     predict_readmission,
     rag_search_sections,
 )
-from services.mcp.tools.admission_profile import get_admission_profile  # noqa: E402
-from services.mcp.retrieval.sections import (  # noqa: E402
-    DISCHARGE_INSTRUCTIONS,
-    DISCHARGE_MEDICATIONS,
-)
+from services.mcp.tools.admission_profile import get_admission_profile
 
 #: Same transport settings as the Section 3 sweep, for the same reason: past ~8
 #: simultaneous token refreshes `oauth2.googleapis.com` starts refusing, so the sweep
@@ -286,7 +286,7 @@ def main() -> int:
     recommended = _pick(records, exclude=set(dev))
 
     artifact = {
-        "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "generated": datetime.now(UTC).isoformat(timespec="seconds"),
         "source": "services/mcp tools + the scoring feature row, read-only",
         "llm_calls": 0,
         "n_records": len(records),

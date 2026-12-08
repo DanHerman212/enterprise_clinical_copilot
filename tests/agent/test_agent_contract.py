@@ -1,9 +1,10 @@
-import re
-from pathlib import Path
 
 import pytest
 
-from services.agent.routing.admission_context import PREFLIGHT_TOOLS
+# The internal trace record is `engine`'s type, not part of the wire contract: the
+# re-export through `ingress.contracts` was removed on 2026-10-29 because it made the
+# HTTP layer depend on the engine for a name it never used.
+from services.agent.engine.mcp_client import validate_recorded_tool_call
 from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
     RESULT_KEPT_TOOLS,
@@ -12,10 +13,7 @@ from services.agent.ingress.contracts import (
     parse_agent_request,
     validate_agent_success,
 )
-# The internal trace record is `engine`'s type, not part of the wire contract: the
-# re-export through `ingress.contracts` was removed on 2026-10-29 because it made the
-# HTTP layer depend on the engine for a name it never used.
-from services.agent.engine.mcp_client import validate_recorded_tool_call
+from services.agent.routing.admission_context import PREFLIGHT_TOOLS
 
 
 def test_parse_agent_request_canonicalises_the_question():

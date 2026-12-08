@@ -23,12 +23,12 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-import httpx  # noqa: E402
+import httpx
 
-from evaluation.platform import evaluators as ev  # noqa: E402
-from evaluation.platform.judge_call import make_judge_fn  # noqa: E402
-from evaluation.platform.schemas import MIN_PASS_RATE  # noqa: E402
-from evaluation.platform.task import make_task  # noqa: E402
+from evaluation.platform import evaluators as ev
+from evaluation.platform.judge_call import make_judge_fn
+from evaluation.platform.schemas import MIN_PASS_RATE
+from evaluation.platform.task import make_task
 
 DEFAULT_AGENT = "https://agent-jamycsjjzq-ue.a.run.app"
 
@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-pass-rate", type=float, default=MIN_PASS_RATE)
     args = ap.parse_args(argv)
 
-    from langfuse import Langfuse  # noqa: PLC0415
+    from langfuse import Langfuse
 
     client = Langfuse()
     dataset = client.get_dataset(args.dataset)

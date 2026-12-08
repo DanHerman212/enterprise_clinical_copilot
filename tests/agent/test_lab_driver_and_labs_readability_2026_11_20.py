@@ -21,6 +21,7 @@ import asyncio
 import pytest
 
 from services.agent.engine import deterministic, mcp_client, prompts
+from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
 from services.agent.postprocess import citations
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import (
@@ -31,8 +32,6 @@ from services.agent.postprocess.guardrail import (
 )
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.routing import admission_context
-from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
-
 
 # ---------------------------------------------------------------------------------------
 # 1. A laboratory analyte is named the way the tool draws it, before dispatch

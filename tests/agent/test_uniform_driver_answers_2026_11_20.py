@@ -18,16 +18,15 @@ from __future__ import annotations
 import pytest
 
 from services.agent.engine import prompts
-from services.agent.engine.mcp_client import _presented_factor, _presented_for_model
+from services.agent.engine.mcp_client import _presented_factor
+from services.agent.postprocess import followups
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.postprocess.guardrail import (
     normalise_factor_values,
     verify_risk_numbers,
 )
-from services.agent.postprocess import followups
 from services.agent.routing import admission_context, routing
 from shared.labels import FEATURE_LABELS, driver_question, label_is_plural
-
 
 # ---------------------------------------------------------------------------------------
 # 1. The value a driver answer needs is in the record, in words

@@ -12,7 +12,6 @@ surfaced on the registry entry.
 """
 
 import datetime
-import json
 import pathlib
 import types
 
@@ -39,7 +38,7 @@ def _reference(**overrides):
     kwargs = {
         "num_rows": 219744,
         "modified": datetime.datetime(2026, 9, 2, 1, 8, 47,
-                                      tzinfo=datetime.timezone.utc),
+                                      tzinfo=datetime.UTC),
     }
     kwargs.update(overrides)
     return _data_reference(

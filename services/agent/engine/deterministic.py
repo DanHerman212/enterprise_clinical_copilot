@@ -423,35 +423,41 @@ def _medication_passage_positions(recorded: list[RecordedToolCall],
                                   evidence_state: Any,
                                   verified: list[dict[str, str]]) -> tuple[int, ...]:
     """The record positions of the passages the narrative reports on, in payload order."""
-    if evidence_state is None:
-        return ()
-    located: list[tuple[int, dict]] = []
-    for call in recorded or []:
-        response = call.get("response")
-        if not isinstance(response, dict):
-            continue
-        for passage in response.get("passages") or []:
-            if not isinstance(passage, dict):
+    positions: list[int] = []
+    if evidence_state is not None:
+        located: list[tuple[int, dict]] = []
+        for call in recorded or []:
+            response = call.get("response")
+            if not isinstance(response, dict):
                 continue
-            passage_id = str(passage.get("id") or "").strip()
-            if not passage_id:
-                continue
-            position = evidence_state.position_of_note_passage(passage_id)
-            if position is not None:
-                located.append((position, passage))
-    if not located:
-        return ()
-    rows = [row for row in verified or [] if isinstance(row, dict)]
-    if rows:
-        complete = [(position, passage) for position, passage in located
-                    if all(_passage_supports(passage, row) for row in rows)]
-        if complete:
-            return (complete[0][0],)
-        partial = [position for position, passage in located
-                   if any(_passage_names(passage, row) for row in rows)]
-        if partial:
-            return tuple(dict.fromkeys(partial))
-    return tuple(dict.fromkeys(position for position, _ in located))
+            for passage in response.get("passages") or []:
+                if not isinstance(passage, dict):
+                    continue
+                passage_id = str(passage.get("id") or "").strip()
+                if not passage_id:
+                    continue
+                position = evidence_state.position_of_note_passage(passage_id)
+                if position is not None:
+                    located.append((position, passage))
+        if located:
+            rows = [row for row in verified or [] if isinstance(row, dict)]
+            complete = (
+                [(position, passage) for position, passage in located
+                 if all(_passage_supports(passage, row) for row in rows)]
+                if rows else []
+            )
+            partial = (
+                [position for position, passage in located
+                 if any(_passage_names(passage, row) for row in rows)]
+                if rows and not complete else []
+            )
+            if complete:
+                positions = [complete[0][0]]
+            elif partial:
+                positions = list(dict.fromkeys(partial))
+            else:
+                positions = list(dict.fromkeys(position for position, _ in located))
+    return tuple(positions)
 
 
 def medication_narrative(verified: list[dict[str, str]], returned_passages: int,

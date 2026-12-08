@@ -71,7 +71,8 @@ MARKER_CLOSE = r"\]"
 MARKER_OPEN_OPTIONAL = r"\^?\["
 
 _CARETLESS_PMID_RE = re.compile(
-    r"(?<!\^)\[\s*PMID\s*:?\s*\d+(?:\s*[,;]\s*(?:PMID\s*:?\s*)?\d+)*\s*\]",
+    r"(?<!\^)\[\s*+PMID\s*+(?::\s*+)?\d++"
+    r"(?:\s*+[,;]\s*+(?:PMID\s*+(?::\s*+)?)?\d++)*+\s*+\]",
     re.IGNORECASE,
 )
 

@@ -343,10 +343,10 @@ def resolve_prompt(prompt: str, responses: list[dict]) -> str:
     def _sub(match: re.Match[str]) -> str:
         source = int(match.group(1)) - 1
         position = int(match.group(2))
-        if source >= len(responses):
+        if source < 0 or source >= len(responses):
             raise ValueError(f"turn {source + 1} has not run")
         offered = responses[source].get("follow_ups") or []
-        if not isinstance(offered, list) or position >= len(offered):
+        if not isinstance(offered, list) or position < 0 or position >= len(offered):
             raise ValueError(
                 f"turn {source + 1} proposed no follow_ups[{position}]: "
                 f"{len(offered) if isinstance(offered, list) else 0} proposed"

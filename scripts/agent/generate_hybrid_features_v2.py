@@ -29,6 +29,7 @@ import json
 import random
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -56,7 +57,7 @@ BUNDLE = (
 # The model's feature contract, imported rather than retyped: these rows are
 # scored by the trained booster, so they have to carry the names it expects.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from mlops.data.encoding import feature_order  # noqa: E402
+from mlops.data.encoding import feature_order
 
 FEATURE_NAMES = feature_order()
 
@@ -122,11 +123,12 @@ def load_model() -> tuple[xgb.Booster, list[str], float]:
     b = storage.Client(project=PROJECT).bucket(bucket)
     manifest = json.loads(b.blob(f"{prefix}/manifest.json").download_as_text())
     threshold = json.loads(b.blob(f"{prefix}/threshold.json").download_as_text())
-    model_path = "/tmp/model.bst"
-    with open(model_path, "wb") as fh:
-        fh.write(b.blob(f"{prefix}/model.bst").download_as_bytes())
     bst = xgb.Booster()
-    bst.load_model(model_path)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        model_path = Path(tmp_dir) / "model.bst"
+        with open(model_path, "wb") as fh:
+            fh.write(b.blob(f"{prefix}/model.bst").download_as_bytes())
+        bst.load_model(str(model_path))
     return bst, manifest["feature_order"], float(threshold["threshold"])
 
 
@@ -300,23 +302,22 @@ def main() -> int:
 
     if args.dry_run:
         print("dry-run: skipping BigQuery load")
-        return 0
-
-    schema = [bigquery.SchemaField("hadm_id", "INT64")]
-    schema += [bigquery.SchemaField(n, "FLOAT64") for n in feature_order]
-    schema += [bigquery.SchemaField("subject_id", "INT64"),
-               bigquery.SchemaField("split_name", "STRING"),
-               bigquery.SchemaField("readmission_30d", "INT64")]
-    job = bq.load_table_from_json(
-        [{"subject_id": r["subject_id"], "split_name": r["split_name"],
-          "readmission_30d": r["readmission_30d"],
-          **{n: r[n] for n in feature_order}, "hadm_id": r["hadm_id"]}
-         for r in rows],
-        OUT_TABLE,
-        job_config=bigquery.LoadJobConfig(
-            schema=schema, write_disposition="WRITE_TRUNCATE"))
-    job.result()
-    print(f"loaded {len(rows)} rows -> {OUT_TABLE}")
+    else:
+        schema = [bigquery.SchemaField("hadm_id", "INT64")]
+        schema += [bigquery.SchemaField(n, "FLOAT64") for n in feature_order]
+        schema += [bigquery.SchemaField("subject_id", "INT64"),
+                   bigquery.SchemaField("split_name", "STRING"),
+                   bigquery.SchemaField("readmission_30d", "INT64")]
+        job = bq.load_table_from_json(
+            [{"subject_id": r["subject_id"], "split_name": r["split_name"],
+              "readmission_30d": r["readmission_30d"],
+              **{n: r[n] for n in feature_order}, "hadm_id": r["hadm_id"]}
+             for r in rows],
+            OUT_TABLE,
+            job_config=bigquery.LoadJobConfig(
+                schema=schema, write_disposition="WRITE_TRUNCATE"))
+        job.result()
+        print(f"loaded {len(rows)} rows -> {OUT_TABLE}")
     return 0
 
 

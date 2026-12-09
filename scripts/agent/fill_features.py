@@ -20,8 +20,8 @@ Usage (from services):
 Output: data/mtsamples/fill.json  { sample_id: {...} }
 """
 
-import json
 import hashlib
+import json
 import os
 import re
 import sys
@@ -55,6 +55,7 @@ def _serving_bundle() -> Path:
         uri = override.rstrip("/")
     else:
         from google.cloud import aiplatform
+
         from mlops.serving.deploy_cpr import select_serving_record
 
         aiplatform.init(project=PROJECT_ID, location=LOCATION)
@@ -69,11 +70,12 @@ def _serving_bundle() -> Path:
         uri = record.gca_resource.artifact_uri.rstrip("/")
         print(f"Scoring with {record.display_name}: {uri}")
 
+    default_cache_root = Path.home() / ".cache" / "ecc-serving-bundles"
     cache = (
-        Path(os.environ.get("BUNDLE_CACHE", "/tmp/ecc-serving-bundles"))
+        Path(os.environ.get("BUNDLE_CACHE") or default_cache_root)
         / hashlib.sha256(uri.encode()).hexdigest()[:12]
     )
-    cache.mkdir(parents=True, exist_ok=True)
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     bucket_name, _, prefix = uri[len("gs://"):].partition("/")
     bucket = storage.Client(project=PROJECT_ID).bucket(bucket_name)
     for name in ("model.bst", "manifest.json", "threshold.json"):

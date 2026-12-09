@@ -63,7 +63,7 @@ else
   C2=1
 fi
 
-if [ -n "$P2" ]; then
+if [[ -n "$P2" ]]; then
   echo "[$(date +%H:%M:%S)] both launched (cpr=$P1 rag=$P2) — waiting..."
   wait "$P1"; C1=$?
   wait "$P2"; C2=$?
@@ -73,7 +73,7 @@ fi
 echo "[$(date +%H:%M:%S)] DONE: cpr exit=$C1  rag exit=$C2"
 echo "--- deploy_cpr.log (tail) ---"
 tail -4 /tmp/deploy_cpr.log
-if [ -n "$P2" ]; then
+if [[ -n "$P2" ]]; then
   echo "--- deploy_rag.log (tail) ---"
   tail -6 /tmp/deploy_rag.log
 else

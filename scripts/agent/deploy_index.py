@@ -23,7 +23,8 @@ from __future__ import annotations
 import argparse
 import gzip
 import sys
-from datetime import datetime, timezone
+import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.cloud import aiplatform, storage
@@ -33,11 +34,11 @@ from google.cloud.aiplatform.matching_engine.matching_engine_index_config import
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from services.mcp.config import LOCATION, PROJECT  # noqa: E402
-from services.mcp.retrieval.notes import CACHE_DIR  # noqa: E402
+from services.mcp.config import LOCATION, PROJECT
+from services.mcp.retrieval.notes import CACHE_DIR
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _deploy_guard import assert_synthetic_scale  # noqa: E402
+from _deploy_guard import assert_synthetic_scale
 
 BUCKET = f"{PROJECT}-mlops"
 DIMENSIONS = 768
@@ -98,16 +99,17 @@ def write_and_upload_sample(sample: int) -> str:
     src = CACHE_DIR / "embed_ingest.jsonl.gz"
     if not src.exists():
         raise SystemExit("Local ingest cache missing; re-run scripts/embed_chunks.py first.")
-    tmp = Path("/tmp") / f"sample_{sample}.json"
-    with gzip.open(src, "rt", encoding="utf-8") as fin, \
-            open(tmp, "w", encoding="utf-8") as fout:
-        for index, line in enumerate(fin):
-            if index >= sample:
-                break
-            fout.write(line)
     dest = f"rag/embeddings/validation/sample_{sample}.json"
-    blob = storage.Client(project=PROJECT).bucket(BUCKET).blob(dest)
-    blob.upload_from_filename(str(tmp))
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir) / f"sample_{sample}.json"
+        with gzip.open(src, "rt", encoding="utf-8") as fin, \
+                open(tmp, "w", encoding="utf-8") as fout:
+            for index, line in enumerate(fin):
+                if index >= sample:
+                    break
+                fout.write(line)
+        blob = storage.Client(project=PROJECT).bucket(BUCKET).blob(dest)
+        blob.upload_from_filename(str(tmp))
     print(f"Uploaded sample → gs://{BUCKET}/{dest}")
     return VALIDATION_DIR
 
@@ -155,7 +157,7 @@ def main() -> int:
         deploy_endpoint(args.index_id)
         return 0
 
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
 
     if args.mode == "brute-force":
         uri = write_and_upload_sample(args.sample)

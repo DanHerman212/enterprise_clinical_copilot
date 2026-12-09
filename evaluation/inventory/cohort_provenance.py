@@ -20,6 +20,7 @@ mechanical criteria the phase names.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import re
 import sys
@@ -178,7 +179,7 @@ def _note_facts(hadm_id: int, payload: dict[str, Any]) -> dict[str, Any]:
 def _risk_facts(payload: dict[str, Any], profile: dict[str, Any],
                 row: dict[str, Any]) -> dict[str, Any]:
     drivers = []
-    for factor in (payload.get("top_factors") or [])[:5]:
+    for factor in itertools.islice(payload.get("top_factors") or [], 5):
         feature = factor.get("feature")
         drivers.append({
             "name": feature,

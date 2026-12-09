@@ -78,7 +78,8 @@ def _deterministic_fallback_literature_prose(
 
 
 _DOSE_RE = re.compile(
-    r"\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|units?|iu|meq|%)", re.IGNORECASE
+    r"(?<!\d)\d{1,10}(?:\.\d{1,6})?\s{0,8}(?:mg|mcg|g|ml|units?|iu|meq|%)",
+    re.IGNORECASE,
 )
 
 
@@ -308,7 +309,7 @@ def _verify_row_durations(
     out.append(frequency[cursor:])
     cleaned = "".join(out)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-    cleaned = re.sub(r"\s+([,;])", r"\1", cleaned)
+    cleaned = re.sub(r"\s{1,16}([,;])", r"\1", cleaned)
     cleaned = cleaned.strip(" ,;")
     return cleaned, flags
 
@@ -341,7 +342,7 @@ def _split_regimen_detail(frequency: str) -> tuple[str, list[str]]:
         return frequency, []
     rest = _FILLER_IN_CELL.sub(" ", rest)
     rest = re.sub(r"[ \t]{2,}", " ", rest)
-    rest = re.sub(r"\s+([,;])", r"\1", rest)
+    rest = re.sub(r"\s{1,16}([,;])", r"\1", rest)
     rest = rest.strip(" ,;")
     return rest, [part for part in moved if part]
 

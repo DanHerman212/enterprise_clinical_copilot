@@ -77,7 +77,8 @@ _CARETLESS_PMID_RE = re.compile(
 )
 
 _CARETLESS_NUMERIC_RE = re.compile(
-    r"(?P<gap>[ \t]*[,;]?[ \t]*)\[\s*(?P<body>\d+(?:\s*,\s*\d+)*)\s*\]"
+    r"(?P<gap>[ \t]{0,16}(?:[,;][ \t]{0,16})?)"
+    r"\[\s{0,8}(?P<body>\d{1,12}(?:\s{0,8},\s{0,8}\d{1,12}){0,64})\s{0,8}\]"
 )
 
 
@@ -132,7 +133,7 @@ def _expand_citations(inner: str) -> list[int]:
     return [int(x.strip()) for x in inner.split(",") if x.strip()]
 
 
-_CLUSTER_GAP_RE = re.compile(r"[ \t]*[,;]?[ \t]*")
+_CLUSTER_GAP_RE = re.compile(r"\A[ \t]*+(?:[,;][ \t]*+)?+\Z")
 
 
 def _renumber_citations(answer: str) -> tuple[str, dict[int, int]]:
@@ -204,7 +205,9 @@ def normalise_grouped_pmid_markers(answer: str) -> str:
     return _GROUPED_PMID_RE.sub(_split, answer)
 
 
-_SINGLE_PMID_BODY_RE = re.compile(r"\s*PMID\s*:?\s*(\d+)\s*", re.IGNORECASE)
+_SINGLE_PMID_BODY_RE = re.compile(
+    r"\A\s*+PMID\s*+(?::\s*+)?+(\d++)\s*+\Z", re.IGNORECASE
+)
 
 
 def rewrite_pmid_markers(answer: str, pmid_to_number: Mapping[str, int]) -> str:
@@ -396,7 +399,7 @@ def _tidy_removed_markers(answer: str) -> str:
     if not answer:
         return answer
     cleaned = re.sub(r"[ \t]{2,}", " ", answer)
-    cleaned = re.sub(r"[ \t]+([.,;:])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]([.,;:])", r"\1", cleaned)
     for _ in range(3):
         collapsed = re.sub(r"([,;:])\s*(?=[.,;:])", "", cleaned)
         if collapsed == cleaned:

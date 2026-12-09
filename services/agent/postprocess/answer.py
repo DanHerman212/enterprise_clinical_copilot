@@ -700,32 +700,19 @@ def _comparator_clause(
     return f"{rel} the {rate} {badge}{cohort_phrase}"
 
 
-def render_readmission_section(
-    prediction: dict[str, Any] | None,
-    comparators: list[dict[str, Any]] | None = None,
-    *,
-    raw_probability: float | None = None,
-    raw_threshold: float | None = None,
-    fallback_literature_prose: str = "",
-    raw_factors: list[dict[str, Any]] | None = None,
+def _resolve_rate_ratio(raw: float | None, display: str) -> float | None:
+    if raw is not None:
+        return raw
+    match = _RATE_NUM_RE.search(display)
+    return float(match.group(0)) / 100.0 if match else None
+
+
+def _risk_threshold_sentence(
+    prob_display: str,
+    thresh_display: str,
+    prob_num: float | None,
+    thresh_num: float | None,
 ) -> str:
-    """Deterministically render the `/ehr` **Readmission risk & trajectory.** section."""
-    if not isinstance(prediction, dict):
-        return ""
-    prob_display = str(prediction.get("probability_display") or "").strip()
-    thresh_display = str(prediction.get("threshold_display") or "").strip()
-    if not prob_display or not thresh_display:
-        return ""
-
-    prob_num = raw_probability
-    thresh_num = raw_threshold
-    if prob_num is None:
-        m = _RATE_NUM_RE.search(prob_display)
-        prob_num = float(m.group(0)) / 100.0 if m else None
-    if thresh_num is None:
-        m = _RATE_NUM_RE.search(thresh_display)
-        thresh_num = float(m.group(0)) / 100.0 if m else None
-
     if prob_num is not None and thresh_num is not None:
         if round(prob_num * 100.0, 1) > round(thresh_num * 100.0, 1):
             side = "above"
@@ -733,18 +720,19 @@ def render_readmission_section(
             side = "below"
         else:
             side = "at"
-        risk_sentence = (
+        return (
             f"The patient's estimated 30-day readmission risk is {prob_display}, "
             f"which falls {side} the decision threshold of {thresh_display}."
         )
-    else:
-        risk_sentence = (
-            f"The patient's estimated 30-day readmission risk is {prob_display} "
-            f"against a decision threshold of {thresh_display}."
-        )
+    return (
+        f"The patient's estimated 30-day readmission risk is {prob_display} "
+        f"against a decision threshold of {thresh_display}."
+    )
 
-    sentences: list[str] = [risk_sentence]
 
+def _driver_summary_sentence(
+    prediction: dict[str, Any], raw_factors: list[dict[str, Any]] | None
+) -> str:
     increased: list[str] = []
     decreased: list[str] = []
     for idx, factor in enumerate(prediction.get("top_factors") or []):
@@ -774,10 +762,17 @@ def render_readmission_section(
         driver_clauses.append(
             f"factors that decreased the estimate were {_join_list(decreased)}"
         )
-    if driver_clauses:
-        joined = "; ".join(driver_clauses)
-        sentences.append(f"The model scored {joined}.")
+    if not driver_clauses:
+        return ""
+    return f"The model scored {'; '.join(driver_clauses)}."
 
+
+def _benchmark_sentences(
+    comparators: list[dict[str, Any]] | None,
+    prob_num: float | None,
+    prob_display: str,
+    fallback_literature_prose: str,
+) -> list[str]:
     valid_comparators = [
         row for row in (comparators or [])
         if isinstance(row, dict) and str(row.get("pmid") or "").strip()
@@ -789,19 +784,52 @@ def render_readmission_section(
             if (clause := _comparator_clause(prob_num, row))
         ]
         if clauses:
-            sentences.append(
+            return [(
                 f"Against published 30-day population benchmarks (rather than individual "
                 f"predictions), this patient's {prob_display} estimate is "
                 f"{_join_list(clauses)}."
-            )
-    elif fallback_literature_prose.strip():
-        clean_fallback = fallback_literature_prose.strip()
-        if "no directly comparable 30-day cohort benchmark" not in clean_fallback.lower():
-            sentences.append(
-                "No directly comparable 30-day cohort benchmark was verified for this admission."
-            )
-        sentences.append(clean_fallback)
+            )]
+        return []
+    clean_fallback = fallback_literature_prose.strip()
+    if not clean_fallback:
+        return []
+    out: list[str] = []
+    if "no directly comparable 30-day cohort benchmark" not in clean_fallback.lower():
+        out.append(
+            "No directly comparable 30-day cohort benchmark was verified for this admission."
+        )
+    out.append(clean_fallback)
+    return out
 
+
+def render_readmission_section(
+    prediction: dict[str, Any] | None,
+    comparators: list[dict[str, Any]] | None = None,
+    *,
+    raw_probability: float | None = None,
+    raw_threshold: float | None = None,
+    fallback_literature_prose: str = "",
+    raw_factors: list[dict[str, Any]] | None = None,
+) -> str:
+    """Deterministically render the `/ehr` **Readmission risk & trajectory.** section."""
+    if not isinstance(prediction, dict):
+        return ""
+    prob_display = str(prediction.get("probability_display") or "").strip()
+    thresh_display = str(prediction.get("threshold_display") or "").strip()
+    if not prob_display or not thresh_display:
+        return ""
+
+    prob_num = _resolve_rate_ratio(raw_probability, prob_display)
+    thresh_num = _resolve_rate_ratio(raw_threshold, thresh_display)
+    sentences: list[str] = [
+        _risk_threshold_sentence(prob_display, thresh_display, prob_num, thresh_num)
+    ]
+    drivers_sentence = _driver_summary_sentence(prediction, raw_factors)
+    if drivers_sentence:
+        sentences.append(drivers_sentence)
+    sentences.extend(
+        _benchmark_sentences(comparators, prob_num, prob_display, fallback_literature_prose)
+    )
     return f"{READMISSION_HEADING} {' '.join(sentences)}"
 
 

@@ -526,6 +526,209 @@ def _with_overlay(conversation: list[BaseMessage], overlay: str) -> list[BaseMes
     return [*conversation, message]
 
 
+_UNBOUND_RETRY_MSG = (
+    "No tools are available for this response. Do not attempt a function or tool call; "
+    "answer directly in plain clinical prose using only the evidence already present "
+    "in the session."
+)
+
+_MALFORMED_TOOL_RETRY_MSG = (
+    "Your previous tool call was rejected as a malformed function call. "
+    "Retry using simple, valid JSON arguments matching the tool schema "
+    '(for search_literature, pass only {"query": "<2 to 5 clinical keywords>", '
+    '"max_results": 5}), or answer directly from the session evidence if no '
+    "new tool call is needed."
+)
+
+
+def _is_malformed_tool_call(msg: Any) -> bool:
+    return (
+        model_gateway.finish_reason(msg) == "MALFORMED_FUNCTION_CALL"
+        and not getattr(msg, "tool_calls", None)
+        and not _has_tool_call(msg)
+        and not text_of(getattr(msg, "content", "")).strip()
+    )
+
+
+def _is_direct_answer_call(call: Mapping[str, Any]) -> bool:
+    name = call.get("name")
+    if name not in routing.FREETEXT_TOOLS:
+        return False
+    response = call.get("response")
+    if isinstance(response, dict) and response.get("error"):
+        return False
+    if name == "rag_search_sections":
+        return bool((response or {}).get("passages"))
+    return True
+
+
+@dataclass(frozen=True)
+class _GraphRuntime:
+    toolbox: MCPToolbox
+    allowed: frozenset[str]
+    chat_model: Any
+    llm: Any
+    llm_retrieving: Any
+    on_event: Callable[[dict[str, Any]], None] | None
+    question_kind: str | None
+    guard: Callable[[str, dict], dict | None] | None
+    prose_stream: bool
+    manifest_answers_question: bool
+    risk_driver_question: bool
+    wants_literature: bool
+    risk_score_question: bool
+    administrative: Mapping[str, str] | None
+
+    def ready_for_direct_answer(self, state: AgentState) -> bool:
+        """Whether tools can be unbound so the model streams prose live."""
+        if self.manifest_answers_question:
+            return True
+        if state.get("retrieval_demanded") or _unqueried_analytes(state):
+            return False
+        calls = state.get("tool_calls") or []
+        if not calls or self.wants_literature:
+            return False
+        return any(_is_direct_answer_call(c) for c in calls)
+
+    def bound_for(self, state: AgentState) -> Any:
+        """The model, bound to what this turn may still call."""
+        if self.ready_for_direct_answer(state):
+            return self.chat_model
+        remaining = _still_bound(self.allowed, state)
+        if remaining == self.allowed:
+            return self.llm_retrieving if state["retrieval_demanded"] else self.llm
+        if not remaining:
+            return self.chat_model
+        tools = _tools(self.toolbox, allowed=remaining)
+        if not tools:
+            return self.chat_model
+        if state["retrieval_demanded"]:
+            return self.chat_model.bind_tools(tools, tool_choice="any")
+        return self.chat_model.bind_tools(tools)
+
+    async def _call_model(self, client: Any, msgs: list[BaseMessage]) -> AIMessage:
+        if self.prose_stream and self.on_event is not None:
+            return await _streamed_turn(
+                client, msgs, self.on_event, immediate=client is self.chat_model,
+            )
+        return await client.ainvoke(msgs)
+
+    async def _recover_malformed_tool_call(
+        self, answering_llm: Any, conversation: list[BaseMessage]
+    ) -> AIMessage:
+        if answering_llm is self.chat_model:
+            logger.warning(
+                "agent_node hit MALFORMED_FUNCTION_CALL on unbound model; retrying with prose-only guidance"
+            )
+            return await self._call_model(
+                self.chat_model,
+                [*conversation, HumanMessage(content=_UNBOUND_RETRY_MSG)],
+            )
+        logger.warning(
+            "agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance"
+        )
+        retry_conversation = [
+            *conversation,
+            HumanMessage(content=_MALFORMED_TOOL_RETRY_MSG),
+        ]
+        response = await self._call_model(answering_llm, retry_conversation)
+        if _is_malformed_tool_call(response):
+            logger.warning(
+                "agent_node retry still hit MALFORMED_FUNCTION_CALL; falling back to unbound model"
+            )
+            return await self._call_model(
+                self.chat_model,
+                [*conversation, HumanMessage(content=_UNBOUND_RETRY_MSG)],
+            )
+        return response
+
+    async def agent_node(self, state: AgentState) -> dict:
+        seen_a_model_turn = any(
+            isinstance(m, AIMessage) for m in state["messages"]
+        )
+        _emit(
+            self.on_event,
+            stages.reviewing_event(
+                cite_labels=cite_labels_from(
+                    state.get("evidence_state"), state.get("tool_calls"),
+                ),
+            )
+            if seen_a_model_turn
+            else stages.planning_event(self.question_kind),
+        )
+        spent = _spent(state)
+        answering_llm = (
+            self.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else self.bound_for(state)
+        )
+        conversation = list(state["messages"])
+        overlay = _working_memory(state, self.allowed)
+        if overlay:
+            conversation = _with_overlay(conversation, overlay)
+        response = await self._call_model(answering_llm, conversation)
+        if _is_malformed_tool_call(response):
+            response = await self._recover_malformed_tool_call(
+                answering_llm, conversation
+            )
+        if spent >= MAX_TOOL_CALLS_PER_TURN:
+            response = _budget_exhausted_turn(response)
+        return {
+            "messages": [response],
+            "tool_calls": [],
+            "tool_attempts": 0,
+        }
+
+    async def tool_node(self, state: AgentState) -> dict:
+        last = state["messages"][-1]
+        calls = last.tool_calls if isinstance(last, AIMessage) else []
+        toolbox, on_event, guard = self.toolbox, self.on_event, self.guard
+
+        messages, recorded = await _execute_tool_calls(
+            toolbox, calls, on_event, guard=guard,
+            project=lambda name, payload: _presented_for_model(
+                name, payload, self.administrative),
+            already_called=list(state.get("tool_calls") or []),
+            used_up=self.allowed - _still_bound(self.allowed, state),
+            cite_offset=citations.citation_bound(
+                state.get("tool_calls") or [], state.get("replayed_tool_calls") or [],
+                evidence_state=state.get("evidence_state"),
+            ),
+            evidence_state=state.get("evidence_state"),
+            hadm_id=state.get("hadm_id"),
+            attempted=state.get("tool_attempts") or 0,
+        )
+        return {"messages": messages, "tool_calls": recorded,
+                "tool_attempts": len(calls),
+                "evidence_state": state.get("evidence_state")}
+
+    async def demand_retrieval_node(self, state: AgentState) -> dict:
+        return {
+            "messages": [HumanMessage(content=prompts.RETRIEVAL_DEMAND)],
+            "retrieval_demanded": True,
+        }
+
+    def route(self, state: AgentState) -> str:
+        last = state["messages"][-1]
+        if isinstance(last, AIMessage) and last.tool_calls:
+            if len(state.get("tool_calls") or []) >= MAX_TOOL_CALLS_PER_TURN:
+                return END
+            return "tools"
+        if state["tool_calls"] or state["retrieval_demanded"]:
+            return END
+        answer = text_of(getattr(last, "content", ""))
+        if not answer.strip() or self.manifest_answers_question:
+            return END
+        if _session_holds_evidence(
+            state,
+            wants_literature=self.wants_literature,
+            risk_driver_question=self.risk_driver_question,
+            risk_score_question=self.risk_score_question,
+        ):
+            return END
+        if not _still_bound(self.allowed, state):
+            return END
+        return "demand_retrieval"
+
+
 def build_graph(
     toolbox: MCPToolbox,
     model: str = MODEL_ID,
@@ -553,189 +756,31 @@ def build_graph(
         model, call_profile=model_gateway.CALL_PROFILE_LOW)
     llm = chat_model.bind_tools(freetext_tools)
     llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
-
-    def _ready_for_direct_answer(state: AgentState) -> bool:
-        """Whether tools can be unbound so the model streams prose live."""
-        if manifest_answers_question:
-            return True
-        if state.get("retrieval_demanded") or _unqueried_analytes(state):
-            return False
-        calls = state.get("tool_calls") or []
-        if not calls or wants_literature:
-            return False
-        return any(
-            c.get("name") in routing.FREETEXT_TOOLS
-            and not (isinstance(c.get("response"), dict) and c["response"].get("error"))
-            and (
-                c.get("name") != "rag_search_sections"
-                or bool((c.get("response") or {}).get("passages"))
-            )
-            for c in calls
-        )
-
-    def bound_for(state: AgentState) -> Any:
-        """The model, bound to what this turn may still call."""
-        if _ready_for_direct_answer(state):
-            return chat_model
-        remaining = _still_bound(allowed, state)
-        if remaining == allowed:
-            return llm_retrieving if state["retrieval_demanded"] else llm
-        if not remaining:
-            return chat_model
-        tools = _tools(toolbox, allowed=remaining)
-        if not tools:
-            return chat_model
-        if state["retrieval_demanded"]:
-            return chat_model.bind_tools(tools, tool_choice="any")
-        return chat_model.bind_tools(tools)
-
-    async def agent_node(state: AgentState) -> dict:
-        seen_a_model_turn = any(
-            isinstance(m, AIMessage) for m in state["messages"]
-        )
-        _emit(
-            on_event,
-            stages.reviewing_event(
-                cite_labels=cite_labels_from(
-                    state.get("evidence_state"), state.get("tool_calls"),
-                ),
-            )
-            if seen_a_model_turn
-            else stages.planning_event(question_kind),
-        )
-        response: AIMessage
-        spent = _spent(state)
-        if spent >= MAX_TOOL_CALLS_PER_TURN:
-            answering_llm = chat_model
-        else:
-            answering_llm = bound_for(state)
-        conversation = list(state["messages"])
-        overlay = _working_memory(state, allowed)
-        if overlay:
-            conversation = _with_overlay(conversation, overlay)
-        async def _call_model(client: Any, msgs: list[BaseMessage]) -> AIMessage:
-            if prose_stream and on_event is not None:
-                return await _streamed_turn(
-                    client, msgs, on_event, immediate=client is chat_model,
-                )
-            return await client.ainvoke(msgs)
-
-        def _is_malformed_tool_call(msg: Any) -> bool:
-            return (
-                model_gateway.finish_reason(msg) == "MALFORMED_FUNCTION_CALL"
-                and not getattr(msg, "tool_calls", None)
-                and not _has_tool_call(msg)
-                and not text_of(getattr(msg, "content", "")).strip()
-            )
-
-        unbound_retry_msg = (
-            "No tools are available for this response. Do not attempt a function or tool call; "
-            "answer directly in plain clinical prose using only the evidence already present "
-            "in the session."
-        )
-        response = await _call_model(answering_llm, conversation)
-        if _is_malformed_tool_call(response):
-            if answering_llm is chat_model:
-                logger.warning(
-                    "agent_node hit MALFORMED_FUNCTION_CALL on unbound model; retrying with prose-only guidance"
-                )
-                response = await _call_model(
-                    chat_model,
-                    [*conversation, HumanMessage(content=unbound_retry_msg)],
-                )
-            else:
-                logger.warning(
-                    "agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance"
-                )
-                retry_conversation = [
-                    *conversation,
-                    HumanMessage(
-                        content=(
-                            "Your previous tool call was rejected as a malformed function call. "
-                            "Retry using simple, valid JSON arguments matching the tool schema "
-                            "(for search_literature, pass only {\"query\": \"<2 to 5 clinical keywords>\", "
-                            "\"max_results\": 5}), or answer directly from the session evidence if no "
-                            "new tool call is needed."
-                        )
-                    ),
-                ]
-                response = await _call_model(answering_llm, retry_conversation)
-                if _is_malformed_tool_call(response):
-                    logger.warning(
-                        "agent_node retry still hit MALFORMED_FUNCTION_CALL; falling back to unbound model"
-                    )
-                    response = await _call_model(
-                        chat_model,
-                        [*conversation, HumanMessage(content=unbound_retry_msg)],
-                    )
-        if spent >= MAX_TOOL_CALLS_PER_TURN:
-            response = _budget_exhausted_turn(response)
-        return {
-            "messages": [response],
-            "tool_calls": [],
-            "tool_attempts": 0,
-        }
-
-    async def tool_node(state: AgentState) -> dict:
-        last = state["messages"][-1]
-        calls = last.tool_calls if isinstance(last, AIMessage) else []
-
-        messages, recorded = await _execute_tool_calls(
-            toolbox, calls, on_event, guard=guard,
-            project=lambda name, payload: _presented_for_model(
-                name, payload, administrative),
-            already_called=list(state.get("tool_calls") or []),
-            used_up=allowed - _still_bound(allowed, state),
-            cite_offset=citations.citation_bound(
-                state.get("tool_calls") or [], state.get("replayed_tool_calls") or [],
-                evidence_state=state.get("evidence_state"),
-            ),
-            evidence_state=state.get("evidence_state"),
-            hadm_id=state.get("hadm_id"),
-            attempted=state.get("tool_attempts") or 0,
-        )
-        return {"messages": messages, "tool_calls": recorded,
-                "tool_attempts": len(calls),
-                "evidence_state": state.get("evidence_state")}
-
-    async def demand_retrieval_node(state: AgentState) -> dict:
-        return {
-            "messages": [HumanMessage(content=prompts.RETRIEVAL_DEMAND)],
-            "retrieval_demanded": True,
-        }
-
-    def route(state: AgentState) -> str:
-        last = state["messages"][-1]
-        if isinstance(last, AIMessage) and last.tool_calls:
-            if len(state.get("tool_calls") or []) >= MAX_TOOL_CALLS_PER_TURN:
-                return END
-            return "tools"
-        if state["tool_calls"] or state["retrieval_demanded"]:
-            return END
-        answer = text_of(getattr(last, "content", ""))
-        if not answer.strip():
-            return END
-        if manifest_answers_question:
-            return END
-        if _session_holds_evidence(
-            state,
-            wants_literature=wants_literature,
-            risk_driver_question=risk_driver_question,
-            risk_score_question=risk_score_question,
-        ):
-            return END
-        if not _still_bound(allowed, state):
-            return END
-        return "demand_retrieval"
+    runtime = _GraphRuntime(
+        toolbox=toolbox,
+        allowed=allowed,
+        chat_model=chat_model,
+        llm=llm,
+        llm_retrieving=llm_retrieving,
+        on_event=on_event,
+        question_kind=question_kind,
+        guard=guard,
+        prose_stream=prose_stream,
+        manifest_answers_question=manifest_answers_question,
+        risk_driver_question=risk_driver_question,
+        wants_literature=wants_literature,
+        risk_score_question=risk_score_question,
+        administrative=administrative,
+    )
 
     graph = StateGraph(AgentState)
-    graph.add_node("agent", agent_node)
-    graph.add_node("tools", tool_node)
-    graph.add_node("demand_retrieval", demand_retrieval_node)
+    graph.add_node("agent", runtime.agent_node)
+    graph.add_node("tools", runtime.tool_node)
+    graph.add_node("demand_retrieval", runtime.demand_retrieval_node)
     graph.add_edge(START, "agent")
     graph.add_conditional_edges(
         "agent",
-        route,
+        runtime.route,
         {"tools": "tools", "demand_retrieval": "demand_retrieval", END: END},
     )
     graph.add_edge("tools", "agent")
@@ -1143,6 +1188,103 @@ def _pruned_literature_payload(payload: dict, cited: list[dict]) -> dict:
     return pruned
 
 
+async def _resolve_pending_replay_payloads(
+    toolbox: MCPToolbox,
+    turns: list[dict[str, Any]],
+    hadm_id: int | None,
+) -> dict[tuple[int, int], Any]:
+    pending: list[tuple[tuple[int, int], dict]] = [
+        ((turn_index, call_index), call)
+        for turn_index, turn in enumerate(turns)
+        for call_index, call in enumerate(turn.get("tool_calls") or [])
+        if isinstance(call, dict) and call.get("payload") is None
+    ]
+    if not pending:
+        return {}
+    for (turn_index, _call_index), call in pending:
+        logger.info(
+            "re-resolving %r for replayed turn %d: its payload is not "
+            "stored, and the corpus it reads is deterministic",
+            call.get("name"), turn_index,
+        )
+    payloads = await asyncio.gather(*(
+        cached_read(toolbox, str(call.get("name") or ""),
+                    dict(call.get("args") or {}), hadm_id=hadm_id)
+        for _key, call in pending
+    ))
+    return {key: payload for (key, _call), payload in zip(pending, payloads)}
+
+
+def _apply_replayed_literature_call(
+    call: dict[str, Any],
+    payload: Any,
+    call_args: dict[str, Any],
+    answer: str,
+    turn_markers: dict[str, str],
+    seen_pmids: set[str],
+    thread_articles: list[dict],
+) -> Any | None:
+    for number, pmid in citations.literature_marker_rewrites(
+            [{"name": call.get("name"), "response": payload}]).items():
+        turn_markers.setdefault(number, pmid)
+    cited = citations.cited_articles(payload, answer)
+    if not cited:
+        return None
+    pruned = _pruned_literature_payload(payload, cited)
+    call_args.pop("scope", None)
+    for article in cited:
+        pmid = str(article.get("pmid") or "")
+        if pmid and pmid not in seen_pmids:
+            seen_pmids.add(pmid)
+            thread_articles.append(article)
+    return pruned
+
+
+def _replay_turn_calls(
+    turn: dict[str, Any],
+    turn_index: int,
+    resolved: dict[tuple[int, int], Any],
+    *,
+    record: Any,
+    administrative: Mapping[str, str] | None,
+    calls: list[RecordedToolCall],
+    seen_pmids: set[str],
+    thread_articles: list[dict],
+) -> tuple[dict[str, str], int]:
+    turn_markers: dict[str, str] = {}
+    offset_delta = 0
+    for call_index, call in enumerate(turn.get("tool_calls") or []):
+        payload = resolved.get((turn_index, call_index), call.get("payload"))
+        call_args = dict(call.get("args") or {})
+        if str(call.get("name")) in routing.LITERATURE_TOOLS:
+            payload = _apply_replayed_literature_call(
+                call,
+                payload,
+                call_args,
+                turn.get("answer") or "",
+                turn_markers,
+                seen_pmids,
+                thread_articles,
+            )
+            if payload is None:
+                continue
+        if record is not None:
+            record.ingest_tool_output(
+                str(call.get("name") or ""),
+                call_args,
+                _record_text(_presented_for_model(
+                    str(call.get("name") or ""), payload, administrative)),
+            )
+        else:
+            offset_delta += _passage_total(payload)
+        calls.append({
+            "name": call["name"],
+            "args": call_args,
+            "response": payload if isinstance(payload, dict) else {"result": payload},
+        })
+    return turn_markers, offset_delta
+
+
 async def replay_messages(
     toolbox: MCPToolbox, turns: list[dict[str, Any]] | None,
     hadm_id: int | None = None,
@@ -1159,63 +1301,24 @@ async def replay_messages(
         session_evidence.SessionEvidenceState(hadm_id=hadm_id)
         if hadm_id is not None else None
     )
-    pending: list[tuple[tuple[int, int], dict]] = []
-    for turn_index, turn in enumerate(turns or []):
-        for call_index, call in enumerate(turn.get("tool_calls") or []):
-            if isinstance(call, dict) and call.get("payload") is None:
-                pending.append(((turn_index, call_index), call))
-    resolved: dict[tuple[int, int], Any] = {}
-    if pending:
-        for (turn_index, _call_index), call in pending:
-            logger.info(
-                "re-resolving %r for replayed turn %d: its payload is not "
-                "stored, and the corpus it reads is deterministic",
-                call.get("name"), turn_index,
-            )
-        payloads = await asyncio.gather(*(
-            cached_read(toolbox, str(call.get("name") or ""),
-                        dict(call.get("args") or {}), hadm_id=hadm_id)
-            for _key, call in pending
-        ))
-        for (key, _call), payload in zip(pending, payloads):
-            resolved[key] = payload
+    turn_list = turns or []
+    resolved = await _resolve_pending_replay_payloads(toolbox, turn_list, hadm_id)
     offset = 0
-    for turn_index, turn in enumerate(turns or []):
+    for turn_index, turn in enumerate(turn_list):
         turn_offset = record.position_count() if record is not None else offset
         messages.append(HumanMessage(
             content=routing.strip_admission_suffix(turn["question"], hadm_id)))
-        turn_markers: dict[str, str] = {}
-        for call_index, call in enumerate(turn.get("tool_calls") or []):
-            payload = resolved.get((turn_index, call_index), call.get("payload"))
-            call_args = dict(call.get("args") or {})
-            if str(call.get("name")) in routing.LITERATURE_TOOLS:
-                for number, pmid in citations.literature_marker_rewrites(
-                        [{"name": call.get("name"), "response": payload}]).items():
-                    turn_markers.setdefault(number, pmid)
-                cited = citations.cited_articles(payload, turn.get("answer") or "")
-                if not cited:
-                    continue
-                payload = _pruned_literature_payload(payload, cited)
-                call_args.pop("scope", None)
-                for article in cited:
-                    pmid = str(article.get("pmid") or "")
-                    if pmid and pmid not in seen_pmids:
-                        seen_pmids.add(pmid)
-                        thread_articles.append(article)
-            if record is not None:
-                record.ingest_tool_output(
-                    str(call.get("name") or ""),
-                    call_args,
-                    _record_text(_presented_for_model(
-                        str(call.get("name") or ""), payload, administrative)),
-                )
-            else:
-                offset += _passage_total(payload)
-            calls.append({
-                "name": call["name"],
-                "args": call_args,
-                "response": payload if isinstance(payload, dict) else {"result": payload},
-            })
+        turn_markers, offset_delta = _replay_turn_calls(
+            turn,
+            turn_index,
+            resolved,
+            record=record,
+            administrative=administrative,
+            calls=calls,
+            seen_pmids=seen_pmids,
+            thread_articles=thread_articles,
+        )
+        offset += offset_delta
         replayed_answer = citations.rewrite_literature_markers(
             turn.get("answer") or "", turn_markers)
         messages.append(AIMessage(

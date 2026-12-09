@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from functools import partial
 from typing import Callable
 
 from services.agent.postprocess import answer as answer_text
@@ -396,61 +397,126 @@ def normalise_factor_values(answer: str,
     return out, flags
 
 
+def _within_tolerance(
+    x: float, candidates: list[float], tol: float, *, by_magnitude: bool = False
+) -> bool:
+    if by_magnitude:
+        return any(abs(abs(x) - abs(v)) <= tol + 1e-12 for v in candidates)
+    return any(abs(x - v) <= tol + 1e-12 for v in candidates)
+
+
+def _token_in_texts(token: str, *texts: str) -> bool:
+    return any(bool(text) and token in text for text in texts)
+
+
+def _percent_in_texts(num: str, *texts: str) -> bool:
+    return any(
+        bool(text) and (f"{num}%" in text or f"{num} %" in text)
+        for text in texts
+    )
+
+
+def _unsupported_risk_decimals(
+    sentence: str,
+    *,
+    values: list[float],
+    measurements: list[float],
+    contributions: list[float],
+    evidence_text: str,
+    literature_text: str,
+    lab_text: str,
+) -> list[str]:
+    found: list[str] = []
+    for match in _RISK_DECIMAL.finditer(sentence):
+        token = match.group(0)
+        if _UNIT_TAIL.match(sentence, match.end()):
+            continue
+        if _token_in_texts(token, evidence_text, literature_text, lab_text):
+            continue
+        decimals = len(token.split(".")[1])
+        tolerance = 0.5 * 10 ** -decimals
+        value = float(token)
+        if not (
+            _within_tolerance(value, values, tolerance)
+            or _within_tolerance(value, measurements, tolerance)
+            or _within_tolerance(value, contributions, tolerance, by_magnitude=True)
+        ):
+            found.append(f"risk_number_unsupported:{token}")
+    return found
+
+
+def _unsupported_risk_percents(
+    sentence: str,
+    *,
+    values: list[float],
+    measurements: list[float],
+    evidence_text: str,
+    literature_text: str,
+    lab_text: str,
+) -> list[str]:
+    found: list[str] = []
+    for match in _RISK_PERCENT.finditer(sentence):
+        num = match.group(1)
+        if _percent_in_texts(num, evidence_text, literature_text, lab_text):
+            continue
+        decimals = len(num.split(".")[1]) if "." in num else 0
+        tolerance = 0.5 * 10 ** -decimals
+        if not (
+            _within_tolerance(float(num) / 100.0, values, tolerance / 100.0)
+            or _within_tolerance(float(num), measurements, tolerance)
+        ):
+            found.append(f"risk_number_unsupported:{match.group(0)}")
+    return found
+
+
+def _unsupported_risk_tokens(
+    sentence: str,
+    *,
+    values: list[float],
+    measurements: list[float],
+    contributions: list[float],
+    evidence_text: str,
+    literature_text: str,
+    lab_text: str,
+) -> list[str]:
+    return [
+        *_unsupported_risk_decimals(
+            sentence,
+            values=values,
+            measurements=measurements,
+            contributions=contributions,
+            evidence_text=evidence_text,
+            literature_text=literature_text,
+            lab_text=lab_text,
+        ),
+        *_unsupported_risk_percents(
+            sentence,
+            values=values,
+            measurements=measurements,
+            evidence_text=evidence_text,
+            literature_text=literature_text,
+            lab_text=lab_text,
+        ),
+    ]
+
+
 def verify_risk_numbers(
     answer: str, tool_calls: list[dict], evidence_text: str = "",
     literature_text: str = "", lab_text: str = "",
 ) -> tuple[str, list[str]]:
     """Strip risk-shaped numbers no `predict_readmission` response supports."""
     values = _predict_values(tool_calls)
-    measurements = [*_factor_values(tool_calls), *_contributions(tool_calls)]
     contributions = _contributions(tool_calls)
-
-    def supported(x: float, tol: float) -> bool:
-        return any(abs(x - v) <= tol + 1e-12 for v in values)
-
-    def measured(x: float, tol: float) -> bool:
-        return any(abs(x - v) <= tol + 1e-12 for v in measurements)
-
-    def by_magnitude(x: float, tol: float) -> bool:
-        """A contribution matched by SIZE, whichever way it points."""
-        return any(abs(abs(x) - abs(v)) <= tol + 1e-12 for v in contributions)
-
-    def unsupported(sentence: str) -> list[str]:
-        """The risk-shaped tokens in this sentence that nothing in the turn supports."""
-        found: list[str] = []
-        for m in _RISK_DECIMAL.finditer(sentence):
-            token = m.group(0)
-            if _UNIT_TAIL.match(sentence, m.end()):
-                continue
-            if evidence_text and token in evidence_text:
-                continue
-            if literature_text and token in literature_text:
-                continue
-            if lab_text and token in lab_text:
-                continue
-            decimals = len(token.split(".")[1])
-            tolerance = 0.5 * 10 ** -decimals
-            value = float(token)
-            if not (supported(value, tolerance)
-                    or measured(value, tolerance)
-                    or by_magnitude(value, tolerance)):
-                found.append(f"risk_number_unsupported:{token}")
-        for m in _RISK_PERCENT.finditer(sentence):
-            num = m.group(1)
-            if evidence_text and (f"{num}%" in evidence_text
-                                  or f"{num} %" in evidence_text):
-                continue
-            if literature_text and (f"{num}%" in literature_text
-                                    or f"{num} %" in literature_text):
-                continue
-            if lab_text and (f"{num}%" in lab_text or f"{num} %" in lab_text):
-                continue
-            decimals = len(num.split(".")[1]) if "." in num else 0
-            tolerance = 0.5 * 10 ** -decimals
-            if not (supported(float(num) / 100.0, tolerance / 100.0)
-                    or measured(float(num), tolerance)):
-                found.append(f"risk_number_unsupported:{m.group(0)}")
-        return found
+    measurements = [*_factor_values(tool_calls), *contributions]
+    unsupported = partial(
+        _unsupported_risk_tokens,
+        values=values,
+        measurements=measurements,
+        contributions=contributions,
+        evidence_text=evidence_text,
+        literature_text=literature_text,
+        lab_text=lab_text,
+    )
 
     cleaned, flags = _drop_sentences(answer, unsupported)
     if not flags:

@@ -170,6 +170,36 @@ ALLOWED = {
     "routing": {"routing"},
 }
 
+REPO = pathlib.Path(SERVICES).parent
+
+
+def _package_path(path):
+    """The dotted package one file lives in, named from the repository root."""
+    return ".".join(path.parent.relative_to(REPO).parts)
+
+
+def _iter_resolved_imports(path, node):
+    """Yield `(absolute_module, imported_names, lineno)` resolving relative imports."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Import):
+            for alias in sub.names:
+                yield alias.name, [], sub.lineno
+        elif isinstance(sub, ast.ImportFrom):
+            names = [alias.name for alias in sub.names]
+            if not sub.level:
+                if sub.module:
+                    yield sub.module, names, sub.lineno
+            else:
+                base = _package_path(path)
+                for _ in range(sub.level - 1):
+                    base = base.rsplit(".", 1)[0]
+                if sub.module:
+                    yield f"{base}.{sub.module}", names, sub.lineno
+                else:
+                    for alias in sub.names:
+                        yield f"{base}.{alias.name}", [alias.name], sub.lineno
+
+
 #: Where a package may import postprocess from, when it may at all. A package allowed to
 #: read `citations` is not thereby allowed to read the guardrails: the citation contract
 #: is a shared vocabulary, the guardrails are the answer pipeline.
@@ -177,23 +207,18 @@ POSTPROCESS_LEAVES = {"citations", "guardrail", "answer", "followups",
                       "evidence_state", "discharge_section"}
 
 POSTPROCESS_MODULES = {
-    "root": {"citations", "guardrail", "answer", "followups"},    "engine": {"citations", "answer", "evidence_state"},
+    "root": {"citations", "guardrail", "answer", "followups"},
+    "engine": {"citations", "answer", "evidence_state"},
     "presentation": {"citations", "evidence_state"},
-    "postprocess": {"citations", "guardrail", "answer", "followups",
-                    "discharge_section"},
+    "postprocess": {
+        "citations",
+        "guardrail",
+        "answer",
+        "followups",
+        "evidence_state",
+        "discharge_section",
+    },
 }
-
-
-def _agent_imports(node):
-    """Module names under services.agent that this node imports."""
-    names = []
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.ImportFrom) and sub.module:
-            if sub.module.startswith("services.agent"):
-                names.append(sub.module)
-        elif isinstance(sub, ast.Import):
-            names.extend(a.name for a in sub.names if a.name.startswith("services.agent"))
-    return names
 
 
 def _package_of(path):
@@ -202,24 +227,19 @@ def _package_of(path):
     return parts[index + 1] if index + 1 < len(parts) - 1 else "root"
 
 
-def _agent_imports(node):
-    """(module, imported names) for every import of a `services.agent` module.
+def _agent_imports(path, node):
+    """(module, imported names) for every resolved `services.agent` import.
 
-    The names travel with the module because `from services.agent.postprocess import
-    citations` imports no module path at all: the subpackage is `postprocess` and the
-    module is one of the names. Without them the check could see a package and not the
-    leaf it actually reached for.
+    Resolves both absolute and relative (`node.level > 0`) imports so relative
+    cross-layer imports cannot bypass the DAG or late-import checks. The names
+    travel with the module because `from services.agent.postprocess import
+    citations` names `citations` only in `sub.names`.
     """
-    found = []
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.ImportFrom) and sub.module:
-            if sub.module.startswith("services.agent"):
-                found.append((sub.module, [a.name for a in sub.names]))
-        elif isinstance(sub, ast.Import):
-            for alias in sub.names:
-                if alias.name.startswith("services.agent"):
-                    found.append((alias.name, []))
-    return found
+    return [
+        (module, names)
+        for module, names, _ in _iter_resolved_imports(path, node)
+        if module == "services.agent" or module.startswith("services.agent.")
+    ]
 
 
 def _targets(module, names):
@@ -250,12 +270,22 @@ def test_subpackage_import_dag_is_acyclic():
         package = _package_of(path)
         allowed = ALLOWED[package]
 
-        for module, names in _agent_imports(tree):
+        for module, names in _agent_imports(path, tree):
             target, leaves = _targets(module, names)
             if target != package and target not in allowed:
                 violations.append(
                     f"{path.relative_to(root)}: {package} imports {target} "
                     f"(charter §5 allows {' / '.join(sorted(allowed))})"
+                )
+                continue
+            if package == "root" and target == "ingress" and not (
+                module == "services.agent.ingress.contracts"
+                or module.startswith("services.agent.ingress.contracts.")
+                or (module == "services.agent.ingress" and set(names) <= {"contracts"})
+            ):
+                violations.append(
+                    f"{path.relative_to(root)}: root may import only "
+                    f"ingress.contracts from ingress/ (got {module})"
                 )
                 continue
             if target == "postprocess":
@@ -269,8 +299,8 @@ def test_subpackage_import_dag_is_acyclic():
 
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for module, _ in _agent_imports(node):
-                    late.append(f"{path.relative_to(root)}:{node.lineno} in {node.name}()")
+                for module, _ in _agent_imports(path, node):
+                    late.append(f"{path.relative_to(root)}:{node.lineno} in {node.name}() ({module})")
 
     assert violations == [], "the subpackage DAG is not one-way:\n" + "\n".join(violations)
     assert late == [], "function-local services.agent imports hide a cycle"
@@ -329,9 +359,12 @@ def _assigns(path, name):
         if isinstance(node, ast.Assign):
             if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
                 return True
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == name:
-                return True
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+        ):
+            return True
     return False
 
 
@@ -720,25 +753,13 @@ def test_every_module_binds_the_globals_it_uses():
 # a `sys.path` hack that made the duplicate importable, and therefore invisible. A rule
 # about `services/agent` alone could not see either.
 
-REPO = pathlib.Path(SERVICES).parent
 MCP_ROOT = pathlib.Path(SERVICES, "mcp")
 EVAL_ROOT = REPO / "evaluation"
 PLATFORM_ROOT = EVAL_ROOT / "platform"
 
 
-def _package_path(path):
-    """The dotted package one file lives in, named from the repository root."""
-    return ".".join(path.parent.relative_to(REPO).parts)
-
-
-def _resolved_imports(path):
-    """(absolute module, lineno, enclosing function) for every import in one file.
-
-    Relative imports are resolved, because the rules below are about packages reaching
-    each other and `from . import tools` reaches one without naming it absolutely. The
-    `_imports` helper above skips them on purpose — it only asks whether a module can
-    reach `mlops` — so this is a second walker rather than a widened one.
-    """
+def _resolved_imports_with_names(path):
+    """(absolute module, imported_names, lineno, enclosing function) for one file."""
     tree = ast.parse(path.read_text())
     spans = [(node.lineno, node.end_lineno or node.lineno, node.name)
              for node in ast.walk(tree)
@@ -748,27 +769,18 @@ def _resolved_imports(path):
         names = [name for start, end, name in spans if start <= lineno <= end]
         return names[0] if names else None
 
-    resolved = []
-    for node in ast.walk(tree):
-        modules = []
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            if not node.level:
-                # Absolute: the module is named in full and names no package to join.
-                modules = [node.module] if node.module else []
-            else:
-                base = _package_path(path)
-                for _ in range(node.level - 1):
-                    base = base.rsplit(".", 1)[0]
-                if node.module:
-                    modules = [f"{base}.{node.module}"]
-                else:
-                    # `from . import tools`: the names are the submodules it reaches.
-                    modules = [f"{base}.{alias.name}" for alias in node.names]
-        for module in modules:
-            resolved.append((module, node.lineno, enclosing(node.lineno)))
-    return resolved
+    return [
+        (module, names, lineno, enclosing(lineno))
+        for module, names, lineno in _iter_resolved_imports(path, tree)
+    ]
+
+
+def _resolved_imports(path):
+    """(absolute module, lineno, enclosing function) for every import in one file."""
+    return [
+        (module, lineno, function)
+        for module, _, lineno, function in _resolved_imports_with_names(path)
+    ]
 
 
 def _reaching(root, prefix, *, skip=()):
@@ -840,19 +852,19 @@ def test_no_shipped_module_imports_the_evaluation_harness():
     assert reaching == [], "shipped code imports the harness:\n" + "\n".join(reaching)
 
 
-#: What each package under `services/mcp` may import, keyed by subpackage; `"root"` is
-#: the modules directly in `services/mcp` (server, contracts, config, runtime).
+#: What each package under `services/mcp` may import, keyed by subpackage; `"server"` is
+#: `server.py` (separated from `"root"` so `contracts`, `config`, `runtime`, and all
+#: subpackages are provably forbidden from importing `server.py`).
 #:
 #: `docs/architecture/14-mcp_service_architecture.md` §5, transcribed. The tree is a
 #: wiring layer, two leaves and one vocabulary package: `tools` produce payloads,
 #: `dependencies` fetch them, `retrieval` holds the note vocabulary and index settings,
-#: and the top level registers the tools. A tool importing a tool, or a dependency
-#: importing a tool, is the shape that wrote the tool list down twice.
+#: and the top level registers the tools.
 #:
-#: `root` may import `tools` and nothing else below the top level, which is why the
-#: feature-source label moved into `config.py`: the health endpoint reported it, and
-#: reading it out of `dependencies.features` was an edge the charter forbids.
+#: `server` and `root` may import `tools` and nothing else below the top level, which is
+#: why the feature-source label moved into `config.py`.
 ALLOWED_MCP = {
+    "server": {"root", "tools"},
     "root": {"root", "tools"},
     "tools": {"root", "dependencies", "retrieval"},
     "dependencies": {"root"},
@@ -860,19 +872,54 @@ ALLOWED_MCP = {
     "pipelines": {"root", "retrieval"},
 }
 
+#: Ratchet allowlist for sibling imports inside `services/mcp/tools/`.
+#: `tools/__init__.py` re-exports `tools.__all__` and `tools/_validation.py` holds
+#: shared argument validation. `tools/labs.py` reads `tools/retrieval.cached_note_text`
+#: so `get_lab_trends` reuses Phase 1's note cache for `nt_probnp` without issuing a
+#: second BigQuery lookup (pinned by `test_mcp_hardening.py`). No new tool-to-tool
+#: sibling imports are permitted until note caching moves to `dependencies/`.
+MCP_TOOL_SIBLING_ALLOWLIST = frozenset({
+    ("labs.py", "retrieval"),
+})
+
 
 def _mcp_package(path):
     parts = path.relative_to(MCP_ROOT).parts
-    return "root" if len(parts) == 1 else parts[0]
+    if len(parts) == 1:
+        return "server" if parts[0] == "server.py" else "root"
+    return parts[0]
 
 
 #: The real subpackages. A root-level *module* (`config`, `runtime`, `contracts`) shares
-#: the `root` key with the server, so an edge into one has to be classified as `root`
-#: rather than as a package of its own.
+#: the `root` key, while `server.py` has its own `"server"` key so nothing may import it.
 MCP_SUBPACKAGES = frozenset(
     child.name for child in MCP_ROOT.iterdir()
     if child.is_dir() and not child.name.startswith("__")
 )
+
+
+def _mcp_target(module, names):
+    """Map an imported `services.mcp...` module path to its layer key."""
+    rest = module[len("services.mcp"):].lstrip(".")
+    head = rest.split(".")[0] if rest else ""
+    if head == "server" or (not rest and "server" in names):
+        return "server", rest
+    return (head if head in MCP_SUBPACKAGES else "root"), rest
+
+
+def _sibling_tools_imported(path, rest, names):
+    """Sibling module names referenced by an internal `services/mcp/tools/` import."""
+    if path.name == "__init__.py" or not rest.startswith("tools"):
+        return []
+    sub_parts = rest.split(".")
+    if len(sub_parts) > 1:
+        candidates = [sub_parts[1]]
+    else:
+        candidates = list(names)
+    return [
+        mod for mod in candidates
+        if mod not in {"", "_validation", path.stem}
+    ]
 
 
 def test_the_mcp_subpackages_import_only_downwards():
@@ -881,18 +928,25 @@ def test_the_mcp_subpackages_import_only_downwards():
         if "__pycache__" in str(path):
             continue
         package = _mcp_package(path)
-        for module, lineno, function in _resolved_imports(path):
+        for module, names, lineno, function in _resolved_imports_with_names(path):
             if not module.startswith("services.mcp"):
                 continue
-            rest = module[len("services.mcp"):].lstrip(".")
-            head = rest.split(".")[0] if rest else ""
-            target = head if head in MCP_SUBPACKAGES else "root"
+            target, rest = _mcp_target(module, names)
+            where = f"{path.relative_to(MCP_ROOT)}:{lineno}"
+            loc = f"{where} in {function}()" if function else where
             if target != package and target not in ALLOWED_MCP[package]:
-                where = f"{path.relative_to(MCP_ROOT)}:{lineno}"
                 violations.append(
-                    f"{where} in {function}(): {package} imports {target} "
+                    f"{loc}: {package} imports {target} "
                     f"(allowed: {' / '.join(sorted(ALLOWED_MCP[package]))})"
                 )
+                continue
+            if package == "tools" and target == "tools":
+                for sibling in _sibling_tools_imported(path, rest, names):
+                    if (path.name, sibling) not in MCP_TOOL_SIBLING_ALLOWLIST:
+                        violations.append(
+                            f"{loc}: tools/{path.name} imports sibling tool "
+                            f"tools.{sibling} (forbidden outside MCP_TOOL_SIBLING_ALLOWLIST)"
+                        )
 
     assert violations == [], "the mcp DAG is not one-way:\n" + "\n".join(violations)
 

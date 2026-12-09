@@ -1,0 +1,37 @@
+# Build context minimizer for local `docker build -f mlops/training/Dockerfile mlops`
+# (mirrors mlops/.gcloudignore for Docker/BuildKit — docker build ignores .gcloudignore).
+#
+# The image needs the package itself (data/, training/, evaluation/, serving/)
+# plus the two runtime artifacts directly under artifacts/.
+
+# Artifacts: missingness_policy.csv (mlops/data/config.py) and
+# hospital_baseline.json (mlops/training/components/_baselines.py) are direct
+# children of artifacts/, so Docker negation re-includes them while skipping
+# artifacts/feature_selection/ and artifacts/validation/ (and its self-referential symlink).
+artifacts/*
+!artifacts/missingness_policy.csv
+!artifacts/hospital_baseline.json
+notebooks/
+docs/
+
+# Tests are not needed inside the images
+training/tests/
+
+# Python / tooling cruft
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.ipynb
+**/.venv/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.DS_Store
+
+# Defensive hardening (Wave 2.3D-2 / docker:S6470)
+**/.env*
+**/.vscode/
+**/.sonarlint/
+**/*.pem
+**/*.key
+**/*credentials*.json
+**/*service-account*.json

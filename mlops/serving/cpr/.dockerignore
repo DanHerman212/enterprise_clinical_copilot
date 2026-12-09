@@ -3,3 +3,15 @@ cloudbuild.yaml
 .dockerignore
 __pycache__/
 *.pyc
+
+# Defensive hardening (Wave 2.3D-2 / docker:S6470)
+**/.env*
+**/.venv*
+**/.vscode/
+**/.sonarlint/
+**/*.pem
+**/*.key
+**/*credentials*.json
+**/*service-account*.json
+**/.DS_Store
+

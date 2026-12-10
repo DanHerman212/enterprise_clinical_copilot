@@ -139,7 +139,8 @@ def test_streamed_turn_ainvoke_fallback_suppresses_delta_on_tool_calls():
     events: list[dict] = []
     reply = asyncio.run(model_turn.streamed_turn(_ToolCallFallbackLLM(), [], events.append, immediate=True))
     assert getattr(reply, "tool_calls", None)
-    assert events == []
+    assert [e for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA] == []
+    assert events == [stages.reviewing_event(label=model_turn.LABEL_FALLBACK_RETRY)]
 
 
 def test_gateway_chat_model_caches_clients_per_profile_and_effort():

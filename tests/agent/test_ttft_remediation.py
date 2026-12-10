@@ -565,7 +565,7 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 def test_stream_first_token_timeout_hardened():
     """Stream first-token guards fail over promptly on dead sockets without clipping healthy turns."""
     assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
 
 
 def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):

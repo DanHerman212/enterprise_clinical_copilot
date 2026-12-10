@@ -431,3 +431,65 @@ def test_agent_node_recovers_from_malformed_function_call(monkeypatch):
     assert llm_unbound.unbound_calls == 2
     assert "No tools are available" in llm_unbound.unbound_messages[1][-1].content
     assert "hemiarthroplasty" in ag.final_text(state_unbound)
+
+
+def test_inner_fallback_timeout_reports_actual_source_and_not_ask_ceiling(caplog):
+    """An inner 35s/65s fallback TimeoutError must never log or return the 110s ask ceiling."""
+
+    async def _raise_fallback_timeout(*_a, **_kw):
+        raise model_gateway.ModelTimeoutError(
+            "fallback ainvoke timed out after 35.0s (budget 35s)",
+            timeout_source="fallback_ainvoke_timeout",
+            budget_seconds=35.0,
+            elapsed_seconds=35.0,
+        )
+
+    with (
+        caplog.at_level("ERROR", logger="services.agent.ingress.http"),
+        patch.object(srv, "toolbox", _fake_toolbox),
+        patch.object(srv, "ask", _raise_fallback_timeout),
+        patch.object(srv, "ASK_TIMEOUT_SECONDS", 110.0),
+    ):
+        resp_ask = _client().post("/ask", json={"question": "Why is risk high?"})
+        resp_stream = _client().post("/ask/stream", json={"question": "Why is risk high?"})
+
+    assert resp_ask.status_code == 504
+    body = resp_ask.json()
+    assert body["error"] == "timeout"
+    assert "110s" not in body["message"]
+    assert "35s" in body["message"]
+
+    assert resp_stream.status_code == 200
+    assert "event: error" in resp_stream.text
+    assert "110s" not in resp_stream.text
+    assert "35s" in resp_stream.text
+
+    error_logs = [r.message for r in caplog.records if "timed out" in r.message]
+    assert len(error_logs) == 2
+    for msg in error_logs:
+        assert "source=fallback_ainvoke_timeout" in msg
+        assert "budget=35s" in msg
+        assert "110s" not in msg
+
+
+def test_upstream_504_timeout_reports_upstream_source_and_not_ask_ceiling(caplog):
+    async def _raise_504(*_a, **_kw):
+        raise TimeoutError("ServerError: 504 DEADLINE_EXCEEDED")
+
+    with (
+        caplog.at_level("ERROR", logger="services.agent.ingress.http"),
+        patch.object(srv, "toolbox", _fake_toolbox),
+        patch.object(srv, "ask", _raise_504),
+        patch.object(srv, "ASK_TIMEOUT_SECONDS", 110.0),
+    ):
+        resp = _client().post("/ask", json={"question": "Summarize risk drivers"})
+
+    assert resp.status_code == 504
+    body = resp.json()
+    assert body["error"] == "timeout"
+    assert "110s" not in body["message"]
+    assert "504 DEADLINE_EXCEEDED" in body["message"]
+    error_logs = [r.message for r in caplog.records if "timed out" in r.message]
+    assert len(error_logs) == 1
+    assert "source=upstream_deadline_exceeded" in error_logs[0]
+    assert "110s" not in error_logs[0]

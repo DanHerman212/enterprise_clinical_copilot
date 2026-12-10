@@ -24,10 +24,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
-from starlette.testclient import TestClient  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage
+from starlette.testclient import TestClient
 
-from services.agent.ingress import http as srv  # noqa: E402
+from services.agent.ingress import http as srv
 
 #: The chip the production defect came from, verbatim.
 THE_CHIP = ("How does the abnormal discharge Red blood cells (3.47 x10^6/uL) compare to "
@@ -109,8 +109,8 @@ def test_the_declaration_is_on_the_trace_and_on_the_execution_record():
     """The artifact is the point: the trace of the failing turn could not say whether
     the declaration had arrived, so the one fact the routing turned on was unanswerable
     after the fact."""
-    from services.agent.engine import graph
     from services.agent import turn
+    from services.agent.engine import graph
 
     meta = graph._trace_metadata(90000015, None, None, None, "follow_up")
     assert meta["intent"] == "follow_up"

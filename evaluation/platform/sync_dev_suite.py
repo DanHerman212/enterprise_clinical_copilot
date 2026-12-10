@@ -28,7 +28,7 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.dev_suite import (  # noqa: E402
+from evaluation.platform.dev_suite import (
     DEV_SUITE_PATH,
     TRAJECTORIES,
     item_payload,
@@ -48,7 +48,7 @@ EXPECTED_ITEMS = 40
 
 
 def _manifest_provider():
-    from evaluation.platform.fixtures import manifest_from_bigquery  # noqa: PLC0415
+    from evaluation.platform.fixtures import manifest_from_bigquery
 
     return manifest_from_bigquery
 
@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.verify:
-        from langfuse import Langfuse  # noqa: PLC0415
+        from langfuse import Langfuse
 
         ids = existing_item_ids(Langfuse(), args.dataset)
         print(f"{args.dataset}: {len(ids)} item(s)")
@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     # that no longer matches the file, or any recorded defect. Gated on `--commit` so the
     # dry run above stays a read-only preview of what would be written.
     if args.commit:
-        from evaluation.platform.dataset_audit import audit_guard  # noqa: PLC0415
+        from evaluation.platform.dataset_audit import audit_guard
 
         audit_guard("dev")
 
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
               f"(rubric {RUBRIC_VERSION}) — pass --commit to write")
         return 0
 
-    from langfuse import Langfuse  # noqa: PLC0415
+    from langfuse import Langfuse
 
     client = Langfuse()
     client.create_dataset(

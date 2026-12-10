@@ -123,7 +123,7 @@ deploy() { # service image port cpu memory extra_env extra_secrets
   # The port is stated rather than left to Cloud Run's default of 8080: a
   # service is only healthy if something is listening where Cloud Run looks, so
   # getting this wrong reports a working container as unhealthy.
-  [ -n "$port" ] && args+=(--port "$port")
+  [[ -n "$port" ]] && args+=(--port "$port")
   gcloud "${args[@]}" 2>&1 | tail -3
 }
 

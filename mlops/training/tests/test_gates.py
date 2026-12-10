@@ -16,7 +16,6 @@ declares no such parameter.
 
 import warnings
 
-import joblib
 import numpy as np
 import pandas as pd
 import pytest
@@ -25,10 +24,10 @@ from xgboost import XGBClassifier
 
 warnings.filterwarnings("ignore")
 
+from mlops.training.components._artifact_integrity import dump as dump_model
+from mlops.training.components._artifact_integrity import load as load_model
 from mlops.training.components.benchmark_gate import run_benchmark_gate
 from mlops.training.components.evaluate_test import run_evaluate_test
-from mlops.training.components._artifact_integrity import dump as dump_model, load as load_model
-
 
 # ---------------------------------------------------------------------------
 # benchmark_gate

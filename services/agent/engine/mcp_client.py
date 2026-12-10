@@ -4,22 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import os
-from pathlib import Path
 import random
 import re
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
 import weakref
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
 
-from google.genai import types
 import httpx2
+from google.genai import types
 from langchain_core.tools import BaseTool
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -27,19 +28,19 @@ from mcp.client.streamable_http import streamable_http_client
 
 from services.agent.engine import tool_executor
 from services.agent.engine.tool_executor import (
+    _DELIMITER_RE,
     MAX_PASSAGE_CHARS,
     MAX_TOOL_CALLS_PER_TURN,
     ONCE_PER_TURN,
     PER_TOOL_CALL_LIMIT,
     RecordedToolCall,
-    _DELIMITER_RE,
-    _MCPTool,
     _call_key,
     _canonical_analyte,
     _escape_delimiter,
     _execute_tool_calls,
     _is_binary_feature,
     _is_number,
+    _MCPTool,
     _passage_total,
     _presented_call,
     _presented_factor,
@@ -478,6 +479,148 @@ async def close_http_pools() -> None:
 _ORIGINAL_MCP_TOOLBOX = MCPToolbox
 
 
+async def _close_stack_quietly(stack: contextlib.AsyncExitStack) -> None:
+    """Close an AsyncExitStack, ignoring taskgroup teardown errors."""
+    try:
+        await stack.aclose()
+    except BaseException as exc:  # noqa: BLE001 — ignore taskgroup teardown errors
+        logger.debug("Ignoring MCP exit-stack teardown error: %s", exc)
+
+
+async def _open_http_session(
+    stack: contextlib.AsyncExitStack, base: str, client: Any
+) -> ClientSession:
+    """Open and initialize a streamable HTTP MCP session on `stack`."""
+    read, write = await stack.enter_async_context(
+        streamable_http_client(f"{base}/mcp", http_client=client, terminate_on_close=False)
+    )
+    session = await stack.enter_async_context(ClientSession(read, write))
+    await session.initialize()
+    return session
+
+
+def _can_pool_http_session(pooled_client: httpx2.AsyncClient | None) -> bool:
+    """True when pooling is active and tests have not patched transport/session seams."""
+    return (
+        pooled_client is not None
+        and streamable_http_client is _ORIGINAL_STREAMABLE_HTTP_CLIENT
+        and ClientSession is _ORIGINAL_CLIENT_SESSION
+        and MCPToolbox is _ORIGINAL_MCP_TOOLBOX
+    )
+
+
+async def _create_pooled_session_entry(
+    base: str, client: httpx2.AsyncClient
+) -> tuple[contextlib.AsyncExitStack, ClientSession]:
+    """Open a fresh AsyncExitStack + ClientSession pair, closing cleanly on failure."""
+    stack = contextlib.AsyncExitStack()
+    await stack.__aenter__()
+    try:
+        session = await _open_http_session(stack, base, client)
+    except BaseException:
+        await _close_stack_quietly(stack)
+        raise
+    return stack, session
+
+
+async def _get_or_create_pooled_session(
+    loop: asyncio.AbstractEventLoop,
+    lock: asyncio.Lock,
+    base: str,
+    client: httpx2.AsyncClient,
+) -> ClientSession:
+    """Return the active pooled session for `(loop, base)` or initialize one."""
+    async with lock:
+        per_base = _POOLED_SESSIONS.get(loop)
+        if per_base is not None and base in per_base:
+            return per_base[base][1]
+        stack, session = await _create_pooled_session_entry(base, client)
+        _POOLED_SESSIONS.setdefault(loop, {})[base] = (stack, session)
+        return session
+
+
+async def _reconnect_pooled_session(
+    loop: asyncio.AbstractEventLoop,
+    lock: asyncio.Lock,
+    base: str,
+    client: httpx2.AsyncClient,
+) -> ClientSession:
+    """Replace a dropped pooled session with a newly authenticated session."""
+    async with lock:
+        per_base = _POOLED_SESSIONS.get(loop)
+        old_entry = per_base.pop(base, None) if per_base is not None else None
+        if old_entry is not None:
+            await _close_stack_quietly(old_entry[0])
+        fresh_token = await asyncio.to_thread(_cached_id_token, base)
+        client.headers["Authorization"] = f"Bearer {fresh_token}"
+        stack, session = await _create_pooled_session_entry(base, client)
+        _POOLED_SESSIONS.setdefault(loop, {})[base] = (stack, session)
+        return session
+
+
+async def _reconnect_single_use_session(
+    stack_ref: list[contextlib.AsyncExitStack],
+    base: str,
+    pooled_client: httpx2.AsyncClient,
+) -> ClientSession:
+    """Reconnect an unpooled persistent-client session with a fresh ID token."""
+    await stack_ref[0].aclose()
+    fresh_token = await asyncio.to_thread(_cached_id_token, base)
+    pooled_client.headers["Authorization"] = f"Bearer {fresh_token}"
+    new_stack = contextlib.AsyncExitStack()
+    await new_stack.__aenter__()
+    stack_ref[0] = new_stack
+    return await _open_http_session(new_stack, base, pooled_client)
+
+
+@contextlib.asynccontextmanager
+async def _unpooled_client_session(base: str, pooled_client: httpx2.AsyncClient):
+    """Run one turn on a shared HTTP client without pooling the MCP session itself."""
+    finished = False
+    active_stack = contextlib.AsyncExitStack()
+    await active_stack.__aenter__()
+    stack_ref = [active_stack]
+    try:
+        session = await _open_http_session(stack_ref[0], base, pooled_client)
+        reconnect = functools.partial(
+            _reconnect_single_use_session, stack_ref, base, pooled_client
+        )
+        box = await MCPToolbox(session, _reconnect=reconnect, _cache_key=base).load()
+        yield box
+        finished = True
+    finally:
+        try:
+            await stack_ref[0].aclose()
+        except BaseExceptionGroup as group:
+            if not finished:
+                raise
+            logger.warning("MCP session teardown suppressed (%s)", type(group).__name__)
+
+
+@contextlib.asynccontextmanager
+async def _ephemeral_http_session(base: str, token: str):
+    """Run one turn over an ephemeral AsyncClient and discard post-turn teardown groups."""
+    finished = False
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with (
+            httpx2.AsyncClient(headers=headers, timeout=110) as http_client,
+            streamable_http_client(f"{base}/mcp", http_client=http_client) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            box = await MCPToolbox(session).load()
+            yield box
+            finished = True
+    except BaseExceptionGroup as group:
+        if not finished:
+            raise
+        logger.warning(
+            "MCP session teardown failed after turn completed (%s); discarding error",
+            type(group).__name__,
+        )
+
+
 @contextlib.asynccontextmanager
 async def http_toolbox(url: str | None = None):
     """Connect to the deployed MCP server over authenticated streamable HTTP."""
@@ -487,131 +630,24 @@ async def http_toolbox(url: str | None = None):
 
     token = await asyncio.to_thread(_cached_id_token, base)
     pooled_client = _pooled_http_client(token)
-    can_pool_session = (
-        pooled_client is not None
-        and streamable_http_client is _ORIGINAL_STREAMABLE_HTTP_CLIENT
-        and ClientSession is _ORIGINAL_CLIENT_SESSION
-        and MCPToolbox is _ORIGINAL_MCP_TOOLBOX
-    )
-
-    async def _open_session(stack: contextlib.AsyncExitStack, client: Any) -> ClientSession:
-        read, write = await stack.enter_async_context(
-            streamable_http_client(f"{base}/mcp", http_client=client, terminate_on_close=False)
-        )
-        session = await stack.enter_async_context(ClientSession(read, write))
-        await session.initialize()
-        return session
-
-    if can_pool_session:
+    if _can_pool_http_session(pooled_client) and pooled_client is not None:
         loop = asyncio.get_running_loop()
         lock = _session_lock_for_loop(loop)
-
-        async def _get_or_create_session() -> ClientSession:
-            async with lock:
-                per_base = _POOLED_SESSIONS.get(loop)
-                if per_base is not None and base in per_base:
-                    return per_base[base][1]
-                stack = contextlib.AsyncExitStack()
-                await stack.__aenter__()
-                try:
-                    session = await _open_session(stack, pooled_client)
-                except BaseException:
-                    try:
-                        await stack.aclose()
-                    except BaseException:  # noqa: BLE001
-                        pass
-                    raise
-                if loop not in _POOLED_SESSIONS:
-                    _POOLED_SESSIONS[loop] = {}
-                _POOLED_SESSIONS[loop][base] = (stack, session)
-                return session
-
-        async def _reconnect_pooled() -> ClientSession:
-            async with lock:
-                per_base = _POOLED_SESSIONS.get(loop)
-                old_entry = per_base.pop(base, None) if per_base is not None else None
-                if old_entry is not None:
-                    try:
-                        await old_entry[0].aclose()
-                    except BaseException:  # noqa: BLE001
-                        pass
-                fresh_token = await asyncio.to_thread(_cached_id_token, base)
-                pooled_client.headers["Authorization"] = f"Bearer {fresh_token}"
-                stack = contextlib.AsyncExitStack()
-                await stack.__aenter__()
-                try:
-                    session = await _open_session(stack, pooled_client)
-                except BaseException:
-                    try:
-                        await stack.aclose()
-                    except BaseException:  # noqa: BLE001
-                        pass
-                    raise
-                if loop not in _POOLED_SESSIONS:
-                    _POOLED_SESSIONS[loop] = {}
-                _POOLED_SESSIONS[loop][base] = (stack, session)
-                return session
-
-        session = await _get_or_create_session()
-        box = await MCPToolbox(
-            session, _reconnect=_reconnect_pooled, _cache_key=base
-        ).load()
+        session = await _get_or_create_pooled_session(loop, lock, base, pooled_client)
+        reconnect = functools.partial(
+            _reconnect_pooled_session, loop, lock, base, pooled_client
+        )
+        box = await MCPToolbox(session, _reconnect=reconnect, _cache_key=base).load()
         yield box
         return
 
-    finished = False
-    try:
-        if pooled_client is not None:
-            active_stack = contextlib.AsyncExitStack()
-            await active_stack.__aenter__()
-            try:
-                session = await _open_session(active_stack, pooled_client)
+    if pooled_client is not None:
+        async with _unpooled_client_session(base, pooled_client) as box:
+            yield box
+        return
 
-                async def _reconnect() -> ClientSession:
-                    nonlocal active_stack
-                    await active_stack.aclose()
-                    fresh_token = await asyncio.to_thread(_cached_id_token, base)
-                    pooled_client.headers["Authorization"] = f"Bearer {fresh_token}"
-                    active_stack = contextlib.AsyncExitStack()
-                    await active_stack.__aenter__()
-                    return await _open_session(active_stack, pooled_client)
-
-                box = await MCPToolbox(
-                    session, _reconnect=_reconnect, _cache_key=base
-                ).load()
-                try:
-                    yield box
-                except BaseException:
-                    raise
-                else:
-                    finished = True
-            finally:
-                try:
-                    await active_stack.aclose()
-                except BaseExceptionGroup as group:
-                    if not finished:
-                        raise
-                    logger.warning("MCP session teardown suppressed (%s)", type(group).__name__)
-        else:
-            headers = {"Authorization": f"Bearer {token}"}
-            async with httpx2.AsyncClient(headers=headers, timeout=110) as http_client:
-                async with streamable_http_client(f"{base}/mcp", http_client=http_client) as (read, write):
-                    async with ClientSession(read, write) as session:
-                        await session.initialize()
-                        box = await MCPToolbox(session).load()
-                        try:
-                            yield box
-                        except BaseException:
-                            raise
-                        else:
-                            finished = True
-    except BaseExceptionGroup as group:
-        if not finished:
-            raise
-        logger.warning(
-            "MCP session teardown failed after turn completed (%s); discarding error",
-            type(group).__name__,
-        )
+    async with _ephemeral_http_session(base, token) as box:
+        yield box
 
 
 @contextlib.asynccontextmanager

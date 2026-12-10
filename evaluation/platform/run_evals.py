@@ -17,7 +17,7 @@ import os
 import re
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +32,8 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.evaluators import gate_verdict  # noqa: E402
-from evaluation.platform.schemas import MIN_PASS_RATE  # noqa: E402
-from services.mcp.config import JUDGE_MODEL  # noqa: E402
+from evaluation.platform.evaluators import gate_verdict
+from evaluation.platform.schemas import MIN_PASS_RATE
 
 #: Hardcoded targets (spec §5). Deliberately not a parameter.
 #:
@@ -249,11 +248,11 @@ def served_revision(api_url: str, *, timeout: float = 30.0,
     """
     base = api_url.rstrip("/")
     url = f"{base}/health"
-    import httpx  # noqa: PLC0415 — the same stack `http_ask` uses for /ask
+    import httpx
 
     try:
         if token is None:
-            from evaluation.platform.http_auth import identity_token  # noqa: PLC0415
+            from evaluation.platform.http_auth import identity_token
 
             token = identity_token(base)
         with httpx.Client(timeout=timeout) as client:
@@ -289,8 +288,8 @@ def run(datasets: tuple[str, ...], *, run_name: str,
 
     from langfuse import Langfuse
 
-    from evaluation.platform import evaluators as ev
     from evaluation.platform import diagnostics
+    from evaluation.platform import evaluators as ev
     from evaluation.platform.experiment import (
         record_run_scores,
         retry_unscored,
@@ -465,9 +464,8 @@ def _record_costs(client: Any, outcomes: list[Any], *,
     verdict — `gate_verdict` never reads a price — and an item that could not be priced is
     counted `unattributed` rather than costed at zero.
     """
-    from evaluation.platform import diagnostics
+    from evaluation.platform import diagnostics, trace_export
     from evaluation.platform import evaluators as ev
-    from evaluation.platform import trace_export
 
     agent_total = 0.0
     agent_priced: list[float] = []
@@ -740,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
               flush=True)
         return 2
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     generated = (f"phase04-gate1-canary-{stamp}" if scenarios
                  and tuple(scenarios) == CANARY_SCENARIOS else f"pilot-verify-{stamp}")
     # A caller-supplied name is for a run that has to be findable later — "baseline" and

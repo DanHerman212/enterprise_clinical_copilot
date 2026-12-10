@@ -7,28 +7,35 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from services.agent.routing import admission_context, encounter, routing
-from services.agent.postprocess import citations, followups
 from services.agent.engine import model as model_turn
-from services.agent.telemetry import observability, stages
-from services.agent.presentation.a2ui import compose_presentation
+from services.agent.engine.graph import (
+    ask,  # noqa: F401 — re-exported for ingress
+    command_trace_output,
+    final_message,
+    final_text,
+    turn_scope,
+)
+from services.agent.engine.graph import (
+    ask as _REAL_ASK,
+)
+from services.agent.engine.mcp_client import (
+    MCP_TRANSPORT,
+    MCP_URL,  # noqa: F401 — re-exported for ingress
+    close_http_pools,
+    toolbox,  # noqa: F401 — re-exported for ingress
+)
+from services.agent.engine.model import finish_reason
 from services.agent.ingress.contracts import (
     RE_DERIVABLE_TOOLS,
     AgentResponseError,
     is_served,
     validate_agent_success,
 )
-from services.agent.engine.graph import (
-    ask as _REAL_ASK,
-    ask,
-    command_trace_output,
-    final_message,
-    final_text,
-    turn_scope,
-)
+from services.agent.postprocess import citations, followups
 from services.agent.postprocess.guardrail import guard_answer
-from services.agent.engine.mcp_client import MCP_TRANSPORT, MCP_URL, close_http_pools, toolbox
-from services.agent.engine.model import finish_reason
+from services.agent.presentation.a2ui import compose_presentation
+from services.agent.routing import admission_context, encounter, routing
+from services.agent.telemetry import observability, stages
 
 logger = logging.getLogger(__name__)
 chain = observability
@@ -416,13 +423,13 @@ async def run_chain(
     parsed: dict,
     on_event=None,
     *,
-    ask,
-    toolbox,
+    ask_fn,
+    toolbox_fn,
     deadline: float,
 ) -> dict:
     """Run the graph under the wall-clock deadline, inside one MCP session."""
     forwarded_event = on_event
-    if ask is _REAL_ASK and on_event is not None:
+    if ask_fn is _REAL_ASK and on_event is not None:
         stages.emit(on_event, stages.planning_event(parsed.get("kind")))
         suppressed_initial_planning = False
 
@@ -436,7 +443,7 @@ async def run_chain(
         forwarded_event = _dedup_planning
 
     async with asyncio.timeout(deadline):
-        async with toolbox() as box:
+        async with toolbox_fn() as box:
             observability.set_run_tag(parsed.get("run_tag"))
             context = ""
             context_task: asyncio.Task[tuple[str, Any]] | None = None
@@ -444,7 +451,7 @@ async def run_chain(
             if parsed["kind"] == "literature":
                 encounter.set_current(None)
             elif (
-                ask is _REAL_ASK
+                ask_fn is _REAL_ASK
                 and routing.is_command(parsed.get("kind"))
                 and parsed.get("hadm_id") is not None
                 and not turns
@@ -470,7 +477,7 @@ async def run_chain(
                 options["context_task"] = context_task
 
             try:
-                state = await ask(box, parsed["question"], **options)
+                state = await ask_fn(box, parsed["question"], **options)
             finally:
                 if context_task is not None and not context_task.done():
                     context_task.cancel()

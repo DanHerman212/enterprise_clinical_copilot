@@ -28,10 +28,10 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from google.cloud import bigquery  # noqa: E402
+from google.cloud import bigquery
 
-from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
+from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE
+from services.mcp.tools import (
     discharge_medications,
     get_admission_profile,
     get_lab_trends,
@@ -44,7 +44,7 @@ OUT = REPO / "evaluation" / "selection_slice_fact_sheet.md"
 
 #: A machine-readable dump of the same facts, written outside the repository so that the
 #: dataset author works from exactly the numbers printed in the sheet and nothing else.
-AUTHORING_DUMP = Path("/tmp/selection_slice_facts_v2.json")
+AUTHORING_DUMP = Path.home() / ".cache" / "ecc" / "selection_slice_facts_v2.json"
 
 #: The seven records Sprint 04c builds `ecc-model-selection-slice-v2` on, with the reason
 #: each was picked. Every one is disjoint from the Dev suite (7 records), the Holdout suite
@@ -304,6 +304,7 @@ def main() -> int:
     rows = _rows(tuple(SELECTION))
     facts = asyncio.run(_async_facts())
     OUT.write_text(render(inventory, rows, facts), encoding="utf-8")
+    AUTHORING_DUMP.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     AUTHORING_DUMP.write_text(
         json.dumps({"selection": {str(k): v for k, v in SELECTION.items()},
                     "facts": {str(k): v for k, v in facts.items()}},

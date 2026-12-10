@@ -1,7 +1,7 @@
 """Runtime contracts for MCP tool results."""
 
 from math import isfinite
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 
 class ToolError(TypedDict, total=False):
@@ -102,12 +102,12 @@ def tool_error(
     return payload
 
 
-def _validate_error(payload: dict[str, Any]) -> dict[str, Any]:
+def _validate_error(payload: dict[str, Any]) -> ToolError:
     if not isinstance(payload.get("error"), str) or not isinstance(
         payload.get("message"), str
     ):
         raise ToolContractError("Tool error payload is malformed.")
-    return payload
+    return cast(ToolError, payload)
 
 
 def _number(value: Any) -> bool:
@@ -145,7 +145,7 @@ def validate_prediction_result(payload: Any) -> PredictionResult | ToolError:
             factor.get("direction"), str
         ):
             raise ToolContractError("Prediction factor is malformed.")
-    return payload
+    return cast(PredictionResult, payload)
 
 
 def validate_retrieval_result(payload: Any) -> RetrievalResult | ToolError:
@@ -175,7 +175,7 @@ def validate_retrieval_result(payload: Any) -> RetrievalResult | ToolError:
             continue
         if not _number(passage.get("score")):
             raise ToolContractError("Retrieval passage is malformed.")
-    return payload
+    return cast(RetrievalResult, payload)
 
 
 def validate_literature_result(payload: Any) -> LiteratureResult | ToolError:
@@ -204,7 +204,7 @@ def validate_literature_result(payload: Any) -> LiteratureResult | ToolError:
             raise ToolContractError("Literature article has a malformed journal_abbrev.")
     if "degraded" in payload and not isinstance(payload["degraded"], bool):
         raise ToolContractError("Literature degraded flag is invalid.")
-    return payload
+    return cast(LiteratureResult, payload)
 
 
 class LabTrendPoint(TypedDict):
@@ -242,6 +242,37 @@ class LabTrendResult(TypedDict):
 _LAB_FLAGS = frozenset({"normal", "low", "high", "critical_low", "critical_high"})
 
 
+def _validate_lab_point(point: Any) -> None:
+    if not isinstance(point, dict):
+        raise ToolContractError("Lab-trend point is not an object.")
+    if not _number(point.get("day")) or not _number(point.get("value")):
+        raise ToolContractError("Lab-trend point is not numeric.")
+    if point.get("flag") not in _LAB_FLAGS:
+        raise ToolContractError(
+            f"Lab-trend flag {point.get('flag')!r} is not one this contract defines."
+        )
+
+
+def _validate_lab_series(series: Any) -> None:
+    if not isinstance(series, dict):
+        raise ToolContractError("Lab-trend series is not an object.")
+    for field in ("key", "label", "unit"):
+        if not isinstance(series.get(field), str) or not series[field]:
+            raise ToolContractError(f"Lab-trend series {field} is invalid.")
+    if any(not _number(series.get(field))
+           for field in ("reference_low", "reference_high")):
+        raise ToolContractError("Lab-trend reference interval is invalid.")
+    if not isinstance(series.get("decimals"), int) or isinstance(series["decimals"], bool):
+        raise ToolContractError("Lab-trend decimals is invalid.")
+    if not isinstance(series.get("anchored"), list):
+        raise ToolContractError("Lab-trend `anchored` is not a list.")
+    points = series.get("series")
+    if not isinstance(points, list) or not points:
+        raise ToolContractError("Lab-trend series carries no points.")
+    for point in points:
+        _validate_lab_point(point)
+
+
 def validate_lab_trend_result(payload: Any) -> LabTrendResult | ToolError:
     if not isinstance(payload, dict):
         raise ToolContractError("Lab-trend payload is not an object.")
@@ -262,31 +293,8 @@ def validate_lab_trend_result(payload: Any) -> LabTrendResult | ToolError:
     if payload["returned"] != len(trends):
         raise ToolContractError("Lab-trend count does not match the series returned.")
     for series in trends:
-        if not isinstance(series, dict):
-            raise ToolContractError("Lab-trend series is not an object.")
-        for field in ("key", "label", "unit"):
-            if not isinstance(series.get(field), str) or not series[field]:
-                raise ToolContractError(f"Lab-trend series {field} is invalid.")
-        if any(not _number(series.get(field))
-               for field in ("reference_low", "reference_high")):
-            raise ToolContractError("Lab-trend reference interval is invalid.")
-        if not isinstance(series.get("decimals"), int) or isinstance(series["decimals"], bool):
-            raise ToolContractError("Lab-trend decimals is invalid.")
-        if not isinstance(series.get("anchored"), list):
-            raise ToolContractError("Lab-trend `anchored` is not a list.")
-        points = series.get("series")
-        if not isinstance(points, list) or not points:
-            raise ToolContractError("Lab-trend series carries no points.")
-        for point in points:
-            if not isinstance(point, dict):
-                raise ToolContractError("Lab-trend point is not an object.")
-            if not _number(point.get("day")) or not _number(point.get("value")):
-                raise ToolContractError("Lab-trend point is not numeric.")
-            if point.get("flag") not in _LAB_FLAGS:
-                raise ToolContractError(
-                    f"Lab-trend flag {point.get('flag')!r} is not one this contract defines."
-                )
-    return payload
+        _validate_lab_series(series)
+    return cast(LabTrendResult, payload)
 
 
 def validate_admission_profile_result(
@@ -309,7 +317,7 @@ def validate_admission_profile_result(
             raise ToolContractError("Admission-profile value is not a string.")
     if not isinstance(payload["feature_source"], str) or not payload["feature_source"]:
         raise ToolContractError("Admission-profile feature_source is invalid.")
-    return payload
+    return cast(AdmissionProfileResult, payload)
 
 
 TOOL_CONTRACTS = {

@@ -14,7 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from evaluation.platform.trace_export import export_item, export_turn, trace_ids_for_turns
+from evaluation.platform.trace_export import (
+    export_item,
+    export_turn,
+    trace_ids_for_turns,
+)
 
 TURN_ONE = "a" * 32
 TURN_TWO = "b" * 32

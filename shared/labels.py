@@ -473,6 +473,43 @@ def pill_journal_label(name: object, abbreviation: object = "") -> str:
     return title_case(chosen) if chosen else "PubMed"
 
 
+def _labels_from_evidence_state(evidence_state: Any, out: dict[str, str]) -> None:
+    items = getattr(evidence_state, "items", None)
+    if isinstance(items, Mapping):
+        for ref_id, item in items.items():
+            sec = getattr(item, "section", None)
+            if sec:
+                out[str(ref_id)] = pill_section_label(sec)
+    literature = getattr(evidence_state, "literature", None)
+    if isinstance(literature, Mapping):
+        for pmid, item in literature.items():
+            meta = getattr(item, "metadata", None) or {}
+            out[str(pmid)] = pill_journal_label(
+                meta.get("journal"), meta.get("journal_abbrev"),
+            )
+
+
+def _labels_from_tool_response(
+    response: Mapping[str, Any], out: dict[str, str]
+) -> None:
+    for passage in response.get("passages") or ():
+        if not isinstance(passage, Mapping):
+            continue
+        cite = passage.get("cite")
+        sec = passage.get("section")
+        if isinstance(cite, int) and not isinstance(cite, bool) and sec:
+            out.setdefault(str(cite), pill_section_label(sec))
+    for article in response.get("articles") or ():
+        if not isinstance(article, Mapping):
+            continue
+        pmid = str(article.get("pmid") or "").strip()
+        if pmid:
+            out.setdefault(
+                pmid,
+                pill_journal_label(article.get("journal"), article.get("journal_abbrev")),
+            )
+
+
 def cite_labels_from(
     evidence_state: Any = None,
     tool_calls: Sequence[Mapping[str, Any]] | None = None,
@@ -480,40 +517,12 @@ def cite_labels_from(
     """Map current citation indices (`'1'`, `'2'`) and PMIDs to inline pill labels."""
     out: dict[str, str] = {}
     if evidence_state is not None:
-        items = getattr(evidence_state, "items", None)
-        if isinstance(items, Mapping):
-            for ref_id, item in items.items():
-                sec = getattr(item, "section", None)
-                if sec:
-                    out[str(ref_id)] = pill_section_label(sec)
-        literature = getattr(evidence_state, "literature", None)
-        if isinstance(literature, Mapping):
-            for pmid, item in literature.items():
-                meta = getattr(item, "metadata", None) or {}
-                out[str(pmid)] = pill_journal_label(
-                    meta.get("journal"), meta.get("journal_abbrev"),
-                )
+        _labels_from_evidence_state(evidence_state, out)
     for call in tool_calls or ():
         if not isinstance(call, Mapping):
             continue
         response = call.get("response")
-        if not isinstance(response, Mapping):
-            continue
-        for passage in response.get("passages") or ():
-            if not isinstance(passage, Mapping):
-                continue
-            cite = passage.get("cite")
-            sec = passage.get("section")
-            if isinstance(cite, int) and not isinstance(cite, bool) and sec:
-                out.setdefault(str(cite), pill_section_label(sec))
-        for article in response.get("articles") or ():
-            if not isinstance(article, Mapping):
-                continue
-            pmid = str(article.get("pmid") or "").strip()
-            if pmid:
-                out.setdefault(
-                    pmid,
-                    pill_journal_label(article.get("journal"), article.get("journal_abbrev")),
-                )
+        if isinstance(response, Mapping):
+            _labels_from_tool_response(response, out)
     return out
 

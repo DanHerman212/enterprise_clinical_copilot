@@ -12,18 +12,15 @@ Two rules from the spec are enforced here rather than trusted to a model:
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable
 
 from langfuse import Evaluation
 
-from evaluation.platform import diagnostics
-from evaluation.platform import pricing
+from evaluation.platform import diagnostics, pricing
 from evaluation.platform.judge_call import turn_questions
 from evaluation.platform.schemas import (
     DIMENSIONS,
     MIN_PASS_RATE,
-    PASS_DIMENSIONS,
     pass_dimensions_for,
 )
 from services.agent.postprocess.citations import MARKER_PATTERN
@@ -106,7 +103,7 @@ def _channel_key(output: object) -> str | None:
         lookup = record.get
     else:
         record = output
-        lookup = lambda name: getattr(record, name, None)  # noqa: E731
+        lookup = lambda name: getattr(record, name, None)
     value = lookup("langfuse_trace_id")
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -966,9 +963,12 @@ def _citation_marker_failures(marker: str, output: dict[str, Any]) -> list[str]:
                 this_turn[number] = entry
                 published[number] = entry
 
-        def _resolve(number: int) -> dict[str, Any] | None:
+        def _resolve(
+            number: int,
+            _this_turn: dict[int, dict[str, Any]] = this_turn,
+        ) -> dict[str, Any] | None:
             """This turn's unit for the number, else whatever an earlier turn published."""
-            return this_turn.get(number) or published.get(number)
+            return _this_turn.get(number) or published.get(number)
 
         for body in _INLINE_MARKER.findall(answer):
             numbers = _numeric_markers(body)

@@ -25,11 +25,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.agent.presentation.a2ui import (  # noqa: E402
+from services.agent.presentation.a2ui import (
     _PILL_SECTION_LABELS,
     _SECTION_LABELS,
 )
-from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
+from services.mcp.retrieval.sections import KNOWN_HEADINGS
 
 
 def test_every_canonical_section_has_a_reference_list_label():

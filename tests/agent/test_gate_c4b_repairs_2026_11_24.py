@@ -11,10 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from services.agent.engine import graph
-from services.agent.engine import prompts
+from services.agent.engine import graph, prompts
 from services.agent.engine.deterministic import (
-    _has_discharge_section,
     _panel_has_abnormal,
     _panel_has_critical,
     _split_regimen_detail,
@@ -23,8 +21,7 @@ from services.agent.engine.deterministic import (
 )
 from services.agent.engine.mcp_client import _presented_factor
 from services.agent.postprocess.guardrail import normalise_factor_values
-from services.agent.routing import admission_context
-from services.agent.routing import routing
+from services.agent.routing import admission_context, routing
 
 # ------------------------------------------------------------------ 1. the regimen cell
 
@@ -176,6 +173,7 @@ def test_parse_medications_accepts_digit_word_duration_equivalence_and_catches_s
 
 def test_meds_command_surfaces_duration_guardrail_flag():
     from unittest.mock import patch
+
     from services.agent.engine import deterministic
 
     note = "DISCHARGE INSTRUCTIONS: Percocet 5/325 mg q.6h. p.r.n., Ativan 0.25 mg b.i.d. for two weeks."

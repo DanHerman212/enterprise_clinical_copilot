@@ -7,17 +7,17 @@ discharge disposition AND the follow-up plan, matched a section needle, and the
 resolver replaced the model's citation with a chunk that answered half the question.
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-import pytest  # noqa: E402
+import pytest
 
+from services.agent.postprocess import citations
 from services.agent.presentation import a2ui
-from services.agent.postprocess import citations  # noqa: E402
 
 
 @pytest.mark.parametrize("question,expected", [

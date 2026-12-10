@@ -19,6 +19,7 @@ from google.cloud import bigquery
 from kfp import dsl
 
 from mlops.data import encoding
+
 from ._image import TRAINING_IMAGE, component
 
 # ECC-63: identifiers (table ref, column names) cannot be bound as query

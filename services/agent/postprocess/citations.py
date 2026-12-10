@@ -71,12 +71,14 @@ MARKER_CLOSE = r"\]"
 MARKER_OPEN_OPTIONAL = r"\^?\["
 
 _CARETLESS_PMID_RE = re.compile(
-    r"(?<!\^)\[\s*PMID\s*:?\s*\d+(?:\s*[,;]\s*(?:PMID\s*:?\s*)?\d+)*\s*\]",
+    r"(?<!\^)\[\s*+PMID\s*+(?::\s*+)?\d++"
+    r"(?:\s*+[,;]\s*+(?:PMID\s*+(?::\s*+)?)?\d++)*+\s*+\]",
     re.IGNORECASE,
 )
 
 _CARETLESS_NUMERIC_RE = re.compile(
-    r"(?P<gap>[ \t]*[,;]?[ \t]*)\[\s*(?P<body>\d+(?:\s*,\s*\d+)*)\s*\]"
+    r"(?P<gap>[ \t]{0,16}(?:[,;][ \t]{0,16})?)"
+    r"\[\s{0,8}(?P<body>\d{1,12}(?:\s{0,8},\s{0,8}\d{1,12}){0,64})\s{0,8}\]"
 )
 
 
@@ -131,7 +133,7 @@ def _expand_citations(inner: str) -> list[int]:
     return [int(x.strip()) for x in inner.split(",") if x.strip()]
 
 
-_CLUSTER_GAP_RE = re.compile(r"[ \t]*[,;]?[ \t]*")
+_CLUSTER_GAP_RE = re.compile(r"\A[ \t]*+(?:[,;][ \t]*+)?+\Z")
 
 
 def _renumber_citations(answer: str) -> tuple[str, dict[int, int]]:
@@ -203,7 +205,9 @@ def normalise_grouped_pmid_markers(answer: str) -> str:
     return _GROUPED_PMID_RE.sub(_split, answer)
 
 
-_SINGLE_PMID_BODY_RE = re.compile(r"\s*PMID\s*:?\s*(\d+)\s*", re.IGNORECASE)
+_SINGLE_PMID_BODY_RE = re.compile(
+    r"\A\s*+PMID\s*+(?::\s*+)?+(\d++)\s*+\Z", re.IGNORECASE
+)
 
 
 def rewrite_pmid_markers(answer: str, pmid_to_number: Mapping[str, int]) -> str:
@@ -395,7 +399,7 @@ def _tidy_removed_markers(answer: str) -> str:
     if not answer:
         return answer
     cleaned = re.sub(r"[ \t]{2,}", " ", answer)
-    cleaned = re.sub(r"[ \t]+([.,;:])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]([.,;:])", r"\1", cleaned)
     for _ in range(3):
         collapsed = re.sub(r"([,;:])\s*(?=[.,;:])", "", cleaned)
         if collapsed == cleaned:
@@ -1136,26 +1140,7 @@ def _tidy_printed_constructs(answer: str) -> str:
     return text.strip()
 
 
-def strip_printed_constructs(answer: str) -> tuple[str, list[str]]:
-    """Remove the constructs this package prints for the model from the served prose."""
-    if not answer:
-        return answer, []
-
-    flags: list[str] = []
-    text = answer
-
-    if _EVIDENCE_SENTINEL_RE.search(text):
-        text = _EVIDENCE_SENTINEL_RE.sub("", text)
-        flags.append("citation_printed_construct:evidence_found")
-
-    if _ADMISSION_BLOCK_RE.search(text):
-        text = _ADMISSION_BLOCK_RE.sub("", text)
-        flags.append("citation_printed_construct:admission_metadata")
-    if ZERO_UNIT_NOTE in text:
-        text = text.replace(ZERO_UNIT_NOTE, "")
-        flags.append("citation_printed_construct:zero_unit_note")
-
-    mask = _marker_mask(text)
+def _find_printed_spans(text: str, mask: list[bool]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     index = 0
     while index < len(text):
@@ -1168,12 +1153,12 @@ def strip_printed_constructs(answer: str) -> tuple[str, list[str]]:
                     index = end
                     continue
         index += 1
+    return spans
 
-    if not spans:
-        if not flags:
-            return answer, []
-        return _tidy_printed_constructs(text), list(dict.fromkeys(flags))
 
+def _strip_printed_spans(
+    text: str, spans: list[tuple[int, int]], flags: list[str]
+) -> str:
     out: list[str] = []
     seen: set[str] = set()
     last = 0
@@ -1194,8 +1179,36 @@ def strip_printed_constructs(answer: str) -> tuple[str, list[str]]:
         flags.append("citation_printed_construct:cite_header")
         last = end
     out.append(text[last:])
+    return "".join(out)
 
-    return _tidy_printed_constructs("".join(out)), list(dict.fromkeys(flags))
+
+def strip_printed_constructs(answer: str) -> tuple[str, list[str]]:
+    """Remove the constructs this package prints for the model from the served prose."""
+    if not answer:
+        return answer, []
+
+    flags: list[str] = []
+    text = answer
+
+    if _EVIDENCE_SENTINEL_RE.search(text):
+        text = _EVIDENCE_SENTINEL_RE.sub("", text)
+        flags.append("citation_printed_construct:evidence_found")
+
+    if _ADMISSION_BLOCK_RE.search(text):
+        text = _ADMISSION_BLOCK_RE.sub("", text)
+        flags.append("citation_printed_construct:admission_metadata")
+    if ZERO_UNIT_NOTE in text:
+        text = text.replace(ZERO_UNIT_NOTE, "")
+        flags.append("citation_printed_construct:zero_unit_note")
+
+    spans = _find_printed_spans(text, _marker_mask(text))
+    if not spans:
+        if not flags:
+            return answer, []
+        return _tidy_printed_constructs(text), list(dict.fromkeys(flags))
+
+    stripped = _strip_printed_spans(text, spans, flags)
+    return _tidy_printed_constructs(stripped), list(dict.fromkeys(flags))
 
 
 def note_modality(section: Any) -> str:

@@ -17,7 +17,7 @@ import re
 import pytest
 import yaml
 
-from mlops.training.components.register_model import LABEL_MAX, provenance_labels
+from mlops.training.components.register_model import provenance_labels
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 TRAINING_DIR = REPO_ROOT / "mlops/training"

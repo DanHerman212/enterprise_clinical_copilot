@@ -7,14 +7,14 @@ import re
 import sys
 import threading
 
-from mcp.server import MCPServer
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .config import LOCATION, PROJECT
-from .config import FEATURE_SOURCE
-from .runtime import requires_cloud_run_auth
+from mcp.server import MCPServer
+
 from . import tools
+from .config import FEATURE_SOURCE, LOCATION, PROJECT
+from .runtime import requires_cloud_run_auth
 
 _REDACTED_QUERY_KEYS = ("api_key", "email")
 _REDACTION = re.compile(r"\b(" + "|".join(_REDACTED_QUERY_KEYS) + r")=[^&\s\"]+")

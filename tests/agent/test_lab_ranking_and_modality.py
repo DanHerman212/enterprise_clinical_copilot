@@ -11,14 +11,10 @@ Two defect classes from Gate 2, each pinned here so the coupling cannot drift ap
 Offline: no model, no network, no cluster.
 """
 
-import asyncio
 import json
-import re
 
 from services.agent.engine.mcp_client import _render_tool_result
 from services.agent.engine.prompts import SYSTEM_PROMPT
-from services.agent.routing import routing
-
 
 # --- 2. every numbered source says what kind of evidence it is -----------------------
 

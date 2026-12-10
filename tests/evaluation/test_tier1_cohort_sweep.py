@@ -23,16 +23,18 @@ import asyncio
 
 import pytest
 
-from services.agent.routing import admission_context
-from services.agent.presentation import domain as admission_phenotypes
-from services.agent.routing import encounter, routing
-from services.agent.engine import prompts
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
+from services.agent.engine import deterministic, prompts
+from services.agent.ingress import contracts as served_admissions
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess.evidence_state import SessionEvidenceState
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
-from services.agent.ingress import contracts as served_admissions
-from services.agent.engine import deterministic
-from services.agent.presentation.a2ui import compose_presentation, compose_risk_canvas, predict_payload
+from services.agent.presentation import domain as admission_phenotypes
+from services.agent.presentation.a2ui import (
+    compose_presentation,
+    compose_risk_canvas,
+    predict_payload,
+)
+from services.agent.routing import admission_context, encounter, routing
 from services.mcp.retrieval.sections import DISCHARGE_SUMMARY, KNOWN_HEADINGS
 from services.mcp.tools import (
     discharge_medications,
@@ -109,7 +111,7 @@ async def _read(call, hadm_id: int, *args):
     for attempt in range(READ_ATTEMPTS):
         try:
             return await call(hadm_id, *args)
-        except Exception as exc:  # noqa: BLE001 — retried, or re-raised below
+        except Exception as exc:
             transient = type(exc).__name__ in (
                 "ServiceUnavailable", "_InactiveRpcError", "RetryError",
                 "ConnectionError", "SSLError", "DeadlineExceeded",

@@ -2,15 +2,14 @@
 benchmark_xgboost — Train XGBoost with default parameters.
 """
 
-from typing import NamedTuple
 
-import joblib
 import pandas as pd
+from kfp import dsl
 from sklearn.metrics import average_precision_score
 from xgboost import XGBClassifier
-from kfp import dsl
-from ._image import TRAINING_IMAGE, component
+
 from ._artifact_integrity import dump as _model_dump
+from ._image import TRAINING_IMAGE, component
 
 
 def run_benchmark_xgboost(

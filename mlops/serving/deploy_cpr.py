@@ -34,18 +34,18 @@ import hashlib
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.cloud import aiplatform
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from mlops.data.config import get_project_id  # noqa: E402
-from mlops.serving.deploy_check import (  # noqa: E402
+from mlops.data.config import get_project_id
+from mlops.serving.deploy_check import (
     verify_or_rollback,
 )
-from mlops.serving.image_ref import digest_label  # noqa: E402
+from mlops.serving.image_ref import digest_label
 
 PROJECT = get_project_id()
 LOCATION = "us-east1"
@@ -260,7 +260,7 @@ def main() -> None:
         return
 
     bundle_uri, model_version = resolve_bundle()
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     display_name = f"readmission-cpr-{ts}"
     print(f"Registering model: {display_name}")
     print(f"  model_version stamped for serving: {model_version}")

@@ -19,8 +19,6 @@ These tests pin the evidence channel and both structural rules.
 
 from __future__ import annotations
 
-import pytest
-
 from services.agent.postprocess import guardrail as g
 from services.agent.presentation.a2ui import compose_presentation
 

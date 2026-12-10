@@ -25,11 +25,9 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from services.agent.engine import deterministic
-from services.agent.engine import graph
+from services.agent.engine import deterministic, graph
 from services.agent.engine import model as model_gateway
 from services.agent.engine.deterministic import run_command
 from services.agent.postprocess import citations

@@ -18,21 +18,19 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage
 
 from services.agent.engine import graph
-from services.agent.postprocess import answer as answer_text  # noqa: E402
-from services.agent.routing import routing  # noqa: E402
-from services.agent.routing.admission_context import PREFLIGHT_TOOLS  # noqa: E402
-from services.agent.engine.mcp_client import (  # noqa: E402
+from services.agent.engine.mcp_client import (
     MCPToolbox,
     _external_argument_refusal,
 )
-from services.mcp.tools import __all__ as REGISTERED_TOOLS  # noqa: E402
+from services.agent.postprocess import answer as answer_text
+from services.agent.routing import routing
+from services.agent.routing.admission_context import PREFLIGHT_TOOLS
+from services.mcp.tools import __all__ as REGISTERED_TOOLS
 
 
 class _FakeTool:
@@ -435,7 +433,7 @@ class _RecordingBox:
 def _literature_call(query, hadm_id=90000023):
     events = []
     box = _RecordingBox()
-    guard = lambda name, args: graph._outbound_patient_identifier(  # noqa: E731
+    guard = lambda name, args: graph._outbound_patient_identifier(
         name, args, hadm_id)
     messages, recorded = asyncio.run(graph._execute_tool_calls(
         box, [{"name": "search_literature", "args": {"query": query}, "id": "1"}],
@@ -467,7 +465,7 @@ def test_a_clean_literature_query_is_dispatched():
 
 def _scoped_call(tool, args, hadm_id):
     box = _RecordingBox()
-    guard = lambda name, a: graph._outbound_patient_identifier(name, a, hadm_id)  # noqa: E731
+    guard = lambda name, a: graph._outbound_patient_identifier(name, a, hadm_id)
     messages, recorded = asyncio.run(graph._execute_tool_calls(
         box, [{"name": tool, "args": args, "id": "1"}], [].append, guard=guard,
     ))
@@ -527,7 +525,7 @@ def test_a_tool_scoped_to_the_turns_own_admission_is_dispatched():
 def test_the_identifier_check_is_scoped_to_what_leaves_the_service():
     """A note search is internal: an admission id in ITS query is how retrieval
     works, and refusing that would break the thing being protected."""
-    guard = lambda name, args: graph._outbound_patient_identifier(  # noqa: E731
+    guard = lambda name, args: graph._outbound_patient_identifier(
         name, args, 90000023)
 
     assert guard("rag_search", {"hadm_id": 90000023, "query": "90000023"}) is None
@@ -672,7 +670,7 @@ def test_a_tool_with_nothing_left_to_ask_for_becomes_a_zero_argument_schema():
 def _injected_call(tool, args, hadm_id):
     """One call through the real executor, with the session's admission supplied."""
     box = _RecordingBox()
-    guard = lambda name, a: graph._outbound_patient_identifier(name, a, hadm_id)  # noqa: E731
+    guard = lambda name, a: graph._outbound_patient_identifier(name, a, hadm_id)
     messages, recorded = asyncio.run(graph._execute_tool_calls(
         box, [{"name": tool, "args": args, "id": "1"}],
         [].append, guard=guard, hadm_id=hadm_id,

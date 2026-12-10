@@ -37,12 +37,12 @@ import json
 import math
 from typing import NamedTuple
 
-import joblib
 import numpy as np
 import pandas as pd
 from kfp import dsl
-from ._image import TRAINING_IMAGE, component
+
 from ._artifact_integrity import load as _model_load
+from ._image import TRAINING_IMAGE, component
 
 # Levels smaller than this are skipped (rates too unstable to compare).
 _MIN_SUBGROUP = 50
@@ -337,8 +337,8 @@ def fairness_audit(
     """KFP component: subgroup error-rate parity audit at the tuned threshold."""
     import os
 
-    from mlops.training.components.fairness_audit import run_fairness_audit
     from mlops.training.components._experiment import companion_run, safe_log_metrics
+    from mlops.training.components.fairness_audit import run_fairness_audit
 
     report_json = os.path.join(os.path.dirname(fairness_html.path), "report.json")
     report = run_fairness_audit(

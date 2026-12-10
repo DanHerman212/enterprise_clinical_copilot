@@ -1,10 +1,10 @@
 """BigQuery feature source with bounded, thread-safe in-memory row caching."""
 
 import logging
-from collections import OrderedDict
 import os
 import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 from google.cloud import bigquery

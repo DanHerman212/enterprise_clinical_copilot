@@ -26,14 +26,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import SystemMessage  # noqa: E402
+from langchain_core.messages import SystemMessage
 
-from services.agent.engine import graph  # noqa: E402
 from services.agent.engine import model as model_gateway
-from services.agent.engine import model
-from services.agent.routing import routing  # noqa: E402
-from services.agent.engine import prompts  # noqa: E402
-from services.agent.engine.deterministic import (  # noqa: E402
+from services.agent.engine import (
+    prompts,
+)
+from services.agent.engine.deterministic import (
     _NO_READMISSION,
     _has_discharge_section,
     _medication_sections,
@@ -42,10 +41,13 @@ from services.agent.engine.deterministic import (  # noqa: E402
     parse_medications,
     run_command,
 )
-from services.agent.postprocess.answer import medication_narrative  # noqa: E402
-from services.agent.ingress.contracts import parse_agent_request  # noqa: E402
-from services.agent.ingress.contracts import AgentRequestError  # noqa: E402
-from services.mcp.tools import __all__ as REGISTERED_TOOLS  # noqa: E402
+from services.agent.ingress.contracts import (
+    AgentRequestError,
+    parse_agent_request,
+)
+from services.agent.postprocess.answer import medication_narrative
+from services.agent.routing import routing
+from services.mcp.tools import __all__ as REGISTERED_TOOLS
 
 
 class _RecordingToolbox:

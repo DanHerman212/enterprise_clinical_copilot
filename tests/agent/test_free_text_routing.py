@@ -21,8 +21,7 @@ import types
 
 import pytest
 
-from services.agent.ingress import contracts
-from services.agent.ingress import http
+from services.agent.ingress import contracts, http
 from services.agent.routing import encounter, routing
 
 WIRE = {"/meds": "meds", "/labs": "labs", "/ehr": "summarize",

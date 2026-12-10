@@ -29,3 +29,13 @@ training/tests/
 .pytest_cache/
 .mypy_cache/
 .DS_Store
+
+# Defensive hardening (Wave 2.3D-2 / docker:S6470)
+.env*
+.vscode/
+.sonarlint/
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+

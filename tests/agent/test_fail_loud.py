@@ -63,7 +63,7 @@ def test_iter_chunks_requires_manifest(tmp_path, monkeypatch):
 
 
 def test_tree_ah_requires_expected(monkeypatch):
-    import deploy_index  # noqa: E402 (scripts dir already on sys.path)
+    import deploy_index
 
     monkeypatch.setattr(sys, "argv", ["deploy_index.py", "--mode", "tree-ah"])
     with pytest.raises(SystemExit, match="requires --expected"):

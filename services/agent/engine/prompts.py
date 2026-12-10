@@ -1,8 +1,7 @@
 """System prompt for the free-text reasoning loop."""
 
-from typing import Any, Iterable
-
 import re
+from typing import Any, Iterable
 
 from services.agent.routing import routing
 

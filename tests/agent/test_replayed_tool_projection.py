@@ -28,7 +28,7 @@ class _Box:
     def __init__(self, payloads):
         self._payloads = payloads
 
-    async def call(self, name, arguments):  # noqa: ANN001 - mirrors MCPToolbox.call
+    async def call(self, name, arguments):
         return self._payloads[name]
 
 

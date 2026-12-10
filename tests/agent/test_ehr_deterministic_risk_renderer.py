@@ -9,9 +9,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from starlette.testclient import TestClient
 
-from services.agent.engine import deterministic
-from services.agent.engine import graph
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, graph, prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import guardrail
 from services.agent.presentation.a2ui import compose_presentation

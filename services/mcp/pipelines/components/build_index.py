@@ -10,7 +10,9 @@ its own directory for the brute-force build.
 """
 
 import json
-from datetime import datetime, timezone
+import os
+import tempfile
+from datetime import UTC, datetime
 
 from google.cloud import aiplatform, storage
 from google.cloud.aiplatform.matching_engine.matching_engine_index_config import (
@@ -36,7 +38,7 @@ def run_build_index(
 ) -> None:
     client_s = storage.Client(project=project_id)
     bucket = client_s.bucket(f"{project_id}-mlops")
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     prefix = f"rag/ingest/{ts}/"
 
     full_dir = f"{prefix}full/"
@@ -48,14 +50,15 @@ def run_build_index(
     # must sample what it actually has, or the guard below fires on a phantom
     # shortfall.
     brute_n = min(brute_sample, expected)
-    sample_path = "/tmp/sample.json"
-    with open(ingest_path, encoding="utf-8") as fin, \
-            open(sample_path, "w", encoding="utf-8") as fout:
-        for index, line in enumerate(fin):
-            if index >= brute_n:
-                break
-            fout.write(line)
-    bucket.blob(f"{brute_dir}sample.json").upload_from_filename(sample_path)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        sample_path = os.path.join(tmp_dir, "sample.json")
+        with open(ingest_path, encoding="utf-8") as fin, \
+                open(sample_path, "w", encoding="utf-8") as fout:
+            for index, line in enumerate(fin):
+                if index >= brute_n:
+                    break
+                fout.write(line)
+        bucket.blob(f"{brute_dir}sample.json").upload_from_filename(sample_path)
 
     aiplatform.init(project=project_id, location=location)
     dist = DistanceMeasureType.DOT_PRODUCT_DISTANCE

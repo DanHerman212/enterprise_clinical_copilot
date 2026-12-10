@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +25,11 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform import dev_suite  # noqa: E402
-from evaluation.platform import selection_slice  # noqa: E402
-from evaluation.platform import sync_holdout_suite  # noqa: E402
+from evaluation.platform import (
+    dev_suite,
+    selection_slice,
+    sync_holdout_suite,
+)
 
 SLICE = selection_slice.SELECTION_SLICE_PATH
 AUDIT_PATH = REPO / "evaluation" / "audits" / "selection_slice.audit.json"
@@ -467,7 +469,7 @@ def _audit_matrix_suite(
             audit_path.parent.mkdir(parents=True, exist_ok=True)
             audit_path.write_text(json.dumps({
                 "dataset_sha256": sha256(source_path),
-                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "generated_at": datetime.now(UTC).isoformat(),
                 "defects": defects,
                 "items": {},
             }, indent=1), encoding="utf-8")
@@ -545,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
             AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
             AUDIT_PATH.write_text(json.dumps({
                 "dataset_sha256": sha256(SLICE),
-                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "generated_at": datetime.now(UTC).isoformat(),
                 "defects": defects,
                 "items": {},
             }, indent=1), encoding="utf-8")

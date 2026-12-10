@@ -1,0 +1,64 @@
+name: Offline CI Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline-gate:
+    name: Ruff, Bandit, Layer Separation & Offline Pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .github/workflows/ci.yml
+
+      - name: Install pinned dependencies (matching .venv)
+        run: |
+          # kfp-server-api (transitive dep of kfp==2.16.1) is sdist-only on PyPI;
+          # every other package resolves strictly from binary wheels.
+          pip install --quiet --no-cache-dir --only-binary :all: --no-binary kfp-server-api \
+            httpx==0.28.1 \
+            google-genai==2.17.0 \
+            google-cloud-bigquery==3.41.0 \
+            google-cloud-storage==2.19.0 \
+            langfuse==4.14.4 \
+            mcp==2.0.0 \
+            pydantic==2.13.4 \
+            google-cloud-aiplatform==1.161.0 \
+            defusedxml==0.7.1 \
+            langgraph==1.2.11 \
+            langchain==1.3.16 \
+            langchain-core==1.6.0 \
+            langchain-google-genai==4.3.5 \
+            google-auth==2.56.3 \
+            "uvicorn[standard]==0.47.0" \
+            pytest==9.1.1 \
+            jsonschema==4.26.0 \
+            kfp==2.16.1 \
+            numpy==1.26.4 \
+            openai==3.0.0 \
+            ruff==0.17.6 \
+            bandit==1.9.4
+
+      - name: Ruff lint & complexity (C901 <= 15)
+        run: ruff check services/ shared/
+
+      - name: Bandit SAST (Medium+High, skipping Cloud Run bind & parameterized BQ table f-strings)
+        run: bandit -ll -q --skip B104,B608 -r services/ shared/
+
+      - name: Architecture layer-separation gate
+        run: python -m pytest tests/agent/test_layer_separation.py -q
+
+      - name: Full offline test suite
+        run: python -m pytest tests -m "not live" -q

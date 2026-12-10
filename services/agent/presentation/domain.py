@@ -10,7 +10,7 @@ def display_probability(value):
     return round(float(value), RISK_DECIMALS)
 
 
-from shared.labels import FEATURE_LABELS, humanize, label_for  # noqa: E402  (re-export)
+from shared.labels import FEATURE_LABELS, humanize, label_for  # noqa: F401  (re-export)
 
 
 def is_matrix_eligible(*, is_outpatient: bool | None = None) -> bool:

@@ -30,7 +30,6 @@ from services.agent.presentation.a2ui import compose_presentation
 from services.agent.routing import admission_context
 from shared.labels import analytes_canonical, canonical_analyte
 
-
 # ---------------------------------------------------------------------------------------
 # 1a. The vocabulary a question uses, mapped to the key the panel draws
 # ---------------------------------------------------------------------------------------

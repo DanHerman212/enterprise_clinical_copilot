@@ -29,15 +29,15 @@ stopping, 3 folds, a known-good **warm-start** trial, and a wall-clock
 """
 
 import json
-from typing import NamedTuple
 
 import numpy as np
 import optuna
 import pandas as pd
+from kfp import dsl
 from sklearn.metrics import average_precision_score
 from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
 from xgboost import XGBClassifier
-from kfp import dsl
+
 from ._image import TRAINING_IMAGE, component
 
 # --- Fast HPO profile --------------------------------------------------------

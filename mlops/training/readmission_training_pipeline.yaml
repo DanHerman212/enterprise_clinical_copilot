@@ -16,7 +16,7 @@
 #    test_split: str [Default: 'test']
 #    train_split: str [Default: 'train']
 #    val_split: str [Default: 'validation']
-#    xgb_params: dict [Default: {'subsample': 0.8, 'learning_rate': 0.05, 'random_state': 42.0, 'max_depth': 6.0, 'n_estimators': 300.0, 'colsample_bytree': 0.8}]
+#    xgb_params: dict [Default: {'random_state': 42.0, 'learning_rate': 0.05, 'subsample': 0.8, 'n_estimators': 300.0, 'colsample_bytree': 0.8, 'max_depth': 6.0}]
 components:
   comp-benchmark-gate:
     executorLabel: exec-benchmark-gate
@@ -650,13 +650,14 @@ deploymentSpec:
           \ str = \"\",\n    location: str = \"us-east1\",\n    experiment_name: str\
           \ = \"\",\n    pipeline_job_name: str = \"\",\n) -> float:\n    \"\"\"KFP\
           \ component: select the operating threshold via OOF F-beta.\"\"\"\n    import\
-          \ json\n\n    from mlops.training.components.calibrate_threshold import\
-          \ (\n        _build_threshold_html, run_calibrate_threshold,\n    )\n  \
-          \  from mlops.training.components._experiment import (\n        companion_run,\
-          \ safe_log_metrics, safe_log_params,\n    )\n\n    threshold = run_calibrate_threshold(\n\
-          \        x_train_path=x_train.path,\n        y_train_path=y_train.path,\n\
-          \        groups_path=groups.path,\n        best_params_path=best_params.path,\n\
-          \        cat_features=cat_features,\n        beta=beta,\n        threshold_output_path=threshold_curve.path,\n\
+          \ json\n\n    from mlops.training.components._experiment import (\n    \
+          \    companion_run,\n        safe_log_metrics,\n        safe_log_params,\n\
+          \    )\n    from mlops.training.components.calibrate_threshold import (\n\
+          \        _build_threshold_html,\n        run_calibrate_threshold,\n    )\n\
+          \n    threshold = run_calibrate_threshold(\n        x_train_path=x_train.path,\n\
+          \        y_train_path=y_train.path,\n        groups_path=groups.path,\n\
+          \        best_params_path=best_params.path,\n        cat_features=cat_features,\n\
+          \        beta=beta,\n        threshold_output_path=threshold_curve.path,\n\
           \    )\n\n    with open(threshold_curve.path) as f:\n        record = json.load(f)\n\
           \n    # Threshold-selection sweep plot (precision/recall/F-beta vs threshold\
           \ with\n    # the selected point + sweet-spot plateau band) as a rendered\
@@ -718,11 +719,12 @@ deploymentSpec:
           \n    Takes no baseline: it reads the same artifact the benchmark gate does,\
           \ so the\n    two gates cannot be given two different numbers (or one convenient\
           \ one).\n    \"\"\"\n    from mlops.training.components._baselines import\
-          \ hospital_aucpr\n    from mlops.training.components.evaluate_test import\
-          \ _build_eval_html, run_evaluate_test\n    from mlops.training.components._experiment\
-          \ import (\n        companion_run, safe_log_metrics, safe_log_params,\n\
-          \    )\n\n    hospital_baseline = hospital_aucpr()\n    result = run_evaluate_test(\n\
-          \        x_test_path=x_test.path, y_test_path=y_test.path,\n        model_artifact_path=model_artifact.path,\n\
+          \ hospital_aucpr\n    from mlops.training.components._experiment import\
+          \ (\n        companion_run,\n        safe_log_metrics,\n        safe_log_params,\n\
+          \    )\n    from mlops.training.components.evaluate_test import (\n    \
+          \    _build_eval_html,\n        run_evaluate_test,\n    )\n\n    hospital_baseline\
+          \ = hospital_aucpr()\n    result = run_evaluate_test(\n        x_test_path=x_test.path,\
+          \ y_test_path=y_test.path,\n        model_artifact_path=model_artifact.path,\n\
           \        tuned_threshold=tuned_threshold,\n        hpo_val_aucpr=hpo_val_aucpr,\n\
           \        benchmark_aucpr=benchmark_aucpr,\n        hospital_aucpr=hospital_baseline,\n\
           \        beta=beta,\n    )\n\n    pm = result[\"point_metrics\"]\n\n   \
@@ -796,9 +798,9 @@ deploymentSpec:
           \ = \"\",\n    pipeline_job_name: str = \"\",\n) -> NamedTuple(\n    \"\
           FairnessOutputs\",\n    [(\"equal_opportunity_pass\", bool), (\"predictive_equality_pass\"\
           , bool)],\n):\n    \"\"\"KFP component: subgroup error-rate parity audit\
-          \ at the tuned threshold.\"\"\"\n    import os\n\n    from mlops.training.components.fairness_audit\
-          \ import run_fairness_audit\n    from mlops.training.components._experiment\
-          \ import companion_run, safe_log_metrics\n\n    report_json = os.path.join(os.path.dirname(fairness_html.path),\
+          \ at the tuned threshold.\"\"\"\n    import os\n\n    from mlops.training.components._experiment\
+          \ import companion_run, safe_log_metrics\n    from mlops.training.components.fairness_audit\
+          \ import run_fairness_audit\n\n    report_json = os.path.join(os.path.dirname(fairness_html.path),\
           \ \"report.json\")\n    report = run_fairness_audit(\n        x_test_path=x_test.path,\n\
           \        y_test_path=y_test.path,\n        model_artifact_path=model_artifact.path,\n\
           \        fairness_report_json=report_json,\n        fairness_html_path=fairness_html.path,\n\
@@ -999,22 +1001,22 @@ deploymentSpec:
           , str), \n        (\"shap_beeswarm_png\", str),\n        (\"shap_waterfall_png\"\
           , str),\n        (\"shap_local_plots_dir\", str),\n        (\"shap_values_parquet\"\
           , str)\n    ],\n):\n    \"\"\"KFP component: Tree SHAP global importance\
-          \ + per-patient values.\"\"\"\n    from mlops.training.components.shap_explain\
-          \ import run_shap_explain\n\n    import os\n\n    # We render the PNGs into\
-          \ an HTML artifact (Vertex's Markdown viewer strips\n    # raw <img> tags;\
-          \ HTML artifacts render them).\n    temp_dir = os.path.dirname(shap_html.path)\n\
-          \    shap_summary_png = os.path.join(temp_dir, \"shap_summary.png\")\n \
-          \   shap_beeswarm_png = os.path.join(temp_dir, \"shap_beeswarm.png\")\n\
-          \    shap_waterfall_png = os.path.join(temp_dir, \"shap_waterfall.png\"\
-          )\n    shap_local_plots_dir = os.path.join(temp_dir, \"shap_local_plots\"\
-          )\n    shap_values_parquet = os.path.join(temp_dir, \"shap_values.parquet\"\
-          )\n\n    run_shap_explain(\n        x_test_path=x_test_path.path,\n    \
-          \    model_artifact_path=model_artifact_path.path,\n        shap_summary_png=shap_summary_png,\n\
-          \        shap_beeswarm_png=shap_beeswarm_png,\n        shap_waterfall_png=shap_waterfall_png,\n\
-          \        shap_local_plots_dir=shap_local_plots_dir,\n        shap_values_parquet=shap_values_parquet,\n\
-          \    )\n\n    # Encode images to base64 so they render directly inside the\
-          \ Vertex HTML UI widget\n    import base64\n    def _to_b64(path):\n   \
-          \     with open(path, \"rb\") as img_file:\n            return base64.b64encode(img_file.read()).decode('utf-8')\n\
+          \ + per-patient values.\"\"\"\n    import os\n\n    from mlops.training.components.shap_explain\
+          \ import run_shap_explain\n\n    # We render the PNGs into an HTML artifact\
+          \ (Vertex's Markdown viewer strips\n    # raw <img> tags; HTML artifacts\
+          \ render them).\n    temp_dir = os.path.dirname(shap_html.path)\n    shap_summary_png\
+          \ = os.path.join(temp_dir, \"shap_summary.png\")\n    shap_beeswarm_png\
+          \ = os.path.join(temp_dir, \"shap_beeswarm.png\")\n    shap_waterfall_png\
+          \ = os.path.join(temp_dir, \"shap_waterfall.png\")\n    shap_local_plots_dir\
+          \ = os.path.join(temp_dir, \"shap_local_plots\")\n    shap_values_parquet\
+          \ = os.path.join(temp_dir, \"shap_values.parquet\")\n\n    run_shap_explain(\n\
+          \        x_test_path=x_test_path.path,\n        model_artifact_path=model_artifact_path.path,\n\
+          \        shap_summary_png=shap_summary_png,\n        shap_beeswarm_png=shap_beeswarm_png,\n\
+          \        shap_waterfall_png=shap_waterfall_png,\n        shap_local_plots_dir=shap_local_plots_dir,\n\
+          \        shap_values_parquet=shap_values_parquet,\n    )\n\n    # Encode\
+          \ images to base64 so they render directly inside the Vertex HTML UI widget\n\
+          \    import base64\n    def _to_b64(path):\n        with open(path, \"rb\"\
+          ) as img_file:\n            return base64.b64encode(img_file.read()).decode('utf-8')\n\
           \n    html_content = f\"\"\"\n<h1>Model Interpretability (SHAP)</h1>\n\n\
           <h2>Global Importance (Beeswarm)</h2>\n<img src=\"data:image/png;base64,{_to_b64(shap_beeswarm_png)}\"\
           \ width=\"800\"/>\n\n<h2>Global Importance (Bar)</h2>\n<img src=\"data:image/png;base64,{_to_b64(shap_summary_png)}\"\
@@ -1062,11 +1064,11 @@ deploymentSpec:
           \    project_id: str = \"\",\n    location: str = \"us-east1\",\n    experiment_name:\
           \ str = \"\",\n    pipeline_job_name: str = \"\",\n) -> float:\n    \"\"\
           \"KFP component: train final XGBoost with best HPO params.\"\"\"\n    import\
-          \ json\n\n    from mlops.training.components.train_final import _build_training_curve_html,\
-          \ run_train_final\n    from mlops.training.components._experiment import\
-          \ companion_run\n\n    score = run_train_final(\n        x_train_path=x_train.path,\
-          \ y_train_path=y_train.path,\n        x_val_path=x_val.path, y_val_path=y_val.path,\n\
-          \        best_params_path=best_params.path, cat_features=cat_features,\n\
+          \ json\n\n    from mlops.training.components._experiment import companion_run\n\
+          \    from mlops.training.components.train_final import (\n        _build_training_curve_html,\n\
+          \        run_train_final,\n    )\n\n    score = run_train_final(\n     \
+          \   x_train_path=x_train.path, y_train_path=y_train.path,\n        x_val_path=x_val.path,\
+          \ y_val_path=y_val.path,\n        best_params_path=best_params.path, cat_features=cat_features,\n\
           \        model_artifact_path=model_artifact.path,\n        booster_model_path=booster_model.path,\n\
           \        training_curve_path=training_curve.path,\n        groups_val_path=groups_val.path,\n\
           \    )\n\n    # Stream the per-round AUCPR curves to the companion experiment\

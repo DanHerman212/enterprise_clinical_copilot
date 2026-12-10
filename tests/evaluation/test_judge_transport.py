@@ -231,6 +231,7 @@ def test_http_auth_identity_token_caches_and_clears(monkeypatch):
 
 def test_run_evals_default_concurrency_is_six(monkeypatch):
     import importlib
+
     from evaluation.platform import run_evals
 
     monkeypatch.delenv("EVAL_MAX_CONCURRENCY", raising=False)
@@ -255,7 +256,7 @@ class TestTheToken:
         judge_call._token_cache.update({"token": "", "expires_at": 0.0})
 
     def test_a_token_is_reused_before_it_expires(self, monkeypatch):
-        credentials = _Credentials("token-1", dt.datetime.now(dt.timezone.utc)
+        credentials = _Credentials("token-1", dt.datetime.now(dt.UTC)
                                    + dt.timedelta(hours=1))
         self._install(monkeypatch, credentials)
 
@@ -264,7 +265,7 @@ class TestTheToken:
         assert credentials.refreshes == 1
 
     def test_a_token_inside_the_refresh_margin_is_replaced(self, monkeypatch):
-        soon = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=30)
+        soon = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=30)
         credentials = _Credentials("token-1", soon)
         self._install(monkeypatch, credentials)
 

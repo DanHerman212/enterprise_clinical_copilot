@@ -20,13 +20,11 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
-import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.routing import admission_context
-from services.agent.engine import model as model_gateway
 from services.agent.engine import graph
-from services.agent.engine import model
+from services.agent.engine import model as model_gateway
+from services.agent.routing import admission_context
 from services.mcp.dependencies.features.profile import decode_profile
 
 

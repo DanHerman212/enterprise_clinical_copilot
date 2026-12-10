@@ -1,0 +1,28 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+extend-exclude = [".venv-nlp"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "C901"]
+# E402: deliberate mid-file section imports in agent modules
+# F402/F541: pre-existing baseline items outside Wave 2.4 scope
+ignore = ["E402", "F402", "F541"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+"**/__init__.py" = ["F401"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+exclude = [
+    ".venv",
+    ".venv-nlp",
+    "**/__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+]

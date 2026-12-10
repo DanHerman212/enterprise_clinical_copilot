@@ -30,10 +30,10 @@ from langchain_core.messages import ToolMessage
 from services.agent.engine import graph
 from services.agent.engine.mcp_client import _presented_call
 from services.agent.ingress import http
-from services.agent.telemetry import stages
-from services.agent.presentation.a2ui import compose_presentation
 from services.agent.ingress.contracts import RE_DERIVABLE_TOOLS, RESULT_KEPT_TOOLS
 from services.agent.postprocess.evidence_state import SessionEvidenceState
+from services.agent.presentation.a2ui import compose_presentation
+from services.agent.telemetry import stages
 
 LABS = {
     "trends": [

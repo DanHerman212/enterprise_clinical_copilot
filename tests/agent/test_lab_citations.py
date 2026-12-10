@@ -20,10 +20,9 @@ from __future__ import annotations
 
 import json
 
-from services.agent.postprocess import citations
 from services.agent.engine import graph
-from services.agent.presentation.a2ui import compose_presentation
-from services.agent.presentation.a2ui import resolve_sources
+from services.agent.postprocess import citations
+from services.agent.presentation.a2ui import compose_presentation, resolve_sources
 
 #: The panel as the lab tool returns it: one entry per analyte, with the series, the
 #: reference interval and the anchors the generator reproduced.

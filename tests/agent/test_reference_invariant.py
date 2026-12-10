@@ -17,8 +17,8 @@ answer about published evidence.
 from __future__ import annotations
 
 from services.agent.postprocess import followups
-from services.agent.routing import routing
 from services.agent.presentation.a2ui import compose_presentation
+from services.agent.routing import routing
 
 SECTIONS = {
     "query": "sections",

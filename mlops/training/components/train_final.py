@@ -11,17 +11,16 @@ evaluate_test.
 """
 
 import json
-from typing import NamedTuple
 
-import joblib
 import numpy as np
 import pandas as pd
+from kfp import dsl
 from sklearn.metrics import average_precision_score
 from sklearn.model_selection import GroupShuffleSplit
 from xgboost import XGBClassifier
-from kfp import dsl
-from ._image import TRAINING_IMAGE, component
+
 from ._artifact_integrity import dump as _model_dump
+from ._image import TRAINING_IMAGE, component
 
 _MONITOR_VAL_FRAC = 0.8  # use 80% of val for training, 20% for per-round monitor
 
@@ -212,8 +211,11 @@ def train_final(
     """KFP component: train final XGBoost with best HPO params."""
     import json
 
-    from mlops.training.components.train_final import _build_training_curve_html, run_train_final
     from mlops.training.components._experiment import companion_run
+    from mlops.training.components.train_final import (
+        _build_training_curve_html,
+        run_train_final,
+    )
 
     score = run_train_final(
         x_train_path=x_train.path, y_train_path=y_train.path,

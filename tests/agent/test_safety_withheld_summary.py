@@ -25,8 +25,8 @@ from unittest.mock import patch
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import model as model_gateway
 from services.agent.engine import graph
+from services.agent.engine import model as model_gateway
 from services.agent.engine.deterministic import run_command
 from services.agent.postprocess import answer
 from services.agent.routing import encounter, routing

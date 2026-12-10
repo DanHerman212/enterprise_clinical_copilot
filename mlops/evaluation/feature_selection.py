@@ -12,21 +12,16 @@ Usage:
 
 from __future__ import annotations
 
-import json
 import sys
 import warnings
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.feature_selection import (
     RFE,
-    SelectFromModel,
-    chi2,
-    f_classif,
     mutual_info_classif,
 )
 from sklearn.linear_model import LogisticRegression
@@ -38,18 +33,17 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from mlops.data.imputer import MissingnessImputer
+
 from mlops.data.bigquery import run_query
 from mlops.data.config import (
-    CATEGORICAL_FEATURES,
     FULL_TABLE_REF,
     LABEL_COLUMN,
     NON_FEATURE_COLUMNS,
-    NUMERIC_FEATURES,
     PROJECT_ID,
     SPLIT_COLUMN,
     SPLITS,
 )
-from mlops.data.imputer import MissingnessImputer
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 
@@ -61,7 +55,7 @@ EXPERIMENT_NAME = "readmission-mlops"
 # ---------------------------------------------------------------------------
 # Paths & thresholds
 # ---------------------------------------------------------------------------
-RID = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S")
+RID = datetime.now(UTC).strftime("%Y%m%dt%H%M%S")
 FEATURES_VERSION = "v3"
 ARTIFACTS_DIR = _PROJECT_ROOT / "artifacts" / "feature_selection" / RID
 ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)

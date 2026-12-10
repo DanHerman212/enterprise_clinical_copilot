@@ -10,19 +10,18 @@ Two decisions from the architect (2026-10-22), both asserted here:
    run for this answer" under a correct answer.
 """
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-import pytest  # noqa: E402
+import pytest
 
 from services.agent.ingress import contracts
-from services.agent.routing import routing  # noqa: E402
-from services.agent.postprocess.guardrail import _passage_sections  # noqa: E402
-
+from services.agent.postprocess.guardrail import _passage_sections
+from services.agent.routing import routing
 
 # --- 1. the declared affordance ----------------------------------------------
 

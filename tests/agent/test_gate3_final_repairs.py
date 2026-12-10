@@ -17,8 +17,10 @@ from evaluation.platform.run_evals import gate_verdict
 from services.agent.engine.deterministic import (
     parse_medications,
 )
-from services.agent.postprocess.answer import medication_narrative
-from services.agent.postprocess.answer import sanitize_answer_markers
+from services.agent.postprocess.answer import (
+    medication_narrative,
+    sanitize_answer_markers,
+)
 from services.agent.postprocess.citations import enforce_citations
 
 
@@ -30,7 +32,6 @@ def sanitize_citation_range(answer: str, *, source_total: int) -> str:
     """
     return enforce_citations(answer, source_total)[0]
 from services.mcp.config import GEMINI_MAX_OUTPUT_TOKENS
-
 
 # --- 1. the extraction allowance fits a sixteen-drug discharge list ------------------
 

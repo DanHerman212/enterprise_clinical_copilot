@@ -31,20 +31,19 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from google.cloud import bigquery  # noqa: E402
+from google.cloud import bigquery
 
-from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE  # noqa: E402
-from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
+from evaluation.platform import dev_suite
+from services.agent.engine.mcp_client import _presented_for_model
+from services.mcp.config import ENTITY_ID_COLUMN, PROJECT, TABLE
+from services.mcp.retrieval.sections import KNOWN_HEADINGS
+from services.mcp.tools import (
     discharge_medications,
     get_lab_trends,
     predict_readmission,
     rag_search_sections,
 )
-from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
-from shared.labels import driver_question, humanize  # noqa: E402
-
-from evaluation.platform import dev_suite  # noqa: E402
+from shared.labels import driver_question, humanize
 
 INVENTORY = REPO / "evaluation" / "cohort_provenance_inventory.json"
 OUT = REPO / "evaluation" / "dev_cohort_fact_sheet.md"

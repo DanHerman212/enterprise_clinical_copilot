@@ -7,9 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-from services.agent.routing import admission_context
-from services.agent.routing import routing
 from services.agent.postprocess import citations
+from services.agent.routing import admission_context, routing
 
 _LAB_TOOL = "get_lab_trends"
 _PREDICTION_TOOL = "predict_readmission"
@@ -45,7 +44,7 @@ def _is_candidate_pool(tool_args: Mapping[str, Any] | None) -> bool:
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(text.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def recognized_tool(name: str) -> bool:
@@ -517,7 +516,7 @@ class SessionEvidenceState:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "SessionEvidenceState":
+    def from_dict(cls, data: Mapping[str, Any]) -> SessionEvidenceState:
         """Rebuild a state, refusing anything that is not one."""
         if not isinstance(data, Mapping):
             raise ValueError("evidence state must be an object")
@@ -529,59 +528,69 @@ class SessionEvidenceState:
             raise ValueError("evidence state has no valid next_ref")
 
         state = cls(hadm_id=hadm_id, _next_ref=next_ref)
-
-        raw_items = data.get("items") or {}
-        if not isinstance(raw_items, Mapping):
-            raise ValueError("evidence state items must be an object")
-        for key, raw in raw_items.items():
-            try:
-                ref_id = int(key)
-            except (TypeError, ValueError):
-                raise ValueError(f"evidence item key {key!r} is not a number") from None
-            item = _item_from_dict(raw)
-            if item.ref_id != ref_id:
-                raise ValueError(
-                    f"evidence item key {key!r} does not match its ref_id {item.ref_id}")
-            if ref_id < 1 or ref_id >= next_ref:
-                raise ValueError(
-                    f"evidence item {ref_id} is outside 1..{next_ref - 1}")
-            if item.dedup_key in state._dedup_index:
-                raise ValueError(f"duplicate dedup_key {item.dedup_key!r}")
-            state.items[ref_id] = item
-            state._dedup_index[item.dedup_key] = ref_id
-
-        raw_sections = data.get("checked_sections") or {}
-        if not isinstance(raw_sections, Mapping):
-            raise ValueError("checked_sections must be an object")
-        for section, value in raw_sections.items():
-            if value not in (PRESENT, ABSENT):
-                raise ValueError(
-                    f"checked_sections[{section!r}] must be 'present' or 'absent'")
-            state.checked_sections[str(section)] = value
-
-        raw_labs = data.get("checked_labs") or {}
-        if not isinstance(raw_labs, Mapping):
-            raise ValueError("checked_labs must be an object")
-        for analyte, value in raw_labs.items():
-            if value not in (PRESENT, ABSENT):
-                raise ValueError(
-                    f"checked_labs[{analyte!r}] must be 'present' or 'absent'")
-            state.checked_labs[str(analyte)] = value
-
-        raw_literature = data.get("literature") or {}
-        if not isinstance(raw_literature, Mapping):
-            raise ValueError("literature must be an object")
-        for pmid, raw in raw_literature.items():
-            item = _item_from_dict(raw)
-            if item.ref_id is not None:
-                raise ValueError(f"published record {pmid!r} must not carry a ref_id")
-            state.literature[str(pmid)] = item
+        _populate_items_from_dict(state, data.get("items") or {}, next_ref)
+        state.checked_sections.update(
+            _parse_presence_map(data.get("checked_sections") or {}, "checked_sections")
+        )
+        state.checked_labs.update(
+            _parse_presence_map(data.get("checked_labs") or {}, "checked_labs")
+        )
+        state.literature.update(
+            _parse_literature_map(data.get("literature") or {})
+        )
 
         prediction = data.get("prediction")
         if prediction is not None and not isinstance(prediction, Mapping):
             raise ValueError("prediction must be an object or null")
         state.prediction = dict(prediction) if prediction is not None else None
         return state
+
+
+def _populate_items_from_dict(
+    state: SessionEvidenceState, raw_items: Any, next_ref: int
+) -> None:
+    if not isinstance(raw_items, Mapping):
+        raise ValueError("evidence state items must be an object")
+    for key, raw in raw_items.items():
+        try:
+            ref_id = int(key)
+        except (TypeError, ValueError):
+            raise ValueError(f"evidence item key {key!r} is not a number") from None
+        item = _item_from_dict(raw)
+        if item.ref_id != ref_id:
+            raise ValueError(
+                f"evidence item key {key!r} does not match its ref_id {item.ref_id}")
+        if ref_id < 1 or ref_id >= next_ref:
+            raise ValueError(
+                f"evidence item {ref_id} is outside 1..{next_ref - 1}")
+        if item.dedup_key in state._dedup_index:
+            raise ValueError(f"duplicate dedup_key {item.dedup_key!r}")
+        state.items[ref_id] = item
+        state._dedup_index[item.dedup_key] = ref_id
+
+
+def _parse_presence_map(raw: Any, field_name: str) -> dict[str, str]:
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{field_name} must be an object")
+    parsed: dict[str, str] = {}
+    for key, value in raw.items():
+        if value not in (PRESENT, ABSENT):
+            raise ValueError(
+                f"{field_name}[{key!r}] must be 'present' or 'absent'")
+        parsed[str(key)] = value
+    return parsed
+
+
+def _parse_literature_map(raw_literature: Any) -> dict[str, EvidenceItem]:
+    if not isinstance(raw_literature, Mapping):
+        raise ValueError("literature must be an object")
+    parsed: dict[str, EvidenceItem] = {}
+    for pmid, raw in raw_literature.items():
+        item = _item_from_dict(raw)
+        if item.ref_id is not None:
+            raise ValueError(f"published record {pmid!r} must not carry a ref_id")
+        parsed[str(pmid)] = item
+    return parsed
 
 
 def _item_to_dict(item: EvidenceItem) -> dict[str, Any]:

@@ -30,22 +30,15 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.dev_suite import (  # noqa: E402
-    COMMAND_WIRES,
+from evaluation.platform.dev_suite import (
     DEPTH_TIERS,
     DEV_HADM_IDS,
-    DRIVER_QUESTION,
     HOLDOUT_HADM_IDS,
-    MODALITY_AXES,
-    PERTURBATIONS,
     TRAJECTORIES,
-    _leading_command,
-    _turn_text,
-    followup_slots,
     item_payload,
     validate_matrix,
 )
-from evaluation.platform.schemas import MAX_TURNS  # noqa: E402
+from evaluation.platform.schemas import MAX_TURNS
 
 DATASET = "ecc-tier2-holdout-suite_v2"
 #: Langfuse dataset item ids are unique per project across datasets, so prefixing `h2_`
@@ -228,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.verify:
-        from langfuse import Langfuse  # noqa: PLC0415
+        from langfuse import Langfuse
 
         ids = existing_item_ids(Langfuse(), args.dataset)
         print(f"{args.dataset}: {len(ids)} item(s)")
@@ -248,11 +241,11 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"dev records in the holdout suite: {overlap}")
 
     if args.commit:
-        from evaluation.platform.dataset_audit import audit_guard  # noqa: PLC0415
+        from evaluation.platform.dataset_audit import audit_guard
 
         audit_guard("holdout")
 
-    from evaluation.platform.fixtures import manifest_from_bigquery  # noqa: PLC0415
+    from evaluation.platform.fixtures import manifest_from_bigquery
 
     manifests = manifest_from_bigquery([int(hadm) for hadm in records])
     missing = [hadm for hadm in records if not manifests.get(int(hadm))]
@@ -269,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
               f"(rubric {RUBRIC_VERSION}) — pass --commit to write")
         return 0
 
-    from langfuse import Langfuse  # noqa: PLC0415
+    from langfuse import Langfuse
 
     client = Langfuse()
     client.create_dataset(

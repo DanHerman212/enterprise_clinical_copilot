@@ -40,7 +40,7 @@ import time
 from typing import Any
 
 from evaluation.platform import pricing
-from evaluation.platform.schemas import DIMENSIONS, PASS_DIMENSIONS, pass_dimensions_for
+from evaluation.platform.schemas import DIMENSIONS, pass_dimensions_for
 from services.mcp.config import (  # noqa: F401
     JUDGE_LOCATION,
     JUDGE_MODEL,
@@ -372,7 +372,7 @@ def judge(client, system: str, user: str, *, multi_turn: bool = False) -> dict:
     for attempt in range(attempts):
         box: queue.Queue[dict] = queue.Queue(maxsize=1)
 
-        def _call() -> None:
+        def _call(_box: queue.Queue[dict] = box) -> None:
             """Run one attempt and always report something to the queue.
 
             An exception used to kill this thread before it put anything, so the wait
@@ -382,9 +382,9 @@ def judge(client, system: str, user: str, *, multi_turn: bool = False) -> dict:
             pattern-match its prose.
             """
             try:
-                box.put(_judge_once(client, system, user, multi_turn=multi_turn))
+                _box.put(_judge_once(client, system, user, multi_turn=multi_turn))
             except Exception as exc:  # noqa: BLE001
-                box.put({"error": f"{type(exc).__name__}: {exc}",
+                _box.put({"error": f"{type(exc).__name__}: {exc}",
                          "_status": getattr(exc, "status_code", None)})
 
         threading.Thread(target=_call, daemon=True).start()

@@ -493,7 +493,7 @@ class _BudgetFallback:
     async def ainvoke(self, messages: Any, config: Any = None, **kwargs: Any) -> Any:
         try:
             return await _invoke(self._primary, messages, config, kwargs)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if not budget_refused(exc):
                 raise
             logger.warning("Gemini rejected thinking parameter; retrying at fallback level: %s", exc)
@@ -505,7 +505,7 @@ class _BudgetFallback:
             async for chunk in _stream(self._primary, messages, config, kwargs):
                 started = True
                 yield chunk
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if started or not budget_refused(exc):
                 raise
             logger.warning(

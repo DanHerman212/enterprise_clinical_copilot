@@ -339,27 +339,11 @@ def _literature_topic(state: dict[str, Any], question: str) -> str:
     return cleaned.strip(" ?.")[:120]
 
 
-def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
-                outpatient: bool, literature: bool = False) -> list[str]:
-    """Every chip this turn can offer, in priority order, before the cap is applied."""
-    text = _chart_text(state)
-    plan = _plan_text(state)
-    rows = _medication_rows(state)
-    sections = _sections(state)
-    meds_absent = _medications_absent(state)
-    labs = _labs(state)
-    risk = _risk(state)
+def _medication_chips(
+    plan: str, rows: list[str], *, medications_available: bool
+) -> list[str]:
     chips: list[str] = []
-
-    if literature or scope == "literature":
-        topic = _literature_topic(state, question)
-        chip = _filled(_LITERATURE, topic=topic)
-        return [chip] if chip else []
-
-    medications_available = bool(plan) and not meds_absent
-
-    taper_present = bool(medications_available
-                         and DRUG_CLASSES["taper"].search(plan))
+    taper_present = bool(medications_available and DRUG_CLASSES["taper"].search(plan))
     if taper_present:
         chip = _filled(_MED_TAPER, drug=_taper_drug(plan, rows))
         if chip:
@@ -367,8 +351,9 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
 
     anticoag = _first_class_drug(plan, "anticoagulant") if medications_available else ""
     if anticoag:
-        template = (_MED_ANTICOAG_MONITORED if _MONITORING_CUES.search(plan)
-                    else _MED_ANTICOAG)
+        template = (
+            _MED_ANTICOAG_MONITORED if _MONITORING_CUES.search(plan) else _MED_ANTICOAG
+        )
         chip = _filled(template, drug=anticoag)
         if chip:
             chips.append(chip)
@@ -385,26 +370,54 @@ def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
             chip = _filled(_MED_REGIMEN, first=first, second=second)
             if chip:
                 chips.append(chip)
+    return chips
+
+
+def _lab_chip(labs: list[dict[str, Any]]) -> str:
+    abnormal = _rank_abnormal(labs)
+    if abnormal:
+        worst = abnormal[0]
+        return _filled(
+            _LAB_ABNORMAL,
+            label=str(worst.get("label") or ""),
+            value=_formatted_value(worst),
+            unit=str(worst.get("unit") or "").strip(),
+        )
+    if len(labs) >= 2:
+        labels = [str(t.get("label") or "") for t in labs if t.get("label")]
+        if len(labels) >= 2:
+            return _filled(_LAB_NORMAL, first=labels[0], second=labels[1])
+    return ""
+
+
+def _candidates(*, state: dict[str, Any], scope: str | None, question: str,
+                outpatient: bool, literature: bool = False) -> list[str]:
+    """Every chip this turn can offer, in priority order, before the cap is applied."""
+    if literature or scope == "literature":
+        topic = _literature_topic(state, question)
+        chip = _filled(_LITERATURE, topic=topic)
+        return [chip] if chip else []
+
+    text = _chart_text(state)
+    plan = _plan_text(state)
+    rows = _medication_rows(state)
+    sections = _sections(state)
+    meds_absent = _medications_absent(state)
+    labs = _labs(state)
+    risk = _risk(state)
+
+    chips = _medication_chips(
+        plan, rows, medications_available=bool(plan) and not meds_absent
+    )
 
     if risk:
         chip = driver_question(_increasing_driver(risk) or _decreasing_driver(risk))
         if chip:
             chips.append(chip)
 
-    abnormal = _rank_abnormal(labs)
-    if abnormal:
-        worst = abnormal[0]
-        chip = _filled(_LAB_ABNORMAL, label=str(worst.get("label") or ""),
-                       value=_formatted_value(worst),
-                       unit=str(worst.get("unit") or "").strip())
-        if chip:
-            chips.append(chip)
-    elif len(labs) >= 2:
-        labels = [str(t.get("label") or "") for t in labs if t.get("label")]
-        if len(labels) >= 2:
-            chip = _filled(_LAB_NORMAL, first=labels[0], second=labels[1])
-            if chip:
-                chips.append(chip)
+    lab_chip = _lab_chip(labs)
+    if lab_chip:
+        chips.append(lab_chip)
 
     if state.get("command") != "summarize" and any(
             name in sections for name in

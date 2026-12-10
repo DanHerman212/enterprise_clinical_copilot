@@ -21,7 +21,6 @@ from langchain_core.messages import AIMessage
 
 from services.agent.engine import graph
 from services.agent.engine import model as model_gateway
-from services.agent.engine import model
 from services.agent.engine.mcp_client import PER_TOOL_CALL_LIMIT
 
 

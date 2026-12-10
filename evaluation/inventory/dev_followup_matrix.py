@@ -37,19 +37,19 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from shared.labels import driver_question, humanize  # noqa: E402
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
+from evaluation.platform import dev_suite
+from services.agent.engine.mcp_client import _presented_for_model
 from services.agent.postprocess import followups
-from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
-from services.agent.routing import routing  # noqa: E402
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
-from evaluation.platform import dev_suite  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
+from services.agent.routing import routing
+from services.mcp.tools import (
     discharge_medications,
     get_lab_trends,
     predict_readmission,
     rag_search,
     rag_search_sections,
 )
+from shared.labels import driver_question, humanize
 
 OUT = REPO / "evaluation" / "dev_followup_matrix.md"
 

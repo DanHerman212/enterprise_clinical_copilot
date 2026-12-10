@@ -6,8 +6,12 @@ from services.agent.presentation import (
     CATALOG_ID,
     SURFACE_ID,
 )
-from services.agent.presentation.domain import display_probability, humanize
-from services.agent.presentation.domain import _usable_articles
+from services.agent.presentation.domain import (
+    _usable_articles,
+    display_probability,
+    humanize,
+)
+
 
 def _band(probability: float, threshold: float) -> str:
     """low = below threshold · borderline = threshold to threshold + 0.08."""
@@ -146,6 +150,164 @@ def _comparative_matrix(estimate: dict | None,
     return component
 
 
+def _append_lab_card(
+    labs: dict | None,
+    literature_view: tuple[list[dict], str, bool] | None,
+    children: list[str],
+    components: list[dict],
+) -> tuple[list | None, str]:
+    lab_trends = (labs or {}).get("trends") if isinstance(labs, dict) else None
+    if literature_view is not None and isinstance(lab_trends, list) and lab_trends:
+        lab_trends = []
+    if not (isinstance(lab_trends, list) and lab_trends):
+        return lab_trends, ""
+    count = len(lab_trends)
+    lab_caption = (
+        f"{count} laboratory trajector{'y' if count == 1 else 'ies'} across "
+        "this admission."
+    )
+    children.append("labs")
+    components.append({
+        "id": "labs",
+        "component": "LabTrendCard",
+        "trends": lab_trends,
+        "synthetic": bool((labs or {}).get("synthetic")),
+        "note": str((labs or {}).get("note") or ""),
+    })
+    return lab_trends, lab_caption
+
+
+def _append_literature_body(
+    literature: dict | None,
+    literature_view: tuple[list[dict], str, bool],
+    comparison: dict | None,
+    children: list[str],
+    components: list[dict],
+) -> str:
+    articles, note, degraded = literature_view
+    if comparison is not None:
+        children.append("comparison")
+        components.append(comparison)
+    if not articles:
+        children += ["literature"]
+        components.append({
+            "id": "literature",
+            "component": "LiteratureList",
+            "articles": [],
+            "note": note,
+            "degraded": degraded,
+        })
+        return note
+    query_text = (literature or {}).get("query") or ""
+    return (
+        f"{len(articles)} PubMed record"
+        f"{'s' if len(articles) != 1 else ''} retrieved"
+        + (f" for \"{query_text}\"" if query_text else "")
+        + "."
+    )
+
+
+def _append_risk_body(
+    predict: dict | None,
+    estimate: dict | None,
+    narrative: dict | None,
+    lab_caption: str,
+    children: list[str],
+    components: list[dict],
+) -> str:
+    if predict is not None and estimate is None:
+        children += ["note"]
+        components.append({
+            "id": "note",
+            "component": "Text",
+            "text": "The readmission-risk service did not return "
+                    "a usable estimate for this question.",
+            "variant": "h2",
+        })
+        return (
+            "The readmission-risk service did not return a usable "
+            "estimate for this question."
+        )
+    if estimate is None:
+        return lab_caption or (
+            "No 30-day readmission risk estimate was requested for this question."
+        )
+    probability = float(estimate["probability"])
+    threshold = float(estimate["threshold"])
+    band = _band(probability, threshold)
+    shown = display_probability(probability)
+    factors = estimate.get("top_factors") or []
+
+    children += ["risk"]
+    components.append({
+        "id": "risk",
+        "component": "RiskInfluencers",
+        "decision": int(estimate.get("decision") or 0),
+        "probability": probability,
+        "threshold": threshold,
+        "factors": [
+            {
+                "label": humanize(f["feature"]),
+                "contribution": float(f["contribution"]),
+                **({"direction": f["direction"]}
+                   if isinstance(f.get("direction"), str) else {}),
+            }
+            for f in factors
+        ],
+    })
+
+    if narrative is not None:
+        return narrative["text"]
+    return (
+        f"{shown:.0%} 30-day readmission "
+        f"probability ({shown:.2f}), {band} at a {threshold:.2f} threshold."
+    )
+
+
+def _append_medication_grid(
+    medications: dict | None, children: list[str], components: list[dict]
+) -> None:
+    if medications is None or not (medications.get("medications") or []):
+        return
+    children.append("medications")
+    components.append({
+        "id": "medications",
+        "component": "MedicationGrid",
+        "medications": [
+            {
+                "medication": str(row.get("medication") or ""),
+                "dosage": str(row.get("dosage") or ""),
+                "frequency": str(row.get("frequency") or ""),
+                "context": str(row.get("route") or ""),
+            }
+            for row in medications["medications"]
+        ],
+        "dropped_count": len(medications.get("dropped") or []),
+        "returned_passages": int(medications.get("returned_passages") or 0),
+    })
+
+
+def _provenance_caption(
+    literature: dict | None,
+    literature_view: tuple[list[dict], str, bool] | None,
+    estimate: dict | None,
+) -> str | None:
+    if literature_view is not None:
+        articles, _, degraded = literature_view
+        query_text = (literature or {}).get("query") or ""
+        if degraded:
+            return "PubMed · unavailable · A2UI canvas"
+        prov_text = f"PubMed · {len(articles)} record(s)"
+        if query_text:
+            prov_text += f" for \"{query_text[:80]}\""
+        return f"{prov_text} · A2UI canvas"
+    if estimate:
+        model = estimate.get("model_version", "unknown")
+        feature_source = estimate.get("feature_source", "unknown")
+        return f"Model {model} · features from {feature_source} · A2UI canvas"
+    return None
+
+
 def compose_risk_canvas(predict: dict | None, rag: dict | None,
                         cite: int = 1, sections: tuple[str, ...] = (),
                         source: dict | None = None,
@@ -172,32 +334,10 @@ def compose_risk_canvas(predict: dict | None, rag: dict | None,
             "citations": narrative["citations"],
         })
 
-    lab_caption = ""
-    lab_trends = (labs or {}).get("trends") if isinstance(labs, dict) else None
     literature_view = _literature_view(literature)
-    if literature_view is not None and isinstance(lab_trends, list) and lab_trends:
-        lab_trends = []
-    if isinstance(lab_trends, list) and lab_trends:
-        count = len(lab_trends)
-        lab_caption = (
-            f"{count} laboratory trajector{'y' if count == 1 else 'ies'} across "
-            "this admission."
-        )
-        children.append("labs")
-        components.append({
-            "id": "labs",
-            "component": "LabTrendCard",
-            "trends": lab_trends,
-            "synthetic": bool((labs or {}).get("synthetic")),
-            "note": str((labs or {}).get("note") or ""),
-        })
+    lab_trends, lab_caption = _append_lab_card(labs, literature_view, children, components)
 
     estimate = _usable_estimate(predict)
-    if literature_view is not None:
-        articles, note, degraded = literature_view
-    else:
-        articles, note, degraded = [], "", False
-
     comparison = (
         _comparative_matrix(estimate, comparators,
                             extraction_degraded=comparison_degraded)
@@ -207,114 +347,27 @@ def compose_risk_canvas(predict: dict | None, rag: dict | None,
     )
 
     if literature_view is not None:
-        if comparison is not None:
-            children.append("comparison")
-            components.append(comparison)
-
-        if not articles:
-            children += ["literature"]
-            components.append({"id": "literature", "component": "LiteratureList",
-                               "articles": [],
-                               "note": note,
-                               "degraded": degraded})
-        query_text = (literature or {}).get("query") or ""
-        if articles:
-            fallback = (
-                f"{len(articles)} PubMed record"
-                f"{'s' if len(articles) != 1 else ''} retrieved"
-                + (f" for \"{query_text}\"" if query_text else "")
-                + "."
-            )
-        else:
-            fallback = note
-    elif predict is not None and estimate is None:
-        children += ["note"]
-        components.append({"id": "note", "component": "Text",
-                           "text": "The readmission-risk service did not return "
-                                   "a usable estimate for this question.",
-                           "variant": "h2"})
-        fallback = ("The readmission-risk service did not return a usable "
-                    "estimate for this question.")
-    elif estimate is None:
-        fallback = lab_caption or (
-            "No 30-day readmission risk estimate was requested for this question.")
+        fallback = _append_literature_body(
+            literature, literature_view, comparison, children, components
+        )
     else:
-        probability = float(estimate["probability"])
-        threshold = float(estimate["threshold"])
-        band = _band(probability, threshold)
-        shown = display_probability(probability)
-        factors = estimate.get("top_factors") or []
-
-        children += ["risk"]
-        components.append({
-            "id": "risk",
-            "component": "RiskInfluencers",
-            "decision": int(estimate.get("decision") or 0),
-            "probability": probability,
-            "threshold": threshold,
-            "factors": [
-                {
-                    "label": humanize(f["feature"]),
-                    "contribution": float(f["contribution"]),
-                    **({"direction": f["direction"]}
-                       if isinstance(f.get("direction"), str) else {}),
-                }
-                for f in factors
-            ],
-        })
-
-        if narrative is not None:
-            fallback = narrative["text"]
-        else:
-            fallback = (
-                f"{shown:.0%} 30-day readmission "
-                f"probability ({shown:.2f}), {band} at a {threshold:.2f} threshold."
-            )
+        fallback = _append_risk_body(
+            predict, estimate, narrative, lab_caption, children, components
+        )
 
     if (literature_view is None and comparison is not None
             and not (isinstance(lab_trends, list) and lab_trends)):
         children.append("comparison")
         components.append(comparison)
 
-    if medications is not None and (medications.get("medications") or []):
-        children.append("medications")
-        components.append({
-            "id": "medications",
-            "component": "MedicationGrid",
-            "medications": [
-                {
-                    "medication": str(row.get("medication") or ""),
-                    "dosage": str(row.get("dosage") or ""),
-                    "frequency": str(row.get("frequency") or ""),
-                    "context": str(row.get("route") or ""),
-                }
-                for row in medications["medications"]
-            ],
-            "dropped_count": len(medications.get("dropped") or []),
-            "returned_passages": int(medications.get("returned_passages") or 0),
-        })
+    _append_medication_grid(medications, children, components)
 
-    if literature_view is not None:
-        query_text = (literature or {}).get("query") or ""
-        if degraded:
-            prov_text = "PubMed · unavailable · A2UI canvas"
-        else:
-            prov_text = f"PubMed · {len(articles)} record(s)"
-            if query_text:
-                prov_text += f" for \"{query_text[:80]}\""
-            prov_text += " · A2UI canvas"
-    elif estimate:
-        model = estimate.get('model_version', 'unknown')
-        feature_source = estimate.get('feature_source', 'unknown')
-        prov_text = f"Model {model} · features from {feature_source} · A2UI canvas"
-    else:
-        prov_text = None
+    prov_text = _provenance_caption(literature, literature_view, estimate)
     if prov_text is not None:
         children.append("prov")
         components.append({"id": "prov", "component": "Text",
                            "text": prov_text,
                            "variant": "caption"})
-
 
     if not eligible:
         components = [c for c in components

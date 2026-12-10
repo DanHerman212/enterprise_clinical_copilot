@@ -1,13 +1,13 @@
 """HTTP surface for the agent, for Django to proxy to."""
 
 import asyncio
-from contextlib import asynccontextmanager
 import json
 import logging
 import os
 import re
-from typing import Any
 import uuid
+from contextlib import asynccontextmanager
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -19,15 +19,23 @@ from services.agent.ingress.contracts import AgentRequestError, parse_agent_requ
 from services.agent.routing import encounter, routing
 from services.agent.telemetry import observability, stages
 from services.agent.turn import (
-    AgentAnswerUnavailable,
     MCP_TRANSPORT,
-    StageLog as _StageLog,
+    AgentAnswerUnavailable,
     _response_fields,
     ask,
-    compose_success as _compose_success,
     final_message,
-    finish_reason as _finish_reason,
     toolbox,
+)
+from services.agent.turn import (
+    StageLog as _StageLog,
+)
+from services.agent.turn import (
+    compose_success as _compose_success,
+)
+from services.agent.turn import (
+    finish_reason as _finish_reason,
+)
+from services.agent.turn import (
     unserved_admission as _unserved_admission,
 )
 from services.mcp.runtime import requires_cloud_run_auth, timeout_chain
@@ -130,7 +138,7 @@ async def _run_chain(
 ) -> dict:
     """The seam the route tests stub through."""
     return await turn.run_chain(
-        parsed, on_event=on_event, ask=ask, toolbox=toolbox,
+        parsed, on_event=on_event, ask_fn=ask, toolbox_fn=toolbox,
         deadline=ASK_TIMEOUT_SECONDS,
     )
 

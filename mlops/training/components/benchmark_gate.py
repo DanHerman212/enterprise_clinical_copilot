@@ -12,7 +12,6 @@ artifact rather than a parameter — and a minimum margin is required so a 0.000
 
 from typing import NamedTuple
 
-from kfp import dsl
 from ._baselines import hospital_aucpr
 from ._image import TRAINING_IMAGE, component
 

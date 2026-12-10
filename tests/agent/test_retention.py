@@ -13,7 +13,7 @@ counted, and a truncated line is kept rather than silently treated as rubbish.
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -21,9 +21,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.agent import retention  # noqa: E402
+from scripts.agent import retention
 
-NOW = datetime(2026, 9, 18, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 18, 12, 0, tzinfo=UTC)
 
 
 def _record(at=None, prompt="risk"):
@@ -50,7 +50,7 @@ def _write(path, lines):
 
 # The clock the archive-age tests use. Given rather than read, so a test about a
 # ninety-day window does not change meaning with the calendar.
-ARCHIVE_NOW = datetime(2026, 10, 12, 12, 0, tzinfo=timezone.utc)
+ARCHIVE_NOW = datetime(2026, 10, 12, 12, 0, tzinfo=UTC)
 
 
 def _dated(path, days_ago):
@@ -156,7 +156,7 @@ def test_an_unparseable_timestamp_counts_as_undated(raw):
 
 
 def test_a_timestamp_without_a_zone_is_read_as_utc():
-    assert retention._record_time({"at": "2026-09-18T12:00:00"}).tzinfo == timezone.utc
+    assert retention._record_time({"at": "2026-09-18T12:00:00"}).tzinfo == UTC
 
 
 def test_the_archive_retention_sweeps_is_inside_the_sweep_pattern():

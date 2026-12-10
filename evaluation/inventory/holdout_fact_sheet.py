@@ -24,17 +24,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from services.agent.engine.mcp_client import _presented_for_model  # noqa: E402
-from services.mcp.retrieval.sections import KNOWN_HEADINGS  # noqa: E402
-from services.mcp.tools import (  # noqa: E402
-    discharge_medications,
-    get_lab_trends,
-    predict_readmission,
-    rag_search_sections,
-)
-from shared.labels import driver_question, humanize  # noqa: E402
-
-from evaluation.inventory.dev_fact_sheet import (  # noqa: E402
+from evaluation.inventory.dev_fact_sheet import (
     DRUG_CLASSES,
     INVENTORY,
     _as_text,
@@ -52,7 +42,16 @@ from evaluation.inventory.dev_fact_sheet import (  # noqa: E402
     _whole_days,
     heading_sets,
 )
-from evaluation.platform import dev_suite  # noqa: E402
+from evaluation.platform import dev_suite
+from services.agent.engine.mcp_client import _presented_for_model
+from services.mcp.retrieval.sections import KNOWN_HEADINGS
+from services.mcp.tools import (
+    discharge_medications,
+    get_lab_trends,
+    predict_readmission,
+    rag_search_sections,
+)
+from shared.labels import driver_question, humanize
 
 OUT = REPO / "evaluation" / "holdout_cohort_fact_sheet.md"
 

@@ -22,9 +22,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import services.mcp.tools.prediction as pr
-from services.agent.engine import graph
-from services.agent.engine import mcp_client
-from services.agent.engine import prompts
+from services.agent.engine import graph, mcp_client, prompts
 from services.agent.postprocess.guardrail import (
     normalise_factor_values,
     verify_risk_numbers,

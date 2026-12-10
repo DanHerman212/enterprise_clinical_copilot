@@ -25,20 +25,17 @@ from __future__ import annotations
 import asyncio
 import re
 
+import httpx
 import pytest
 from google.api_core import exceptions as google_exceptions
 from langchain_core.messages import AIMessage
-
-import httpx
 
 from services.agent.engine import graph, prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations
 from services.agent.postprocess import guardrail as guard
 from services.agent.presentation import a2ui
-from services.mcp.tools import literature
-from services.mcp.tools import retrieval
-
+from services.mcp.tools import literature, retrieval
 
 # --- Workstream 1: a caret-less bracket inside a cluster is a marker too ------------
 

@@ -16,15 +16,12 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from services.agent.engine.mcp_client import (
-    _render_tool_result,
     _presented_for_model,
+    _render_tool_result,
 )
 from services.agent.postprocess import followups
 from services.agent.routing import admission_context
-
 
 #: The risk result Gate 3 was answered from, and the manifest it contradicted.
 RISK = {
@@ -122,7 +119,7 @@ def test_the_chip_generator_asks_about_the_top_increasing_factor():
 # --- 2. the marker is printed ready to copy ----------------------------------------
 
 def _rendered(payload):
-    import json  # noqa: PLC0415
+    import json
 
     return json.loads(_render_tool_result(payload))
 

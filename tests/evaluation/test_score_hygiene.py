@@ -34,7 +34,7 @@ class _Recorder:
     def __init__(self) -> None:
         self.scores: list[dict] = []
 
-    def create_score(self, **kwargs) -> None:  # noqa: D401 - a stub, not a writer
+    def create_score(self, **kwargs) -> None:
         self.scores.append(kwargs)
 
     def flush(self) -> None:

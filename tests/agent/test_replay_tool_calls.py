@@ -19,7 +19,6 @@ the record is what carries the numbered text into the window.
 import asyncio
 
 import pytest
-
 from langchain_core.messages import AIMessage, HumanMessage
 
 from services.agent.engine import graph

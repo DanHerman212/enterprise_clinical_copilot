@@ -19,14 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from unittest.mock import patch
 
 import pytest
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import deterministic
-from services.agent.engine import gateway
-from services.agent.engine import graph
+from services.agent.engine import deterministic, gateway, graph
 from services.agent.engine import model as model_gateway
 from services.agent.routing import routing
 from services.mcp import config

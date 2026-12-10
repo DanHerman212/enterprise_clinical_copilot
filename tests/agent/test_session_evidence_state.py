@@ -26,16 +26,11 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from services.agent import turn
-from services.agent.engine import deterministic
-from services.agent.engine import graph
-from services.agent.engine import mcp_client
+from services.agent.engine import deterministic, graph, mcp_client
 from services.agent.engine import model as model_gateway
 from services.agent.engine.deterministic import run_command
 from services.agent.engine.mcp_client import MCPToolbox
-from services.agent.postprocess import answer
-from services.agent.postprocess import citations
-from services.agent.postprocess import evidence_state
-from services.agent.postprocess import guardrail
+from services.agent.postprocess import answer, citations, evidence_state, guardrail
 from services.agent.postprocess.evidence_state import (
     ABSENT,
     PRESENT,

@@ -23,20 +23,18 @@ from unittest.mock import patch
 
 import pytest
 
-from services.agent.engine import deterministic
-from services.agent.engine import model as model_gateway
 from services.agent.engine import graph
-from services.agent.engine import model as model_turn
-from services.agent.routing import encounter, routing
+from services.agent.engine import model as model_gateway
+from services.agent.engine.deterministic import run_command
 from services.agent.postprocess import answer
 from services.agent.presentation.a2ui import compose_presentation
-from services.agent.engine.deterministic import run_command
+from services.agent.routing import encounter, routing
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS  # noqa: E402
+from evaluation.outpatient_oracle import OUTPATIENT_HADM_IDS
 
 SUMMARIZE = routing.command_for("summarize")
 OUTPATIENT = sorted(OUTPATIENT_HADM_IDS)

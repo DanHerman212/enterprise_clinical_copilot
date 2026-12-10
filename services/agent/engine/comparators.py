@@ -521,7 +521,7 @@ async def _structured_reply(
             what="the literature extraction",
             attempts=STRUCTURED_MAX_ATTEMPTS,
         )
-    except Exception as exc:  # noqa: BLE001 - re-raised below unless it is capacity
+    except Exception as exc:
         if not _rate_limited(exc):
             raise
         logger.warning(
@@ -682,6 +682,80 @@ async def derive_target(llm, sections: dict | None, *, config: dict | None = Non
     )
 
 
+def _verify_comparator_eligibility(
+    row: dict, pmid: str, article: dict, target: ClinicalTarget
+) -> str:
+    if not is_pediatric_target(target) and names_pediatric_population(
+        article.get("title"), article.get("journal"),
+        row.get("cohort_summary"), article.get("abstract"),
+    ):
+        return f"pmid {pmid} is a cohort of children and this admission is not"
+    if row.get("clinical_match") is False:
+        declined = " ".join(str(row.get("rationale") or "").split())[:160]
+        return f"pmid {pmid} was declined: {declined or 'no rationale given'}"
+    if not _cohort_matches_patient_age(
+        row.get("cohort_summary"), row.get("rate_sentence"), target.patient_age
+    ):
+        return (
+            f"pmid {pmid} reports its rate for an age-restricted population that "
+            f"excludes this patient (age {target.patient_age})"
+        )
+    raw_horizon = row.get("horizon_days")
+    if raw_horizon is None:
+        return f"pmid {pmid} states no horizon"
+    try:
+        horizon = int(raw_horizon)
+    except (TypeError, ValueError):
+        return f"pmid {pmid} states no horizon"
+    if horizon != _COMPARATOR_HORIZON_DAYS:
+        return f"pmid {pmid} horizon is {horizon} days, not 30"
+    return ""
+
+
+def _verify_comparator_sentence(pmid: str, article: dict, sentence: str) -> str:
+    abstract = " ".join(str(article.get("abstract") or "").split())
+    if not sentence:
+        return f"pmid {pmid} quotes no sentence"
+    if sentence not in abstract:
+        return f"pmid {pmid} rate_sentence is not verbatim from the abstract"
+    if not _THIRTY_DAY.search(sentence):
+        if _OTHER_HORIZON.search(sentence):
+            return f"pmid {pmid} rate_sentence states a different horizon"
+        if not _THIRTY_DAY.search(_horizon_context(article, sentence)):
+            return (
+                f"pmid {pmid} states no 30-day horizon in its sentence, its title "
+                "or the lines before it"
+            )
+    return ""
+
+
+def _verify_comparator_rate(
+    pmid: str, row: dict, sentence: str
+) -> tuple[str, str, str]:
+    rate, kind = normalise_rate(row.get("reported_rate"))
+    figures = _NUMBER.findall(rate)
+    if not figures:
+        return rate, kind, f"pmid {pmid} states no numeric rate"
+    if any(_is_dispersion_figure(fig, sentence) for fig in figures):
+        return rate, kind, (
+            f"pmid {pmid} rate {rate} is the dispersion term of its own sentence, not "
+            "the cohort rate"
+        )
+    if (
+        figures[0] not in _PERCENT_IN_TEXT.findall(sentence)
+        and not (figures[0] in {"0", "0.0"} and _VERBAL_ZERO.search(sentence))
+        and not _shares_a_percent_sign(figures, sentence)
+    ):
+        return rate, kind, f"pmid {pmid} rate {rate} is not the figure its own sentence states"
+    owned = _thirty_day_rate(sentence) if _OTHER_HORIZON.search(sentence) else None
+    if owned is not None and figures[0] != owned:
+        return rate, kind, (
+            f"pmid {pmid} rate {rate} is not the figure its 30-day horizon states "
+            f"({owned}%)"
+        )
+    return rate, kind, ""
+
+
 def verify_comparator(row: dict | None, articles: dict[str, dict],
                       target: ClinicalTarget) -> tuple[dict | None, str]:
     """One proposed row, verified against the record it claims to come from."""
@@ -691,62 +765,19 @@ def verify_comparator(row: dict | None, articles: dict[str, dict],
     article = articles.get(pmid)
     if article is None:
         return None, f"pmid {pmid or '(none)'} is not one this search retrieved"
-    if not is_pediatric_target(target) and names_pediatric_population(
-        article.get("title"), article.get("journal"),
-        row.get("cohort_summary"), article.get("abstract"),
-    ):
-        return None, f"pmid {pmid} is a cohort of children and this admission is not"
-    if row.get("clinical_match") is False:
-        declined = " ".join(str(row.get("rationale") or "").split())[:160]
-        return None, f"pmid {pmid} was declined: {declined or 'no rationale given'}"
-    if not _cohort_matches_patient_age(
-        row.get("cohort_summary"), row.get("rate_sentence"), target.patient_age
-    ):
-        return None, (
-            f"pmid {pmid} reports its rate for an age-restricted population that "
-            f"excludes this patient (age {target.patient_age})"
-        )
-    try:
-        horizon = int(row.get("horizon_days"))
-    except (TypeError, ValueError):
-        return None, f"pmid {pmid} states no horizon"
-    if horizon != _COMPARATOR_HORIZON_DAYS:
-        return None, f"pmid {pmid} horizon is {horizon} days, not 30"
 
-    abstract = " ".join(str(article.get("abstract") or "").split())
+    eligibility_err = _verify_comparator_eligibility(row, pmid, article, target)
+    if eligibility_err:
+        return None, eligibility_err
+
     sentence = " ".join(str(row.get("rate_sentence") or "").split())
-    if not sentence:
-        return None, f"pmid {pmid} quotes no sentence"
-    if sentence not in abstract:
-        return None, f"pmid {pmid} rate_sentence is not verbatim from the abstract"
-    if not _THIRTY_DAY.search(sentence):
-        if _OTHER_HORIZON.search(sentence):
-            return None, f"pmid {pmid} rate_sentence states a different horizon"
-        if not _THIRTY_DAY.search(_horizon_context(article, sentence)):
-            return None, (
-                f"pmid {pmid} states no 30-day horizon in its sentence, its title "
-                "or the lines before it"
-            )
+    sentence_err = _verify_comparator_sentence(pmid, article, sentence)
+    if sentence_err:
+        return None, sentence_err
 
-    rate, kind = normalise_rate(row.get("reported_rate"))
-    figures = _NUMBER.findall(rate)
-    if not figures:
-        return None, f"pmid {pmid} states no numeric rate"
-    if any(_is_dispersion_figure(fig, sentence) for fig in figures):
-        return None, (
-            f"pmid {pmid} rate {rate} is the dispersion term of its own sentence, not "
-            f"the cohort rate"
-        )
-    if figures[0] not in _PERCENT_IN_TEXT.findall(sentence):
-        if not (figures[0] in {"0", "0.0"} and _VERBAL_ZERO.search(sentence)) \
-                and not _shares_a_percent_sign(figures, sentence):
-            return None, f"pmid {pmid} rate {rate} is not the figure its own sentence states"
-    owned = _thirty_day_rate(sentence) if _OTHER_HORIZON.search(sentence) else None
-    if owned is not None and figures[0] != owned:
-        return None, (
-            f"pmid {pmid} rate {rate} is not the figure its 30-day horizon states "
-            f"({owned}%)"
-        )
+    rate, kind, rate_err = _verify_comparator_rate(pmid, row, sentence)
+    if rate_err:
+        return None, rate_err
 
     return {
         "pmid": pmid,

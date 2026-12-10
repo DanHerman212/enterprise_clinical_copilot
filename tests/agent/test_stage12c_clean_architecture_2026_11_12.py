@@ -321,7 +321,7 @@ def test_a_list_with_no_supply_reads_exactly_as_it_did():
 
 
 def test_the_dosing_chip_never_asks_about_a_supply():
-    from services.agent.postprocess import followups  # noqa: PLC0415
+    from services.agent.postprocess import followups
 
     state = {"tool_calls": [{"name": "discharge_medications", "response": {
         "returned": 1, "passages": [{"section": "discharge_medications",

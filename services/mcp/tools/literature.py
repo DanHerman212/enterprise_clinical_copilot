@@ -7,11 +7,15 @@ import logging
 import math
 import re
 import weakref
-import xml.etree.ElementTree as ElementTree
-from typing import Annotated, Any, Sequence
+from typing import TYPE_CHECKING, Annotated, Any, Sequence
 
 import httpx
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as DefusedET
 from pydantic import Field
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 from ..config import NCBI_API_KEY, NCBI_EMAIL, NCBI_EUTILS_BASE, NCBI_TIMEOUT_SECONDS
 from ..contracts import LiteratureResult, ToolError, tool_error
@@ -95,7 +99,7 @@ def _request_params() -> dict[str, str]:
     return params
 
 
-def _text(node: ElementTree.Element | None) -> str:
+def _text(node: Element | None) -> str:
     if node is None:
         return ""
     return " ".join("".join(node.itertext()).split())
@@ -137,7 +141,7 @@ def _is_placeholder_title(text: str) -> bool:
     return core in _TITLE_PLACEHOLDERS
 
 
-def _title(article: ElementTree.Element) -> str:
+def _title(article: Element) -> str:
     for path in (".//Article/ArticleTitle", ".//Article/VernacularTitle"):
         candidate = _strip_title_brackets(_text(article.find(path)))
         if not _is_placeholder_title(candidate):
@@ -145,7 +149,7 @@ def _title(article: ElementTree.Element) -> str:
     return UNTITLED_ARTICLE
 
 
-def _pub_date(article: ElementTree.Element) -> str:
+def _pub_date(article: Element) -> str:
     published = article.find(".//Journal/JournalIssue/PubDate")
     if published is None:
         return ""
@@ -160,7 +164,7 @@ def _pub_date(article: ElementTree.Element) -> str:
     return " ".join(part for part in parts if part)
 
 
-def _abstract(article: ElementTree.Element) -> str:
+def _abstract(article: Element) -> str:
     parts: list[str] = []
     for node in article.findall(".//Abstract/AbstractText"):
         text = _text(node)
@@ -171,7 +175,7 @@ def _abstract(article: ElementTree.Element) -> str:
     return " ".join(parts)
 
 
-def _authors(article: ElementTree.Element) -> str:
+def _authors(article: Element) -> str:
     names: list[str] = []
     for node in article.findall(".//AuthorList/Author"):
         last = _text(node.find("LastName"))
@@ -200,7 +204,7 @@ def _pmids(payload: Any) -> list[str]:
     return [str(identifier) for identifier in identifiers if str(identifier)]
 
 
-def _articles(root: ElementTree.Element) -> list[dict[str, str]]:
+def _articles(root: Element) -> list[dict[str, str]]:
     articles: list[dict[str, str]] = []
     for node in root.findall(".//PubmedArticle"):
         pmid = _text(node.find(".//MedlineCitation/PMID"))
@@ -283,8 +287,8 @@ async def _search(query: str, *, retmax: int, reldate_days: int) -> LiteratureRe
         return _degraded(query, "literature_failed", f"unreadable response: {exc}")
 
     try:
-        articles = _articles(ElementTree.fromstring(body))
-    except ElementTree.ParseError as exc:
+        articles = _articles(DefusedET.fromstring(body))
+    except (DefusedET.ParseError, DefusedXmlException) as exc:
         return _degraded(query, "literature_failed", f"unparsable xml: {exc}")
 
     if not articles:

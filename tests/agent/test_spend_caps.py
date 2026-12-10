@@ -10,13 +10,6 @@ from langchain_core.messages import AIMessage
 
 import services.agent.engine.mcp_client as mc
 import services.mcp.server as ms
-from services.mcp.runtime import (
-    Timeouts,
-    positive_int_env,
-    requires_cloud_run_auth,
-    resolve_project_id,
-    timeout_chain,
-)
 from services.agent.engine.graph import (
     BUDGET_EXHAUSTED_ANSWER,
     MAX_TOOL_CALLS_PER_TURN,
@@ -25,6 +18,13 @@ from services.agent.engine.graph import (
     _execute_tool_calls,
 )
 from services.agent.engine.mcp_client import MCPToolbox
+from services.mcp.runtime import (
+    Timeouts,
+    positive_int_env,
+    requires_cloud_run_auth,
+    resolve_project_id,
+    timeout_chain,
+)
 
 
 def _run(coro):

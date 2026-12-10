@@ -18,7 +18,7 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _clean_encounter_state():
-    from services.agent.routing import encounter  # noqa: PLC0415
+    from services.agent.routing import encounter
 
     encounter.set_current(None)
     yield

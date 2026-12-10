@@ -48,7 +48,7 @@ export RAG_CORPUS="${RAG_CORPUS:-demo}"
 # Forward the reuse source only when the caller set it — including when they set
 # it to the empty string, which is the documented "full embed" switch. Unset here
 # means the pipeline derives the fingerprint-keyed artifact itself.
-if [ -n "${PREVIOUS_INGEST_URI+set}" ]; then
+if [[ -n "${PREVIOUS_INGEST_URI+set}" ]]; then
   export PREVIOUS_INGEST_URI
 fi
 export EMBED_WORKERS="${EMBED_WORKERS:-1}"

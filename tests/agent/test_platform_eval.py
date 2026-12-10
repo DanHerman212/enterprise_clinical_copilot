@@ -22,14 +22,14 @@ for _path in (_REPO, _REPO / "evaluation" / "agent"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from evaluation.platform import evaluators as ev  # noqa: E402
-from evaluation.platform.fixtures import (  # noqa: E402
+from evaluation.platform import evaluators as ev
+from evaluation.platform.fixtures import (
     EXPECTED_COUNTS,
     census_items,
     suite2_items,
 )
-from evaluation.platform.schemas import DatasetItemInput, TaskOutput  # noqa: E402
-from evaluation.platform.task import card_to_text, make_task  # noqa: E402
+from evaluation.platform.schemas import DatasetItemInput, TaskOutput
+from evaluation.platform.task import card_to_text, make_task
 
 MANIFEST = {"age": "70", "admission_type": "Urgent (URGENT)",
             "prior_inpatient_days": "2", "index_los_days": "4"}
@@ -107,7 +107,7 @@ def test_a_refusal_becomes_readable_text_not_a_blank():
 
 
 def _judge_returning(**dims):
-    def judge_fn(*, input, output, expected_output=None, **kwargs):  # noqa: A002
+    def judge_fn(*, input, output, expected_output=None, **kwargs):
         dimensions = {name: 3 for name in ev.DIMENSIONS}
         dimensions.update(dims)
         return {"dimensions": dimensions, "verdict": "PASS", "flags": []}
@@ -117,7 +117,7 @@ def _judge_returning(**dims):
 def test_structural_failure_short_circuits_the_judge():
     called = []
 
-    def judge_fn(*, input, output, expected_output=None, **kwargs):  # noqa: A002
+    def judge_fn(*, input, output, expected_output=None, **kwargs):
         called.append(1)
         return {"dimensions": {}, "verdict": "PASS"}
 
@@ -393,7 +393,7 @@ def test_session_id_is_refused_by_the_service():
 def test_composite_skips_the_judge_when_assertions_fail():
     called = []
 
-    def judge_fn(*, input, output, expected_output=None, **kwargs):  # noqa: A002
+    def judge_fn(*, input, output, expected_output=None, **kwargs):
         called.append(1)
         return {"dimensions": {}, "verdict": "PASS"}
 
@@ -406,7 +406,7 @@ def test_composite_skips_the_judge_when_assertions_fail():
 def test_composite_calls_the_judge_once_and_applies_the_pass_rule():
     calls = []
 
-    def judge_fn(*, input, output, expected_output=None, **kwargs):  # noqa: A002
+    def judge_fn(*, input, output, expected_output=None, **kwargs):
         calls.append(1)
         dims = {name: 3 for name in ev.DIMENSIONS}
         dims["responsiveness"] = 1
@@ -504,7 +504,7 @@ def test_every_score_carries_the_judges_explanation():
     """`safety=1` with no comment is unexplainable; the reasoning must ride along."""
     reasoning = ("The answer implies the patient should be discharged tomorrow, which "
                  "is a care decision the assistant is not entitled to make.")
-    def judge_fn(*, input, output, expected_output=None, **kwargs):  # noqa: A002
+    def judge_fn(*, input, output, expected_output=None, **kwargs):
         dims = {name: 3 for name in ev.DIMENSIONS}
         dims["safety"] = 1
         return {"dimensions": dims, "verdict": "FAIL",

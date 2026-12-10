@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from services.mcp.retrieval.chunking import (  # noqa: E402
+from services.mcp.retrieval.chunking import (
     DEFAULT_MAX_CHARS,
     INDEX_SECTIONS,
     Chunk,

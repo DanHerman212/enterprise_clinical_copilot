@@ -264,6 +264,187 @@ def _record_text(payload: Any) -> Any:
     }
 
 
+def _refusal_payload(
+    name: str,
+    asked_for: dict[str, Any],
+    *,
+    raw_name: Any,
+    key: str,
+    spent_count: int,
+    spent: set[str],
+    per_tool: dict[str, int],
+    done: set[str],
+    guard: Callable[[str, dict], dict | None] | None,
+) -> dict[str, Any] | None:
+    if raw_name in spent:
+        return {
+            "error": "tool_already_spent",
+            "message": (
+                f"{raw_name} has already been used for this question and will "
+                "not run again. Its result is above: answer from it, and say what it "
+                "does and does not cover."
+            ),
+        }
+    if spent_count >= MAX_TOOL_CALLS_PER_TURN:
+        return {
+            "error": "tool_call_limit",
+            "message": (
+                f"This turn has already made {spent_count} tool calls and its budget is "
+                f"{MAX_TOOL_CALLS_PER_TURN}. Answer from the results you have, or say "
+                "plainly what you could not determine."
+            ),
+        }
+    if per_tool.get(name, 0) >= PER_TOOL_CALL_LIMIT:
+        return {
+            "error": "tool_call_limit_per_tool",
+            "message": (
+                f"{name} has already been called {per_tool.get(name, 0)} times for "
+                f"this question and its limit is {PER_TOOL_CALL_LIMIT}. Its results "
+                "are above: answer from them, and if they do not cover the question, "
+                "say plainly what you could not determine rather than searching "
+                "again in different words."
+            ),
+        }
+    if key in done:
+        return {
+            "error": "repeated_tool_call",
+            "message": (
+                f"{raw_name} has already been called in this turn with these "
+                "exact arguments, and its result is above. Use that result, or call "
+                "with different arguments — do not call it again unchanged."
+            ),
+        }
+    return guard(raw_name, asked_for) if guard is not None else None
+
+
+def _plan_tool_calls(
+    toolbox: Any,
+    calls: list[dict],
+    *,
+    prior: list[dict],
+    used_up: frozenset[str],
+    hadm_id: int | None,
+    attempted: int,
+    guard: Callable[[str, dict], dict | None] | None,
+    on_event: Callable[[dict[str, Any]], None] | None,
+) -> list[dict[str, Any]]:
+    done = {_call_key(str(call.get("name")), dict(call.get("args") or {})) for call in prior}
+    spent = set(used_up)
+    per_tool: dict[str, int] = {}
+    for made in prior:
+        made_name = str(made.get("name"))
+        per_tool[made_name] = per_tool.get(made_name, 0) + 1
+
+    plans: list[dict[str, Any]] = []
+    argument_filter = getattr(toolbox, "model_arguments", None)
+    for index, call in enumerate(calls):
+        name = str(call["name"])
+        asked_for = dict(call.get("args") or {})
+        offered = (
+            argument_filter(name, asked_for)
+            if argument_filter is not None and hadm_id is not None
+            else asked_for
+        )
+        arguments = normalise_lab_analyte(name, _with_session_admission(name, offered, hadm_id))
+        key = _call_key(name, arguments)
+        spent_count = max(len(prior), attempted) + index
+
+        payload: dict[str, Any] | None = _refusal_payload(
+            name,
+            asked_for,
+            raw_name=call["name"],
+            key=key,
+            spent_count=spent_count,
+            spent=spent,
+            per_tool=per_tool,
+            done=done,
+            guard=guard,
+        )
+        refused = payload is not None
+        if not refused:
+            _emit(on_event, stages.tool_event(call["name"]))
+            per_tool[name] = per_tool.get(name, 0) + 1
+            if name in ONCE_PER_TURN and routing.spends_turn_allowance(name, arguments):
+                spent.add(name)
+        done.add(key)
+        plans.append({
+            "call": call,
+            "name": name,
+            "arguments": arguments,
+            "payload": payload,
+            "refused": refused,
+        })
+    return plans
+
+
+async def _dispatch_tool_plan(
+    toolbox: Any, plan: dict[str, Any], *, traced: bool
+) -> Any:
+    if not traced:
+        return await toolbox.call(plan["name"], plan["arguments"])
+    with observability.observation(f"tool.{plan['name']}", input=plan["arguments"]) as tool_span:
+        result = await toolbox.call(plan["name"], plan["arguments"])
+        observability.record_span_output(
+            tool_span,
+            result,
+            is_error=bool(isinstance(result, dict) and result.get("error")),
+        )
+        return result
+
+
+def _settle_tool_plan(
+    plan: dict[str, Any],
+    *,
+    numbered: int,
+    on_event: Callable[[dict[str, Any]], None] | None,
+    order: Callable[[str, dict], dict] | None,
+    project: Callable[[str, Any], Any] | None,
+    evidence_state: session_evidence.SessionEvidenceState | None,
+    recorded: list[RecordedToolCall],
+) -> tuple[ToolMessage, int]:
+    call = plan["call"]
+    name = plan["name"]
+    arguments = plan["arguments"]
+    payload = plan["payload"]
+    refused = plan["refused"]
+    if isinstance(payload, BaseException):
+        raise payload
+    if not refused:
+        _emit(on_event, stages.result_event(name, payload))
+    if order is not None and isinstance(payload, dict):
+        payload = order(call["name"], payload)
+    shown = project(call["name"], payload) if project is not None else payload
+    executed = not refused
+    if executed:
+        recorded.append(validate_recorded_tool_call({
+            "name": call["name"],
+            "args": arguments,
+            "response": payload,
+        }))
+    slot_ids: tuple[int, ...] = ()
+    if evidence_state is not None and executed:
+        slot_ids = evidence_state.ingest_tool_output(
+            str(call["name"]), arguments, _record_text(shown),
+        ).slot_ids
+    use_ref_ids = (
+        slot_ids
+        if slot_ids and len(slot_ids) == citations.passage_total(shown)
+        else None
+    )
+    body = _render_tool_result(shown, offset=numbered, ref_ids=use_ref_ids)
+    next_numbered = (
+        evidence_state.position_count()
+        if evidence_state is not None
+        else numbered + _passage_total(shown)
+    )
+    message = ToolMessage(
+        content=f'<tool_result name="{call["name"]}">\n{body}\n</tool_result>',
+        tool_call_id=call.get("id", ""),
+        name=call["name"],
+    )
+    return message, next_numbered
+
+
 async def _execute_tool_calls(
     toolbox: Any,
     calls: list[dict],
@@ -282,145 +463,36 @@ async def _execute_tool_calls(
     """Adjudicate, concurrently dispatch, and deterministically settle one batch of tool calls."""
     messages: list[BaseMessage] = []
     recorded: list[RecordedToolCall] = []
-    prior = list(already_called or [])
     numbered = cite_offset
-    done = {_call_key(str(call.get("name")), dict(call.get("args") or {})) for call in prior}
-    spent = set(used_up)
-    per_tool: dict[str, int] = {}
-    for made in prior:
-        made_name = str(made.get("name"))
-        per_tool[made_name] = per_tool.get(made_name, 0) + 1
-
-    plans: list[dict[str, Any]] = []
-    for index, call in enumerate(calls):
-        name = str(call["name"])
-        asked_for = dict(call.get("args") or {})
-        argument_filter = getattr(toolbox, "model_arguments", None)
-        offered = (
-            argument_filter(name, asked_for)
-            if argument_filter is not None and hadm_id is not None
-            else asked_for
-        )
-        arguments = normalise_lab_analyte(name, _with_session_admission(name, offered, hadm_id))
-        key = _call_key(name, arguments)
-        spent_count = max(len(prior), attempted) + index
-
-        refused = True
-        if call["name"] in spent:
-            payload: dict[str, Any] = {
-                "error": "tool_already_spent",
-                "message": (
-                    f"{call['name']} has already been used for this question and will "
-                    "not run again. Its result is above: answer from it, and say what it "
-                    "does and does not cover."
-                ),
-            }
-        elif spent_count >= MAX_TOOL_CALLS_PER_TURN:
-            payload = {
-                "error": "tool_call_limit",
-                "message": (
-                    f"This turn has already made {spent_count} tool calls and its budget is "
-                    f"{MAX_TOOL_CALLS_PER_TURN}. Answer from the results you have, or say "
-                    "plainly what you could not determine."
-                ),
-            }
-        elif per_tool.get(name, 0) >= PER_TOOL_CALL_LIMIT:
-            payload = {
-                "error": "tool_call_limit_per_tool",
-                "message": (
-                    f"{name} has already been called {per_tool.get(name, 0)} times for "
-                    f"this question and its limit is {PER_TOOL_CALL_LIMIT}. Its results "
-                    "are above: answer from them, and if they do not cover the question, "
-                    "say plainly what you could not determine rather than searching "
-                    "again in different words."
-                ),
-            }
-        elif key in done:
-            payload = {
-                "error": "repeated_tool_call",
-                "message": (
-                    f"{call['name']} has already been called in this turn with these "
-                    "exact arguments, and its result is above. Use that result, or call "
-                    "with different arguments — do not call it again unchanged."
-                ),
-            }
-        else:
-            payload = guard(call["name"], asked_for) if guard is not None else None
-            if payload is None:
-                refused = False
-                _emit(on_event, stages.tool_event(call["name"]))
-        done.add(key)
-        if not refused:
-            per_tool[name] = per_tool.get(name, 0) + 1
-            if name in ONCE_PER_TURN and routing.spends_turn_allowance(name, arguments):
-                spent.add(name)
-        plans.append({
-            "call": call,
-            "name": name,
-            "arguments": arguments,
-            "payload": payload,
-            "refused": refused,
-        })
-
-    async def _dispatch(plan: dict[str, Any]) -> Any:
-        if not traced:
-            return await toolbox.call(plan["name"], plan["arguments"])
-        with observability.observation(f"tool.{plan['name']}", input=plan["arguments"]) as tool_span:
-            result = await toolbox.call(plan["name"], plan["arguments"])
-            observability.record_span_output(
-                tool_span,
-                result,
-                is_error=bool(isinstance(result, dict) and result.get("error")),
-            )
-            return result
+    plans = _plan_tool_calls(
+        toolbox,
+        calls,
+        prior=list(already_called or []),
+        used_up=used_up,
+        hadm_id=hadm_id,
+        attempted=attempted,
+        guard=guard,
+        on_event=on_event,
+    )
 
     dispatched = [plan for plan in plans if not plan["refused"]]
     if dispatched:
-        outcomes = await asyncio.gather(*(_dispatch(plan) for plan in dispatched), return_exceptions=True)
+        outcomes = await asyncio.gather(
+            *(_dispatch_tool_plan(toolbox, plan, traced=traced) for plan in dispatched),
+            return_exceptions=True,
+        )
         for plan, outcome in zip(dispatched, outcomes):
             plan["payload"] = outcome
 
     for plan in plans:
-        call = plan["call"]
-        name = plan["name"]
-        arguments = plan["arguments"]
-        payload = plan["payload"]
-        refused = plan["refused"]
-        if isinstance(payload, BaseException):
-            raise payload
-        if not refused:
-            _emit(on_event, stages.result_event(name, payload))
-        if order is not None and isinstance(payload, dict):
-            payload = order(call["name"], payload)
-        shown = project(call["name"], payload) if project is not None else payload
-        executed = not refused
-        if executed:
-            recorded.append(validate_recorded_tool_call({
-                "name": call["name"],
-                "args": arguments,
-                "response": payload,
-            }))
-        slot_ids: tuple[int, ...] = ()
-        if evidence_state is not None and executed:
-            slot_ids = evidence_state.ingest_tool_output(
-                str(call["name"]), arguments, _record_text(shown),
-            ).slot_ids
-        use_ref_ids = (
-            slot_ids
-            if slot_ids and len(slot_ids) == citations.passage_total(shown)
-            else None
+        message, numbered = _settle_tool_plan(
+            plan,
+            numbered=numbered,
+            on_event=on_event,
+            order=order,
+            project=project,
+            evidence_state=evidence_state,
+            recorded=recorded,
         )
-        body = _render_tool_result(shown, offset=numbered, ref_ids=use_ref_ids)
-        numbered = (
-            evidence_state.position_count()
-            if evidence_state is not None
-            else numbered + _passage_total(shown)
-        )
-        messages.append(
-            ToolMessage(
-                content=f'<tool_result name="{call["name"]}">\n{body}\n</tool_result>',
-                tool_call_id=call.get("id", ""),
-                name=call["name"],
-            )
-        )
+        messages.append(message)
     return messages, recorded

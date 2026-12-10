@@ -12,14 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 
-from services.agent.engine import deterministic
-from services.agent.engine import mcp_client
-from services.agent.engine import prompts
+from services.agent.engine import deterministic, mcp_client, prompts
 from services.agent.postprocess import answer
 from services.agent.postprocess.evidence_state import SessionEvidenceState
 from services.agent.presentation import canvas
-from services.agent.routing import admission_context
-from services.agent.routing import routing
+from services.agent.routing import admission_context, routing
 
 HADM = 90000015
 

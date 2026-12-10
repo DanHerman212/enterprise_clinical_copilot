@@ -27,7 +27,7 @@ Environment:
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.cloud import aiplatform
@@ -36,8 +36,8 @@ from google.cloud import aiplatform
 # the path, not the package directory.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from mlops.data.config import get_project_id  # noqa: E402
-from mlops.serving.image_ref import require_serving_image  # noqa: E402
+from mlops.data.config import get_project_id
+from mlops.serving.image_ref import require_serving_image
 
 PROJECT = get_project_id()
 LOCATION = "us-east1"
@@ -66,7 +66,7 @@ def main() -> None:
         sys.exit(f"SERVING_IMAGE rejected: {exc}")
 
     aiplatform.init(project=PROJECT, location=LOCATION)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     # Own namespace on purpose: nothing resolves readmission-manual-*.
     display_name = f"readmission-manual-{ts}"
 

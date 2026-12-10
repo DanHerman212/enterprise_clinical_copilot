@@ -296,7 +296,7 @@ def test_the_validator_names_the_two_ways_a_reply_stops_being_one():
     assert judge_client.validate_semantic_reply(
         {"reasoning": "", "flags": []}) == "judge reply has empty reasoning"
     assert judge_client.validate_semantic_reply(
-        {"reasoning": "  ", "flags": ["meta-response"]}) != None  # noqa: E711
+        {"reasoning": "  ", "flags": ["meta-response"]}) != None
     assert judge_client.validate_semantic_reply(
         {"reasoning": "The answer states the diagnosis.", "flags": []}) is None
 

@@ -158,11 +158,11 @@ def test_the_site_chip_names_are_this_service_s_chip_names():
 @skipUnless(HAS_SIBLING, NO_SIBLING)
 def test_every_field_the_site_forwards_is_a_field_this_service_admits():
     """The browser-only names are subtracted rather than expected to be absent:
-    `conversation_id` and `asked` are resolved in the site and never forwarded,
-    and this service refuses both by design."""
+    `conversation_id`, `asked`, and `new_thread` are resolved or consumed in the
+    site and never forwarded, and this service refuses all three by design."""
     approved = _declared_names(SITE_INTENT, "APPROVED_REQUEST_FIELDS")
 
-    assert approved - {"conversation_id", "asked"} <= (
+    assert approved - {"conversation_id", "asked", "new_thread"} <= (
         contracts.ACCEPTED_REQUEST_FIELDS)
 
 

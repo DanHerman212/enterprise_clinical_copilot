@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,13 +41,11 @@ from evidently.metrics import (
 
 from mlops.data.bigquery import run_query
 from mlops.data.config import (
-    CATEGORICAL_FEATURES,
     EVIDENTLY_CONFIG,
     FULL_TABLE_REF,
     LABEL_COLUMN,
     MISSINGNESS_POLICY_CSV,
     NON_FEATURE_COLUMNS,
-    NUMERIC_FEATURES,
     SPLIT_COLUMN,
     SPLITS,
     VALIDATION_DIR,
@@ -57,7 +55,7 @@ from mlops.data.config import (
 # Paths & thresholds
 # ---------------------------------------------------------------------------
 
-RID = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+RID = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
 OUT_DIR = VALIDATION_DIR / RID
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -339,7 +337,7 @@ def main() -> int:
     # 6. Write summary
     summary = {
         "rid": RID,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": datetime.now(UTC).isoformat(),
         "table": FULL_TABLE_REF,
         "evidently_version": "0.7.21",
         "config": {

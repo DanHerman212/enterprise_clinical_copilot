@@ -29,10 +29,9 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO))
 
-from evaluation.platform import judge_client  # noqa: E402
-from evaluation.platform.schemas import PASS_DIMENSIONS  # noqa: E402
-from services.agent.telemetry import observability  # noqa: E402
-
+from evaluation.platform import judge_client
+from evaluation.platform.schemas import PASS_DIMENSIONS
+from services.agent.telemetry import observability
 
 # --- 1. trace input/output ---------------------------------------------------
 
@@ -41,7 +40,7 @@ class _RecordingClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def set_current_trace_io(self, *, input=None, output=None) -> None:  # noqa: A002
+    def set_current_trace_io(self, *, input=None, output=None) -> None:
         self.calls.append({"input": input, "output": output})
 
 

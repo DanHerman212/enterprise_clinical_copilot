@@ -1,13 +1,12 @@
 """Validated request contract for the private agent HTTP service."""
 from __future__ import annotations
 
-from shared.errors import AgentResponseError  # noqa: F401 — re-exported
-
 import re
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from services.agent.routing import routing
 from services.agent.routing.routing import UnknownChip, compose_question, own_words
+from shared.errors import AgentResponseError
 
 
 class AgentRequest(TypedDict):
@@ -171,7 +170,7 @@ def _parse_tool_calls(value: Any, turn_index: int) -> list[dict[str, Any]]:
     return calls
 
 
-def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
+def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, Any]]:
     """Validate the earlier turns a caller wants this question considered with."""
     if value is None:
         return []
@@ -184,7 +183,7 @@ def _parse_turns(value: Any, max_question_chars: int) -> list[dict[str, str]]:
             413,
         )
 
-    turns: list[dict[str, str]] = []
+    turns: list[dict[str, Any]] = []
     for index, turn in enumerate(value):
         if not isinstance(turn, dict):
             raise AgentRequestError(
@@ -268,90 +267,84 @@ def _leading_command(question: str) -> tuple[str, str] | None:
     return None
 
 
-def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
-    """Validate JSON-decoded input and return the agent request contract."""
-    if not isinstance(body, dict):
+def _parse_hadm_id(value: Any) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise AgentRequestError(
+            "invalid_request", "'hadm_id' must be a positive integer", 400
+        )
+    return value
+
+
+def _parse_optional_str(body: dict[str, Any], field: str) -> str | None:
+    value = body.get(field)
+    if value is not None and not isinstance(value, str):
+        raise AgentRequestError("invalid_request", f"'{field}' must be a string", 400)
+    return value
+
+
+def _parse_intent(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in REQUEST_INTENTS:
         raise AgentRequestError(
             "invalid_request",
-            "Send a 'question', or a 'chip' with a 'hadm_id'",
+            f"'intent' must be one of {sorted(REQUEST_INTENTS)}",
             400,
         )
+    return value
 
-    unknown = sorted(set(body) - ACCEPTED_REQUEST_FIELDS)
-    if unknown:
-        raise _unsupported_field_error(unknown)
 
-    hadm_id = body.get("hadm_id")
-    if hadm_id is not None:
-        if not isinstance(hadm_id, int) or isinstance(hadm_id, bool) or hadm_id <= 0:
-            raise AgentRequestError(
-                "invalid_request", "'hadm_id' must be a positive integer", 400
-            )
+def _parse_bool_flag(body: dict[str, Any], field: str) -> bool:
+    value = body.get(field, False)
+    if not isinstance(value, bool):
+        raise AgentRequestError("invalid_request", f"'{field}' must be a boolean", 400)
+    return value
 
-    chip = body.get("chip")
-    if chip is not None and not isinstance(chip, str):
-        raise AgentRequestError("invalid_request", "'chip' must be a string", 400)
 
-    question = body.get("question")
-    if question is not None and not isinstance(question, str):
-        raise AgentRequestError("invalid_request", "'question' must be a string", 400)
-
-    intent = body.get("intent")
-    if intent is not None:
-        if not isinstance(intent, str) or intent not in REQUEST_INTENTS:
-            raise AgentRequestError(
-                "invalid_request",
-                f"'intent' must be one of {sorted(REQUEST_INTENTS)}",
-                400,
-            )
-
-    if chip is None and isinstance(question, str):
-        typed_command = _leading_command(question)
-        if typed_command is not None:
-            chip, question = typed_command
-
-    stream_prose = body.get("stream_prose", False)
-    if not isinstance(stream_prose, bool):
+def _parse_run_tag(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value):
         raise AgentRequestError(
-            "invalid_request", "'stream_prose' must be a boolean", 400
+            "invalid_request",
+            "'run_tag' must be 1-64 characters of letters, digits, dot, dash or "
+            "underscore",
+            400,
         )
+    return value
 
-    run_tag = body.get("run_tag")
-    if run_tag is not None:
-        if not isinstance(run_tag, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", run_tag):
+
+def _parse_command_topic(chip: str | None, question: str | None) -> str | None:
+    if chip is None or not routing.is_command(chip):
+        return None
+    command = routing.command_for(chip)
+    typed = question.strip() if isinstance(question, str) else ""
+    if command.topic_arg is not None:
+        if not typed:
             raise AgentRequestError(
-                "invalid_request",
-                "'run_tag' must be 1-64 characters of letters, digits, dot, dash or "
-                "underscore",
-                400,
+                "topic_required", routing.MissingTopic(command).message, 400
             )
-
-    follow_ups = body.get("follow_ups", False)
-    if not isinstance(follow_ups, bool):
+        return typed
+    if typed:
         raise AgentRequestError(
-            "invalid_request", "'follow_ups' must be a boolean", 400
+            "ambiguous_intent",
+            "A command and a question arrived together. Send the command on its own, "
+            "or ask your question without the command.",
+            400,
         )
+    return None
 
-    topic: str | None = None
-    if chip is not None and routing.is_command(chip):
-        command = routing.command_for(chip)
-        typed = question.strip() if isinstance(question, str) else ""
-        if command.topic_arg is not None:
-            if not typed:
-                raise AgentRequestError(
-                    "topic_required", routing.MissingTopic(command).message, 400
-                )
-            topic = typed
-        elif typed:
-            raise AgentRequestError(
-                "ambiguous_intent",
-                "A command and a question arrived together. Send the command on its own, "
-                "or ask your question without the command.",
-                400,
-            )
 
-    turns = _parse_turns(body.get("turns"), max_question_chars)
-
+def _compose_request_text(
+    chip: str | None,
+    question: str | None,
+    hadm_id: int | None,
+    topic: str | None,
+    *,
+    max_question_chars: int,
+) -> tuple[str, str]:
     try:
         composed = compose_question(
             chip=chip, question=question, hadm_id=hadm_id, topic=topic
@@ -367,14 +360,48 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
             "Send a 'question', or a 'chip' with a 'hadm_id'",
             400,
         ) from exc
-
     if len(composed) > max_question_chars:
         raise AgentRequestError(
             "question_too_long",
             f"Limit is {max_question_chars} characters.",
             413,
         )
-    parsed = {
+    return composed, asked_in_own_words
+
+
+def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
+    """Validate JSON-decoded input and return the agent request contract."""
+    if not isinstance(body, dict):
+        raise AgentRequestError(
+            "invalid_request",
+            "Send a 'question', or a 'chip' with a 'hadm_id'",
+            400,
+        )
+
+    unknown = sorted(set(body) - ACCEPTED_REQUEST_FIELDS)
+    if unknown:
+        raise _unsupported_field_error(unknown)
+
+    hadm_id = _parse_hadm_id(body.get("hadm_id"))
+    chip = _parse_optional_str(body, "chip")
+    question = _parse_optional_str(body, "question")
+    intent = _parse_intent(body.get("intent"))
+
+    if chip is None and isinstance(question, str):
+        typed_command = _leading_command(question)
+        if typed_command is not None:
+            chip, question = typed_command
+
+    stream_prose = _parse_bool_flag(body, "stream_prose")
+    run_tag = _parse_run_tag(body.get("run_tag"))
+    follow_ups = _parse_bool_flag(body, "follow_ups")
+    topic = _parse_command_topic(chip, question)
+    turns = _parse_turns(body.get("turns"), max_question_chars)
+    composed, asked_in_own_words = _compose_request_text(
+        chip, question, hadm_id, topic, max_question_chars=max_question_chars
+    )
+
+    parsed: dict[str, Any] = {
         "question": composed,
         "own_words": asked_in_own_words,
         "kind": chip,
@@ -388,7 +415,7 @@ def parse_agent_request(body: Any, *, max_question_chars: int) -> AgentRequest:
         parsed["intent"] = intent
     if run_tag is not None:
         parsed["run_tag"] = run_tag
-    return parsed
+    return cast(AgentRequest, parsed)
 
 
 def _draws_the_answer(payload: dict) -> bool:
@@ -397,90 +424,110 @@ def _draws_the_answer(payload: dict) -> bool:
     return isinstance(surface, dict) and bool(surface.get("messages"))
 
 
+def _validate_required_text(payload: dict[str, Any]) -> None:
+    required_strings = ("question", "answer", "model", "mcp_transport")
+    if any(not isinstance(payload.get(field), str) for field in required_strings):
+        raise AgentResponseError("Agent produced an invalid response field.")
+    if not payload["answer"].strip() and not _draws_the_answer(payload):
+        raise AgentResponseError("Agent produced an empty answer.")
+
+
+def _validate_str_list(
+    value: Any, error_message: str, *, allow_none: bool = False
+) -> None:
+    if allow_none and value is None:
+        return
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise AgentResponseError(error_message)
+
+
+def _is_valid_tool_call(call: Any) -> bool:
+    return (
+        isinstance(call, dict)
+        and isinstance(call.get("name"), str)
+        and isinstance(call.get("response"), dict)
+        and isinstance(call.get("args", {}), dict)
+        and isinstance(call.get("derivable"), bool)
+    )
+
+
+def _validate_tool_calls(calls: Any) -> None:
+    if not isinstance(calls, list):
+        raise AgentResponseError("Agent produced malformed tool calls.")
+    for call in calls:
+        if not _is_valid_tool_call(call):
+            raise AgentResponseError("Agent produced malformed tool calls.")
+
+
+def _validate_literature(literature: Any) -> None:
+    if literature is None:
+        return
+    if not isinstance(literature, dict):
+        raise AgentResponseError("Agent produced malformed literature.")
+    articles = literature.get("articles")
+    if not isinstance(articles, list) or not isinstance(
+        literature.get("returned"), int
+    ):
+        raise AgentResponseError("Agent produced malformed literature.")
+    if literature["returned"] != len(articles):
+        raise AgentResponseError("Agent produced inconsistent literature.")
+    for article in articles:
+        if not isinstance(article, dict) or not isinstance(article.get("pmid"), str):
+            raise AgentResponseError("Agent produced malformed literature.")
+    if "degraded" in literature and not isinstance(literature["degraded"], bool):
+        raise AgentResponseError("Agent produced malformed literature.")
+
+
+def _validate_trace_and_surface(payload: dict[str, Any]) -> None:
+    if not isinstance(payload.get("code_revision"), str):
+        raise AgentResponseError("Agent produced no code revision.")
+    if not isinstance(payload.get("langfuse_trace_id"), str):
+        raise AgentResponseError("Agent produced no langfuse trace id.")
+    if payload.get("a2ui") is not None and not isinstance(payload["a2ui"], dict):
+        raise AgentResponseError("Agent produced malformed A2UI data.")
+
+
+def _is_valid_source(source: Any) -> bool:
+    if not isinstance(source, dict):
+        return False
+    cite = source.get("cite")
+    if not isinstance(cite, int) or isinstance(cite, bool):
+        return False
+    if any(not isinstance(source.get(k), str) for k in ("section", "text")):
+        return False
+    if source.get("kind") == "Literature":
+        return all(isinstance(source.get(k), str) for k in ("pmid", "url"))
+    return isinstance(source.get("query"), str)
+
+
+def _validate_sources(sources: Any) -> None:
+    if not isinstance(sources, list):
+        raise AgentResponseError("Agent produced malformed sources.")
+    for source in sources:
+        if not _is_valid_source(source):
+            raise AgentResponseError("Agent produced malformed sources.")
+
+
 def validate_agent_success(payload: Any) -> AgentSuccess:
     """Validate the complete payload emitted by the agent HTTP service."""
     if not isinstance(payload, dict):
         raise AgentResponseError("Agent produced a malformed response.")
 
-    required_strings = ("question", "answer", "model", "mcp_transport")
-    if any(not isinstance(payload.get(field), str) for field in required_strings):
-        raise AgentResponseError("Agent produced an invalid response field.")
-    surface_only = _draws_the_answer(payload)
-    if not payload["answer"].strip() and not surface_only:
-        raise AgentResponseError("Agent produced an empty answer.")
+    _validate_required_text(payload)
+    _validate_str_list(
+        payload.get("guardrail_flags"), "Agent produced malformed guardrail flags."
+    )
+    _validate_tool_calls(payload.get("tool_calls"))
+    _validate_literature(payload.get("literature"))
+    _validate_trace_and_surface(payload)
+    _validate_sources(payload.get("sources"))
+    _validate_str_list(
+        payload.get("steps"),
+        "Agent produced malformed workflow steps.",
+        allow_none=True,
+    )
 
-    flags = payload.get("guardrail_flags")
-    if not isinstance(flags, list) or not all(
-        isinstance(flag, str) for flag in flags
-    ):
-        raise AgentResponseError("Agent produced malformed guardrail flags.")
-
-    calls = payload.get("tool_calls")
-    if not isinstance(calls, list):
-        raise AgentResponseError("Agent produced malformed tool calls.")
-    for call in calls:
-        if not isinstance(call, dict):
-            raise AgentResponseError("Agent produced malformed tool calls.")
-        if not isinstance(call.get("name"), str):
-            raise AgentResponseError("Agent produced malformed tool calls.")
-        if not isinstance(call.get("response"), dict):
-            raise AgentResponseError("Agent produced malformed tool calls.")
-        if not isinstance(call.get("args", {}), dict):
-            raise AgentResponseError("Agent produced malformed tool calls.")
-        if not isinstance(call.get("derivable"), bool):
-            raise AgentResponseError("Agent produced malformed tool calls.")
-
-    literature = payload.get("literature")
-    if literature is not None:
-        if not isinstance(literature, dict):
-            raise AgentResponseError("Agent produced malformed literature.")
-        articles = literature.get("articles")
-        if not isinstance(articles, list) or not isinstance(
-            literature.get("returned"), int
-        ):
-            raise AgentResponseError("Agent produced malformed literature.")
-        if literature["returned"] != len(articles):
-            raise AgentResponseError("Agent produced inconsistent literature.")
-        for article in articles:
-            if not isinstance(article, dict) or not isinstance(
-                article.get("pmid"), str
-            ):
-                raise AgentResponseError("Agent produced malformed literature.")
-        if "degraded" in literature and not isinstance(literature["degraded"], bool):
-            raise AgentResponseError("Agent produced malformed literature.")
-
-    if not isinstance(payload.get("code_revision"), str):
-        raise AgentResponseError("Agent produced no code revision.")
-
-    if not isinstance(payload.get("langfuse_trace_id"), str):
-        raise AgentResponseError("Agent produced no langfuse trace id.")
-
-    if payload.get("a2ui") is not None and not isinstance(payload["a2ui"], dict):
-        raise AgentResponseError("Agent produced malformed A2UI data.")
-
-    sources = payload.get("sources")
-    if not isinstance(sources, list):
-        raise AgentResponseError("Agent produced malformed sources.")
-    for source in sources:
-        if not isinstance(source, dict):
-            raise AgentResponseError("Agent produced malformed sources.")
-        if not isinstance(source.get("cite"), int) or isinstance(source.get("cite"), bool):
-            raise AgentResponseError("Agent produced malformed sources.")
-        if any(not isinstance(source.get(k), str) for k in ("section", "text")):
-            raise AgentResponseError("Agent produced malformed sources.")
-        if source.get("kind") == "Literature":
-            if any(not isinstance(source.get(k), str) for k in ("pmid", "url")):
-                raise AgentResponseError("Agent produced malformed sources.")
-        elif not isinstance(source.get("query"), str):
-            raise AgentResponseError("Agent produced malformed sources.")
-
-    steps = payload.get("steps")
-    if steps is not None and (
-        not isinstance(steps, list) or not all(isinstance(step, str) for step in steps)
-    ):
-        raise AgentResponseError("Agent produced malformed workflow steps.")
-
-    return payload
+    return cast(AgentSuccess, payload)
 
 
 SERVED_HADM_IDS: frozenset[int] = frozenset({

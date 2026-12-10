@@ -4,6 +4,7 @@
 import asyncio
 import logging
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk
@@ -140,130 +141,196 @@ class ThoughtHeadlineExtractor:
         return emitted
 
 
+@dataclass
+class _StreamAttemptState:
+    pieces: list[str] = field(default_factory=list)
+    turn: AIMessageChunk | None = None
+    seen_output: bool = False
+    seen_thought: bool = False
+    prefix_buf: list[str] = field(default_factory=list)
+    decided_streaming: bool = False
+    headlines: ThoughtHeadlineExtractor = field(default_factory=ThoughtHeadlineExtractor)
+
+
+def _flush_immediate_piece(piece: str, state: _StreamAttemptState, on_event: Any) -> None:
+    if state.decided_streaming:
+        emit(on_event, stages.answer_delta_event(piece))
+        return
+    state.prefix_buf.append(piece)
+    joined = "".join(state.prefix_buf)
+    lstrip = joined.lstrip()
+    if not lstrip:
+        return
+    safe_prefix = not lstrip.startswith(("{", "`")) or (
+        len(lstrip) >= _DECLINE_PREFIX_BUFFER_CHARS and "evidence_found" not in lstrip
+    )
+    if safe_prefix:
+        state.decided_streaming = True
+        emit(on_event, stages.answer_delta_event(joined))
+        state.prefix_buf.clear()
+
+
+async def _close_stream_quietly(stream: Any) -> None:
+    aclose = getattr(stream, "aclose", None)
+    if not callable(aclose):
+        return
+    try:
+        coro: Any = aclose()
+        await coro
+    except Exception as exc:  # noqa: BLE001 — ignore stream close errors
+        logger.debug("Ignoring stream close error: %s", exc)
+
+
+def _consume_deliberation_chunk(chunk: Any, state: _StreamAttemptState, on_event: Any) -> None:
+    thought = deliberation_text(chunk)
+    if not thought:
+        return
+    state.seen_thought = True
+    if on_event is None or state.seen_output:
+        return
+    for title in state.headlines.feed(thought):
+        emit(on_event, stages.reviewing_event(label=title))
+
+
+def _consume_stream_chunk(
+    chunk: Any,
+    state: _StreamAttemptState,
+    on_event: Any,
+    *,
+    immediate: bool,
+) -> None:
+    state.turn = chunk if state.turn is None else state.turn + chunk
+    piece = text_of(chunk.content)
+    if piece or has_tool_call(chunk) or bool(getattr(chunk, "tool_calls", None)):
+        state.seen_output = True
+    else:
+        _consume_deliberation_chunk(chunk, state, on_event)
+    if piece:
+        state.pieces.append(piece)
+        if immediate:
+            _flush_immediate_piece(piece, state, on_event)
+
+
+async def _read_stream_attempt(
+    llm: Any,
+    messages: Any,
+    state: _StreamAttemptState,
+    on_event: Any,
+    *,
+    immediate: bool,
+) -> None:
+    stream = llm.astream(messages).__aiter__()
+    try:
+        while True:
+            timeout = (
+                STREAM_FIRST_TOKEN_TIMEOUT_S
+                if not (state.seen_output or state.seen_thought)
+                else STREAM_CHUNK_TIMEOUT_S
+            )
+            try:
+                chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
+            except StopAsyncIteration:
+                break
+            _consume_stream_chunk(chunk, state, on_event, immediate=immediate)
+    finally:
+        await _close_stream_quietly(stream)
+
+
+async def _fallback_ainvoke(
+    llm: Any,
+    messages: Any,
+    on_event: Any,
+    kind: str,
+    exc: Exception,
+) -> AIMessage:
+    logger.warning(
+        "streamed_turn stalled or failed (%s) before visible output (%s); "
+        "falling back once to bounded ainvoke",
+        kind,
+        exc,
+    )
+    reply = await asyncio.wait_for(
+        llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+    )
+    gateway.stamp(reply)
+    if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
+        piece = text_of(getattr(reply, "content", None))
+        if piece and '"evidence_found"' not in piece:
+            emit(on_event, stages.answer_delta_event(piece))
+    return reply
+
+
+async def _recover_stream_error(
+    llm: Any,
+    messages: Any,
+    on_event: Any,
+    exc: Exception,
+    *,
+    attempt: int,
+    seen_output: bool,
+) -> AIMessage | None:
+    if seen_output:
+        raise exc
+    kind = gateway.classify_error(exc)
+    timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+    transient = kind in (gateway.TRANSPORT, gateway.CAPACITY)
+    if attempt == 0 and not timed_out and transient:
+        logger.warning(
+            "streamed_turn hit transient %s before visible output; retrying once: %s",
+            kind,
+            exc,
+        )
+        await asyncio.sleep(2.0)
+        return None
+    if (timed_out or transient) and callable(getattr(llm, "ainvoke", None)):
+        return await _fallback_ainvoke(llm, messages, on_event, kind, exc)
+    raise exc
+
+
+def _emit_buffered_prose(
+    state: _StreamAttemptState,
+    on_event: Any,
+    *,
+    immediate: bool,
+) -> None:
+    if state.turn is None or has_tool_call(state.turn):
+        return
+    if immediate and state.prefix_buf:
+        leftover = "".join(state.prefix_buf)
+        if "evidence_found" not in leftover:
+            emit(on_event, stages.answer_delta_event(leftover))
+        return
+    if not immediate:
+        for piece in state.pieces:
+            emit(on_event, stages.answer_delta_event(piece))
+
+
 async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
-    pieces: list[str] = []
-    turn: AIMessageChunk | None = None
-    seen_output = False
-    seen_thought = False
-    prefix_buf: list[str] = []
-    decided_streaming = False
-
-    def _flush_immediate(piece: str) -> None:
-        nonlocal decided_streaming
-        if decided_streaming:
-            emit(on_event, stages.answer_delta_event(piece))
-            return
-        prefix_buf.append(piece)
-        joined = "".join(prefix_buf)
-        lstrip = joined.lstrip()
-        if not lstrip:
-            return
-        if not lstrip.startswith(("{", "`")):
-            decided_streaming = True
-            emit(on_event, stages.answer_delta_event(joined))
-            prefix_buf.clear()
-        elif len(lstrip) >= _DECLINE_PREFIX_BUFFER_CHARS and "evidence_found" not in lstrip:
-            decided_streaming = True
-            emit(on_event, stages.answer_delta_event(joined))
-            prefix_buf.clear()
-
+    state = _StreamAttemptState()
     for attempt in range(2):
-        pieces = []
-        turn = None
-        seen_output = False
-        seen_thought = False
-        prefix_buf.clear()
-        decided_streaming = False
-        headlines = ThoughtHeadlineExtractor()
+        state = _StreamAttemptState()
         try:
-            stream = llm.astream(messages).__aiter__()
-            try:
-                while True:
-                    try:
-                        timeout = (
-                            STREAM_FIRST_TOKEN_TIMEOUT_S
-                            if not (seen_output or seen_thought)
-                            else STREAM_CHUNK_TIMEOUT_S
-                        )
-                        chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
-                    except StopAsyncIteration:
-                        break
-                    turn = chunk if turn is None else turn + chunk
-                    piece = text_of(chunk.content)
-                    if (
-                        piece
-                        or has_tool_call(chunk)
-                        or bool(getattr(chunk, "tool_calls", None))
-                    ):
-                        seen_output = True
-                    else:
-                        thought = deliberation_text(chunk)
-                        if thought:
-                            seen_thought = True
-                            if on_event is not None and not seen_output:
-                                for title in headlines.feed(thought):
-                                    emit(on_event, stages.reviewing_event(label=title))
-                    if piece:
-                        pieces.append(piece)
-                        if immediate:
-                            _flush_immediate(piece)
-            finally:
-                aclose = getattr(stream, "aclose", None)
-                if callable(aclose):
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001 — ignore stream close errors
-                        pass
+            await _read_stream_attempt(llm, messages, state, on_event, immediate=immediate)
             break
-        except Exception as exc:  # noqa: BLE001 — fallback only before visible output/tool calls
-            if seen_output:
-                raise
-            kind = gateway.classify_error(exc)
-            timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
-            if attempt == 0 and not timed_out and kind in (gateway.TRANSPORT, gateway.CAPACITY):
-                logger.warning(
-                    "streamed_turn hit transient %s before visible output; retrying once: %s",
-                    kind,
-                    exc,
-                )
-                await asyncio.sleep(2.0)
-                continue
-            if (
-                (timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY))
-                and callable(getattr(llm, "ainvoke", None))
-            ):
-                logger.warning(
-                    "streamed_turn stalled or failed (%s) before visible output (%s); "
-                    "falling back once to bounded ainvoke",
-                    kind,
-                    exc,
-                )
-                reply = await asyncio.wait_for(
-                    llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
-                )
-                gateway.stamp(reply)
-                if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
-                    piece = text_of(getattr(reply, "content", None))
-                    if piece and '"evidence_found"' not in piece:
-                        emit(on_event, stages.answer_delta_event(piece))
-                return reply
-            raise
+        except Exception as exc:  # noqa: BLE001 — _recover_stream_error classifies, retries, or re-raises
+            fallback = await _recover_stream_error(
+                llm,
+                messages,
+                on_event,
+                exc,
+                attempt=attempt,
+                seen_output=state.seen_output,
+            )
+            if fallback is not None:
+                return fallback
 
-    if turn is None:
+    if state.turn is None:
         raise RuntimeError("the model returned no chunks")
 
-    gateway.stamp(turn)
-    if not has_tool_call(turn):
-        if immediate and prefix_buf:
-            leftover = "".join(prefix_buf)
-            if "evidence_found" not in leftover:
-                emit(on_event, stages.answer_delta_event(leftover))
-        elif not immediate:
-            for piece in pieces:
-                emit(on_event, stages.answer_delta_event(piece))
-
-    return turn
+    gateway.stamp(state.turn)
+    _emit_buffered_prose(state, on_event, immediate=immediate)
+    return state.turn
 
 
 OK = "ok"

@@ -20,10 +20,8 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import patch
 
-from services.agent.engine import deterministic
-from services.agent.engine import graph
+from services.agent.engine import deterministic, graph, prompts
 from services.agent.engine import model as model_gateway
-from services.agent.engine import prompts
 from services.agent.engine.deterministic import run_command
 from services.agent.presentation.a2ui import compose_presentation
 from services.agent.routing import routing

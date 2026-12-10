@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import xml.etree.ElementTree as ElementTree
 
 import services.mcp.dependencies.features as features_pkg
 from services.mcp.dependencies.features import bigquery_source
-from services.mcp.dependencies.labs import synthetic as syn
-from services.mcp.tools import labs, literature as lit, retrieval as rs
+from services.mcp.tools import labs
+from services.mcp.tools import literature as lit
+from services.mcp.tools import retrieval as rs
 
 
 def test_bigquery_feature_source_caches_single_row_across_fetch_profile_and_exists(monkeypatch):

@@ -25,7 +25,6 @@ from evaluation.platform.evaluators import (
     make_assertions_evaluator,
 )
 
-
 # --- a retrieval backend that could not be reached -----------------------------------
 
 @pytest.mark.parametrize("code", ["search_failed", "embed_failed",

@@ -45,14 +45,14 @@ container_fault() {
         echo "not present"
         return
     fi
-    if [ "$running" != "true" ]; then
+    if [[ "$running" != "true" ]]; then
         echo "not running"
         return
     fi
     health=$(docker inspect -f \
         '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
         "$container" 2>/dev/null)
-    if [ "$health" = "unhealthy" ]; then
+    if [[ "$health" = "unhealthy" ]]; then
         echo "unhealthy"
     fi
 }
@@ -79,11 +79,11 @@ container_fault() {
 docker_recovering() {
     local container="$1" restarting health
     restarting=$(docker inspect -f '{{.State.Restarting}}' "$container" 2>/dev/null) || return 1
-    [ "$restarting" = "true" ] && return 0
+    [[ "$restarting" = "true" ]] && return 0
     health=$(docker inspect -f \
         '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
         "$container" 2>/dev/null)
-    [ "$health" = "starting" ]
+    [[ "$health" = "starting" ]]
 }
 
 # True when the container has been up long enough that a failure to answer is a
@@ -92,7 +92,7 @@ settled() {
     local container="$1" started now
     started=$(docker inspect -f '{{.State.StartedAt}}' "$container" 2>/dev/null) || return 1
     now=$(date -u +%s)
-    [ $((now - $(date -u -d "$started" +%s))) -gt "$STARTUP_GRACE_SECONDS" ]
+    [[ $((now - $(date -u -d "$started" +%s))) -gt "$STARTUP_GRACE_SECONDS" ]]
 }
 
 # service:container, for every component whose death breaks the stack. The Cloud
@@ -111,7 +111,7 @@ for pair in clickhouse:langfuse-clickhouse \
         log "SKIP ${container} — Docker is already recovering it"
         continue
     fi
-    if reason=$(container_fault "$container") && [ -n "$reason" ]; then
+    if reason=$(container_fault "$container") && [[ -n "$reason" ]]; then
         recreate "$service" "${container} is ${reason}"
     fi
 done

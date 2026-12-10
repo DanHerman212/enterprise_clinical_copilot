@@ -24,9 +24,8 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import graph
+from services.agent.engine import deterministic, graph
 from services.agent.engine import model as model_gateway
-from services.agent.engine import deterministic
 from services.agent.engine.mcp_client import MCPToolbox
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations

@@ -16,10 +16,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from services.agent.engine import graph as gr  # noqa: E402
-
+from services.agent.engine import graph as gr
 
 # --- final_text (ECC-12) ------------------------------------------------------
 

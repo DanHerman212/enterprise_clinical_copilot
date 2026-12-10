@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -55,8 +54,8 @@ REPO = HERE.parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from evaluation.platform.run import DEFAULT_AGENT, _identity_token, make_ask  # noqa: E402
-from services.agent.postprocess.citations import MARKER_PATTERN  # noqa: E402
+from evaluation.platform.run import DEFAULT_AGENT, _identity_token, make_ask
+from services.agent.postprocess.citations import MARKER_PATTERN
 
 #: §5.2.1/§5.2.2: the five inpatient Dev archetypes. Outpatients (90000051/90000073)
 #: are out of scope here — they have no note sections, so a chip row is the one thing
@@ -197,7 +196,7 @@ def _verdict(turn: dict, *, chip: str, asked_before: list[str],
 
     # The chip itself must be gone. A row that offers back the question just answered
     # is the repetition §5.2.1 is about.
-    normalise = lambda s: " ".join(str(s).lower().split())  # noqa: E731
+    normalise = lambda s: " ".join(str(s).lower().split())
     repeated = [q for q in asked_before if normalise(q) in
                 [normalise(p) for p in turn["follow_ups"]]]
     if repeated:

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
-from functools import lru_cache
 import importlib
 import logging
 import os
 import re
 import threading
 import time
+from collections import OrderedDict
+from functools import lru_cache
 from typing import Annotated, Any
 
 from google.api_core import exceptions as google_exceptions
@@ -519,9 +519,8 @@ def _sections_for_query(query: str) -> tuple[str, ...]:
     return tuple(matched)
 
 
-def _search(
-    hadm_id: int, query: str, top_k: int, *, is_retry: bool = False
-) -> dict[str, Any]:
+def _validate_search_inputs(hadm_id: int, query: str, top_k: int) -> dict[str, Any] | None:
+    """Validate `rag_search` arguments before calling external services."""
     if not valid_hadm_id(hadm_id):
         return _error(hadm_id, "bad_request", "hadm_id must be a positive integer")
     if not query or not query.strip():
@@ -532,14 +531,21 @@ def _search(
             "bad_request",
             f"top_k must be between {TOP_K_MIN} and {TOP_K_MAX}",
         )
+    return None
 
+
+def _query_index_neighbors(
+    hadm_id: int, query: str, top_k: int
+) -> tuple[list[Any] | None, dict[str, Any] | None]:
+    """Embed `query` and query Vector Search, returning `(neighbors, error)`."""
     try:
         resp = _embed_with_retry(query)
         query_vec = [float(v) for v in resp.embeddings[0].values]
     except Exception as exc:
         _LOG.error("rag_search: embed failed for hadm %s", hadm_id, exc_info=exc)
-        return _error(
-            hadm_id, "embed_failed",
+        return None, _error(
+            hadm_id,
+            "embed_failed",
             "The embedding service could not be reached. Try again shortly.",
         )
 
@@ -547,116 +553,202 @@ def _search(
         res = _find_neighbors_with_retry(query_vec, top_k, hadm_id)
     except Exception as exc:
         _LOG.error("rag_search: index query failed for hadm %s", hadm_id, exc_info=exc)
-        return _error(
-            hadm_id, "search_failed",
+        return None, _error(
+            hadm_id,
+            "search_failed",
             "The retrieval index could not be reached. Try again shortly.",
         )
 
-    neighbors = res[0] if res else []
+    return (res[0] if res else []), None
+
+
+def _retry_single_anchor(
+    hadm_id: int, query: str, top_k: int, anchor: str, neighbors: list[Any]
+) -> dict[str, Any] | None:
+    """Retry search with the patient's own section text when top-1 misses `anchor`."""
+    needs_anchor = (not neighbors) or (_parse_datapoint_id(neighbors[0].id)[1] != anchor)
+    if not needs_anchor:
+        return None
+    body = _section_bodies(hadm_id).get(anchor)
+    if not body:
+        return None
+    retried = _search(hadm_id, body, top_k, is_retry=True)
+    if not neighbors:
+        if retried.get("error"):
+            return retried
+        return {**retried, "query": query}
+    if not retried.get("error") and retried.get("returned", 0) > 0:
+        return {**retried, "query": query}
+    return None
+
+
+def _lookup_anchored_neighbor(hadm_id: int, section: str, body: str) -> Any | None:
+    """Query the index using an anchored section body, failing open on transport errors."""
+    try:
+        a_resp = _embed_with_retry(body)
+        a_vec = [float(v) for v in a_resp.embeddings[0].values]
+        a_res = _find_neighbors_with_retry(a_vec, 2, hadm_id)
+    except Exception:
+        return None
+    for cand in (a_res[0] if a_res else []):
+        if _parse_datapoint_id(cand.id)[1] == section:
+            return cand
+    return None
+
+
+def _augment_multi_anchor_neighbors(
+    hadm_id: int, top_k: int, anchors: tuple[str, ...], neighbors: list[Any]
+) -> list[Any]:
+    """Prepend anchored section neighbors for missing multi-section query targets."""
+    seen_sections = {_parse_datapoint_id(nb.id)[1] for nb in neighbors}
+    missing_anchors = [sec for sec in anchors if sec not in seen_sections]
+    if not missing_anchors:
+        return neighbors
+
+    bodies = _section_bodies(hadm_id)
+    missing_present = [sec for sec in missing_anchors if bodies.get(sec)]
+    anchored_neighbors: list[Any] = []
+    for sec in missing_present[:2]:
+        cand = _lookup_anchored_neighbor(hadm_id, sec, bodies[sec])
+        if cand is not None:
+            anchored_neighbors.append(cand)
+    if not anchored_neighbors:
+        return neighbors
+
+    merged: list[Any] = []
+    seen_ids: set[str] = set()
+    for nb in [*anchored_neighbors, *neighbors]:
+        if nb.id not in seen_ids:
+            seen_ids.add(nb.id)
+            merged.append(nb)
+    return merged[:top_k]
+
+
+def _fetch_neighbor_texts(
+    hadm_id: int, note_ids: list[str]
+) -> tuple[dict[str, str] | None, dict[str, Any] | None]:
+    """Fetch source note texts for retrieved neighbor note IDs with R1 isolation."""
+    try:
+        return _fetch_texts(note_ids, hadm_id), None
+    except IsolationViolation as exc:
+        return None, _error(
+            hadm_id,
+            "isolation_violation",
+            "A retrieved note did not belong to the requested admission; no passage was served.",
+            detail=str(exc),
+        )
+    except Exception as exc:
+        _LOG.error("rag_search: note fetch failed for hadm %s", hadm_id, exc_info=exc)
+        return None, _error(
+            hadm_id,
+            "search_failed",
+            "The discharge note store could not be reached. Try again shortly.",
+        )
+
+
+def _build_passage_or_error(
+    hadm_id: int,
+    nb: Any,
+    note_id: str | None,
+    section: str | None,
+    texts: dict[str, str],
+    chunk_texts: dict[str, dict[str, str]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Construct one cited passage dict or return a structured datapoint/note error."""
+    if note_id is None:
+        return None, _error(
+            hadm_id,
+            "unparsed_datapoint",
+            "The index returned an identifier this server does not recognise.",
+            detail=(
+                f"datapoint id {nb.id!r} does not match "
+                "'{note_id}_{section}_{ordinal}' for any indexed section"
+            ),
+        )
+    text = texts.get(note_id)
+    if text is None:
+        return None, _error(
+            hadm_id,
+            "missing_text",
+            "The index returned a passage with no text in the source table.",
+            detail=f"note {note_id} is not in {DISCHARGE_TABLE}",
+        )
+    body = chunk_texts.get(note_id, {}).get(nb.id)
+    fallback_body = (
+        text if len(text) <= _MAX_DRIFT_NOTE_CHARS
+        else text[:_MAX_DRIFT_NOTE_CHARS].rstrip() + "..."
+    )
+    passage: dict[str, Any] = {
+        "id": nb.id,
+        "section": section,
+        "text": body if body is not None else fallback_body,
+        "score": round(float(nb.distance), 4),
+    }
+    if body is None:
+        _LOG.warning(
+            "rag_search: chunk %s not reproduced by the serving chunker; "
+            "returning capped note text",
+            nb.id,
+        )
+        passage["granularity"] = "note"
+    return passage, None
+
+
+def _assemble_passages(
+    hadm_id: int,
+    neighbors: list[Any],
+    parsed: list[tuple[str | None, str | None]],
+    texts: dict[str, str],
+) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None]:
+    """Re-chunk retrieved notes and assemble ordered passage dicts."""
+    chunk_texts = {nid: _chunk_texts_for(nid, t) for nid, t in texts.items()}
+    passages: list[dict[str, Any]] = []
+    for nb, (note_id, section) in zip(neighbors, parsed, strict=True):
+        passage, err = _build_passage_or_error(
+            hadm_id, nb, note_id, section, texts, chunk_texts
+        )
+        if err is not None:
+            return None, err
+        if passage is not None:
+            passages.append(passage)
+    return passages, None
+
+
+def _search(
+    hadm_id: int, query: str, top_k: int, *, is_retry: bool = False
+) -> dict[str, Any]:
+    validation_err = _validate_search_inputs(hadm_id, query, top_k)
+    if validation_err is not None:
+        return validation_err
+
+    neighbors, query_err = _query_index_neighbors(hadm_id, query, top_k)
+    if query_err is not None:
+        return query_err
+    if neighbors is None:
+        return _nothing_retrieved(hadm_id, query)
 
     anchors = () if is_retry else _sections_for_query(query)
-    if anchors:
-        if len(anchors) == 1:
-            anchor = anchors[0]
-            needs_anchor = (not neighbors) or (
-                _parse_datapoint_id(neighbors[0].id)[1] != anchor
-            )
-            if needs_anchor:
-                body = _section_bodies(hadm_id).get(anchor)
-                if body:
-                    retried = _search(hadm_id, body, top_k, is_retry=True)
-                    if not neighbors:
-                        if retried.get("error"):
-                            return retried
-                        return {**retried, "query": query}
-                    if not retried.get("error") and retried.get("returned", 0) > 0:
-                        return {**retried, "query": query}
-        else:
-            seen_sections = {_parse_datapoint_id(nb.id)[1] for nb in neighbors}
-            missing_anchors = [sec for sec in anchors if sec not in seen_sections]
-            if missing_anchors:
-                bodies = _section_bodies(hadm_id)
-                missing_present = [sec for sec in missing_anchors if bodies.get(sec)]
-                anchored_neighbors: list[Any] = []
-                for sec in missing_present[:2]:
-                    try:
-                        a_resp = _embed_with_retry(bodies[sec])
-                        a_vec = [float(v) for v in a_resp.embeddings[0].values]
-                        a_res = _find_neighbors_with_retry(a_vec, 2, hadm_id)
-                    except Exception:
-                        continue
-                    for cand in (a_res[0] if a_res else []):
-                        if _parse_datapoint_id(cand.id)[1] == sec:
-                            anchored_neighbors.append(cand)
-                            break
-                if anchored_neighbors:
-                    merged: list[Any] = []
-                    seen_ids: set[str] = set()
-                    for nb in [*anchored_neighbors, *neighbors]:
-                        if nb.id not in seen_ids:
-                            seen_ids.add(nb.id)
-                            merged.append(nb)
-                    neighbors = merged[:top_k]
+    if len(anchors) == 1:
+        retried = _retry_single_anchor(hadm_id, query, top_k, anchors[0], neighbors)
+        if retried is not None:
+            return retried
+    elif anchors:
+        neighbors = _augment_multi_anchor_neighbors(hadm_id, top_k, anchors, neighbors)
 
     if not neighbors:
         return _nothing_retrieved(hadm_id, query)
 
     parsed = [_parse_datapoint_id(nb.id) for nb in neighbors]
     note_ids = [p[0] for p in parsed if p[0]]
-    try:
-        texts = _fetch_texts(note_ids, hadm_id)
-    except IsolationViolation as exc:
-        return _error(
-            hadm_id, "isolation_violation",
-            "A retrieved note did not belong to the requested admission; no passage was served.",
-            detail=str(exc),
-        )
-    except Exception as exc:
-        _LOG.error("rag_search: note fetch failed for hadm %s", hadm_id, exc_info=exc)
-        return _error(
-            hadm_id, "search_failed",
-            "The discharge note store could not be reached. Try again shortly.",
-        )
+    texts, fetch_err = _fetch_neighbor_texts(hadm_id, note_ids)
+    if fetch_err is not None:
+        return fetch_err
+    if texts is None:
+        return _nothing_retrieved(hadm_id, query)
 
-    chunk_texts = {nid: _chunk_texts_for(nid, t) for nid, t in texts.items()}
-    passages = []
-    for nb, (note_id, section) in zip(neighbors, parsed):
-        if note_id is None:
-            return _error(
-                hadm_id, "unparsed_datapoint",
-                "The index returned an identifier this server does not recognise.",
-                detail=(
-                    f"datapoint id {nb.id!r} does not match "
-                    "'{note_id}_{section}_{ordinal}' for any indexed section"
-                ),
-            )
-        text = texts.get(note_id)
-        if text is None:
-            return _error(
-                hadm_id, "missing_text",
-                "The index returned a passage with no text in the source table.",
-                detail=f"note {note_id} is not in {DISCHARGE_TABLE}",
-            )
-        body = chunk_texts.get(note_id, {}).get(nb.id)
-        fallback_body = (
-            text if len(text) <= _MAX_DRIFT_NOTE_CHARS
-            else text[:_MAX_DRIFT_NOTE_CHARS].rstrip() + "..."
-        )
-        passage: dict[str, Any] = {
-            "id": nb.id,
-            "section": section,
-            "text": body if body is not None else fallback_body,
-            "score": round(float(nb.distance), 4),
-        }
-        if body is None:
-            _LOG.warning(
-                "rag_search: chunk %s not reproduced by the serving chunker; "
-                "returning capped note text",
-                nb.id,
-            )
-            passage["granularity"] = "note"
-        passages.append(passage)
-
+    passages, assemble_err = _assemble_passages(hadm_id, neighbors, parsed, texts)
+    if assemble_err is not None:
+        return assemble_err
     if not passages:
         return _nothing_retrieved(hadm_id, query)
 

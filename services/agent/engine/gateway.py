@@ -16,8 +16,25 @@ from shared import model_outcomes
 
 logger = logging.getLogger(__name__)
 
-MODEL_TIMEOUT_SECONDS = timeout_chain().model
-MODEL_MAX_RETRIES = 2
+@dataclass(frozen=True)
+class EgressBudgets:
+    """Centralized model-egress timeout and retry budgets for the agent engine."""
+
+    model_timeout_s: float = timeout_chain().model
+    model_max_retries: int = 2
+    stream_first_token_timeout_s: float = 25.0
+    stream_heartbeat_interval_s: float = 10.0
+    stream_chunk_timeout_s: float = 30.0
+    fallback_ainvoke_timeout_s: float = 35.0
+    command_first_token_timeout_s: float = 25.0
+    meds_ainvoke_timeout_s: float = 12.0
+    comparator_budget_s: float = 25.0
+
+
+EGRESS_BUDGETS = EgressBudgets()
+
+MODEL_TIMEOUT_SECONDS = EGRESS_BUDGETS.model_timeout_s
+MODEL_MAX_RETRIES = EGRESS_BUDGETS.model_max_retries
 MODEL_MAX_ATTEMPTS = MODEL_MAX_RETRIES + 1
 
 CLINICAL_SAFETY_SETTINGS = {
@@ -186,7 +203,7 @@ class ModelProfile:
 def _google_thinking(
     served: str, extraction: str, *, call: str | None
 ) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
-    construction = {
+    construction: dict[str, Mapping[str, Any]] = {
         EFFORT_SERVED: {"reasoning_effort": served},
         EFFORT_EXTRACTION: {"reasoning_effort": extraction},
     }

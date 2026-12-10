@@ -49,7 +49,7 @@ from shared.labels import cite_labels_from
 
 logger = logging.getLogger(__name__)
 
-COMPARATOR_BUDGET_S = 25.0
+COMPARATOR_BUDGET_S = gateway.EGRESS_BUDGETS.comparator_budget_s
 
 def _deterministic_fallback_literature_prose(
     articles: list[dict[str, Any]] | None,
@@ -829,10 +829,10 @@ async def _retrying(
         call, what=what, attempts=attempts, pause_fn=_pause_before_retry
     )
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
-MEDS_AINVOKE_TIMEOUT_S = 12.0
-STREAM_CHUNK_TIMEOUT_S = 30.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = gateway.EGRESS_BUDGETS.command_first_token_timeout_s
+MEDS_AINVOKE_TIMEOUT_S = gateway.EGRESS_BUDGETS.meds_ainvoke_timeout_s
+STREAM_CHUNK_TIMEOUT_S = gateway.EGRESS_BUDGETS.stream_chunk_timeout_s
+FALLBACK_AINVOKE_TIMEOUT_S = gateway.EGRESS_BUDGETS.fallback_ainvoke_timeout_s
 
 
 @dataclass

@@ -19,9 +19,11 @@ from shared import model_outcomes
 
 logger = logging.getLogger(__name__)
 
-MODEL_TIMEOUT_SECONDS = gateway.MODEL_TIMEOUT_SECONDS
+EGRESS_BUDGETS = gateway.EGRESS_BUDGETS
 
-MODEL_MAX_RETRIES = gateway.MODEL_MAX_RETRIES
+MODEL_TIMEOUT_SECONDS = EGRESS_BUDGETS.model_timeout_s
+
+MODEL_MAX_RETRIES = EGRESS_BUDGETS.model_max_retries
 MODEL_MAX_ATTEMPTS = gateway.MODEL_MAX_ATTEMPTS
 
 CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
@@ -72,10 +74,10 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
-STREAM_HEARTBEAT_INTERVAL_S = 10.0
-STREAM_CHUNK_TIMEOUT_S = 30.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = EGRESS_BUDGETS.stream_first_token_timeout_s
+STREAM_HEARTBEAT_INTERVAL_S = EGRESS_BUDGETS.stream_heartbeat_interval_s
+STREAM_CHUNK_TIMEOUT_S = EGRESS_BUDGETS.stream_chunk_timeout_s
+FALLBACK_AINVOKE_TIMEOUT_S = EGRESS_BUDGETS.fallback_ainvoke_timeout_s
 _DECLINE_PREFIX_BUFFER_CHARS = 32
 LABEL_DELIBERATING_HEARTBEAT = "Still Reasoning on the Clinical Evidence"
 LABEL_FALLBACK_RETRY = "Retrying Model Response"

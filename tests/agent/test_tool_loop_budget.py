@@ -96,9 +96,16 @@ def _box():
 
 
 def _run(model):
+    # Literature-scoped question so `search_literature` is permitted by runtime
+    # `allowed_tools` and the test exercises `MAX_TOOL_CALLS_PER_TURN` / `PER_TOOL_CALL_LIMIT`.
     with patch.object(model_gateway, "build_llm", lambda name, **_kw: model):
         return asyncio.run(
-            graph.ask(_box(), "What does the note say?", hadm_id=90000015, model="test")
+            graph.ask(
+                _box(),
+                "What does the published literature say?",
+                hadm_id=90000015,
+                model="test",
+            )
         )
 
 

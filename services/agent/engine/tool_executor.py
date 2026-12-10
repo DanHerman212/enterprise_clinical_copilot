@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Callable, Mapping, Sequence, TypedDict
+from typing import Any, Callable, Mapping, Sequence, TypedDict, TypeGuard, cast
 
 from langchain_core.messages import BaseMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -26,7 +26,7 @@ MAX_TOOL_CALLS_PER_TURN = 5
 PER_TOOL_CALL_LIMIT = 2
 ONCE_PER_TURN: frozenset[str] = routing.ONCE_PER_TURN_TOOLS
 
-_DELIMITER_RE = re.compile(r"<\s*/?\s*tool_result", re.IGNORECASE)
+_DELIMITER_RE = re.compile(r"<\s*(?:/\s*)?tool_result", re.IGNORECASE)
 _BINARY_FEATURES = frozenset({"has_procedure"})
 _GENDER_WORDS: dict[int, str] = {1: "Male", 0: "Female"}
 _OMIT = object()
@@ -35,8 +35,6 @@ _OMIT = object()
 class _MCPTool(BaseTool):
     """Schema carrier exposing one MCP tool to LangChain `bind_tools`."""
 
-    name: str
-    description: str
     box: Any
 
     def _run(self, **kwargs: Any) -> Any:
@@ -141,10 +139,10 @@ def validate_recorded_tool_call(payload: Any) -> RecordedToolCall:
         raise AgentResponseError("Recorded tool call arguments are invalid.")
     if not isinstance(payload.get("response"), dict):
         raise AgentResponseError("Recorded tool call response is invalid.")
-    return payload
+    return cast(RecordedToolCall, payload)
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -239,8 +237,8 @@ def _presented_for_model(
 
 
 def _presented_call(
-    call: dict, administrative: Mapping[str, str] | None = None
-) -> dict:
+    call: Mapping[str, Any], administrative: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     return {
         **call,
         "response": _record_text(
@@ -275,7 +273,22 @@ def _refusal_payload(
     per_tool: dict[str, int],
     done: set[str],
     guard: Callable[[str, dict], dict | None] | None,
+    allowed_tools: frozenset[str] | None = None,
 ) -> dict[str, Any] | None:
+    if allowed_tools is not None and name not in allowed_tools:
+        logger.warning(
+            "refusing disallowed tool call %r (allowed=%s)",
+            raw_name,
+            sorted(allowed_tools),
+        )
+        return {
+            "error": "tool_not_allowed",
+            "message": (
+                f"{raw_name} is not an allowed tool for this turn and was not run. "
+                "Use only the tools currently available for this question, or answer "
+                "from the evidence already present in the session."
+            ),
+        }
     if raw_name in spent:
         return {
             "error": "tool_already_spent",
@@ -319,14 +332,15 @@ def _refusal_payload(
 
 def _plan_tool_calls(
     toolbox: Any,
-    calls: list[dict],
+    calls: Sequence[Mapping[str, Any]],
     *,
-    prior: list[dict],
+    prior: Sequence[Mapping[str, Any]],
     used_up: frozenset[str],
     hadm_id: int | None,
     attempted: int,
     guard: Callable[[str, dict], dict | None] | None,
     on_event: Callable[[dict[str, Any]], None] | None,
+    allowed_tools: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     done = {_call_key(str(call.get("name")), dict(call.get("args") or {})) for call in prior}
     spent = set(used_up)
@@ -359,6 +373,7 @@ def _plan_tool_calls(
             per_tool=per_tool,
             done=done,
             guard=guard,
+            allowed_tools=allowed_tools,
         )
         refused = payload is not None
         if not refused:
@@ -447,11 +462,11 @@ def _settle_tool_plan(
 
 async def _execute_tool_calls(
     toolbox: Any,
-    calls: list[dict],
+    calls: Sequence[Mapping[str, Any]],
     on_event: Callable[[dict[str, Any]], None] | None = None,
     project: Callable[[str, Any], Any] | None = None,
     guard: Callable[[str, dict], dict | None] | None = None,
-    already_called: list[dict] | None = None,
+    already_called: Sequence[Mapping[str, Any]] | None = None,
     traced: bool = False,
     order: Callable[[str, dict], dict] | None = None,
     cite_offset: int = 0,
@@ -459,6 +474,7 @@ async def _execute_tool_calls(
     evidence_state: session_evidence.SessionEvidenceState | None = None,
     hadm_id: int | None = None,
     attempted: int = 0,
+    allowed_tools: frozenset[str] | None = None,
 ) -> tuple[list[BaseMessage], list[RecordedToolCall]]:
     """Adjudicate, concurrently dispatch, and deterministically settle one batch of tool calls."""
     messages: list[BaseMessage] = []
@@ -473,6 +489,7 @@ async def _execute_tool_calls(
         attempted=attempted,
         guard=guard,
         on_event=on_event,
+        allowed_tools=allowed_tools,
     )
 
     dispatched = [plan for plan in plans if not plan["refused"]]

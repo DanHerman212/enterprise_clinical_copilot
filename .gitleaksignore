@@ -1,0 +1,2 @@
+# Confirmed false positive: Python comment mentioning "API" adjacent to `trace_id=None`
+858cfb0f6ad26ae147a74aac280a60371470baba:tests/agent/test_experiment_linkage.py:generic-api-key:118

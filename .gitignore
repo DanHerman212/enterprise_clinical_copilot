@@ -72,6 +72,9 @@ Thumbs.db
 # do not upload the archive folder to github
 Archive/
 
+# Local untracked archive for retired Stage 3 hygiene files
+_archive/
+
 .venv-311/
 .venv-kfp/
 .venv-nlp/

@@ -141,8 +141,9 @@ def test_the_loop_is_bound_with_the_allow_list():
     # re-derive the standing set instead of the remainder. What this test is for is
     # unchanged — the allow-list is what is built, and no binding is made without it.
     assert "allowed = _freetext_allowed(" in source
-    assert "freetext_tools = _tools(toolbox, allowed=allowed)" in source
-    assert source.count("bind_tools(freetext_tools") == 2
+    assert "canonical_tools = tuple(_tools(toolbox, allowed=CACHE_STABLE_TOOL_ALLOWLIST))" in source
+    assert source.count("chat_model.bind_tools(list(canonical_tools)") == 3
+    assert "allowed_tools=self.allowed" in source
     # Every CALL to `_tools` in the graph names an allow-list (the definition itself is
     # excluded). A call without one would hand the model every tool the server advertises.
     calls = re.findall(r"(?<!def )_tools\(toolbox[^)]*\)", source)

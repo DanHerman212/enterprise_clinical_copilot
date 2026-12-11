@@ -1401,7 +1401,7 @@ def test_a_typed_follow_up_that_needs_a_new_tool_still_calls_it():
 
     state = _routed(CHART_QUESTION, turns=[LABS_TURN], model=model)
 
-    assert model.turns == [None, None], "the call was not executed and re-bound"
+    assert model.turns == [None, "none"], "the call was not executed and finished with tool_choice='none'"
     assert [call["name"] for call in state["tool_calls"]] == ["rag_search"]
 
 

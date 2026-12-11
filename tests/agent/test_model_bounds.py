@@ -91,12 +91,16 @@ def test_the_allowance_covers_thinking_it_has_not_done_yet():
 
 
 def test_the_retry_ladder_fits_inside_the_ask_deadline():
-    ladder = (model_gateway.MODEL_MAX_RETRIES + 1) * model_gateway.MODEL_TIMEOUT_SECONDS
-    assert model_gateway.MODEL_MAX_RETRIES >= 2, (
-        "one retry is not enough to survive a transient 429 or a single 504")
-    assert ladder <= ASK_TIMEOUT_SECONDS - 10, (
-        f"a {ladder:.0f}s retry ladder has to finish with time to spare inside the "
-        f"{ASK_TIMEOUT_SECONDS:.0f}s ask deadline, or the retry is what times the question out"
+    assert model_gateway.MODEL_MAX_RETRIES == 0
+    assert model_gateway.MODEL_MAX_ATTEMPTS == 1
+    assert model_gateway.MODEL_TIMEOUT_SECONDS == 45.0
+    failover_window = (
+        model_gateway.STREAM_FIRST_TOKEN_TIMEOUT_S
+        + model_gateway.FALLBACK_AINVOKE_TIMEOUT_S
+    )
+    assert failover_window <= ASK_TIMEOUT_SECONDS - 10, (
+        f"a {failover_window:.0f}s primary-stall + regional-failover budget must finish inside "
+        f"the {ASK_TIMEOUT_SECONDS:.0f}s ask deadline"
     )
 
 
@@ -105,15 +109,16 @@ def test_the_client_is_built_with_the_retry_bound():
 
     A source check passes on a keyword that is written and then shadowed; the client is
     what the SDK actually uses. `ChatGoogleGenerativeAI` forwards `max_retries` into
-    `HttpRetryOptions.attempts` (total attempts = 1 + retries), so we verify `attempts == 3`.
+    `HttpRetryOptions.attempts` (`1` = 1 attempt, 0 SDK retries), so we verify `attempts == 1`.
     """
     from langchain_core.messages import HumanMessage
 
     llm = model_gateway.build_llm(graph.MODEL_ID)
 
-    assert llm.max_retries == model_gateway.MODEL_MAX_ATTEMPTS == 3
+    assert llm.max_retries == model_gateway.MODEL_MAX_ATTEMPTS == 1
     req = llm._prepare_request([HumanMessage(content="ping")])
-    assert req["config"].http_options.retry_options.attempts == 3
+    assert req["config"].http_options.retry_options.attempts == 1
+    assert req["config"].http_options.timeout == 45000
 
 
 def test_the_extraction_client_carries_the_same_bound():

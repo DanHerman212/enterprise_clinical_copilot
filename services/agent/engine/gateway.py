@@ -21,8 +21,8 @@ class EgressBudgets:
     """Centralized model-egress timeout and retry budgets for the agent engine."""
 
     model_timeout_s: float = timeout_chain().model
-    model_max_retries: int = 2
-    stream_first_token_timeout_s: float = 25.0
+    model_max_retries: int = 0
+    stream_first_token_timeout_s: float = 18.0
     stream_heartbeat_interval_s: float = 10.0
     stream_chunk_timeout_s: float = 30.0
     fallback_ainvoke_timeout_s: float = 35.0
@@ -58,11 +58,13 @@ TRANSPORT = "transport"
 OTHER = "other"
 
 DEFAULT_PROFILE_NAME = "gemini-4-hydrogen"
+FAILOVER_MODEL_NAME = "gemini-2.5-flash"
 
 CALL_PROFILE_DEFAULT = "default"
 CALL_PROFILE_LOW = "low"
 CALL_PROFILE_MINIMAL = "minimal"
 CALL_PROFILE_ZERO = "zero"
+CALL_PROFILE_FAILOVER = "failover"
 THINKING_LOW = "low"
 THINKING_MINIMAL = "minimal"
 
@@ -420,7 +422,17 @@ CALL_PROFILES: dict[str, CallProfile] = {
     CALL_PROFILE_LOW: CallProfile(name=CALL_PROFILE_LOW, thinking_level=THINKING_LOW),
     CALL_PROFILE_MINIMAL: CallProfile(name=CALL_PROFILE_MINIMAL, thinking_level=THINKING_MINIMAL),
     CALL_PROFILE_ZERO: CallProfile(name=CALL_PROFILE_ZERO, thinking_budget=0),
+    CALL_PROFILE_FAILOVER: CallProfile(name=CALL_PROFILE_FAILOVER, thinking_budget=1024),
 }
+
+
+def failover_target(model_id: str | None) -> tuple[str, str] | None:
+    """Return `(model_id, call_profile)` for regional failover of a global Gemini 4 model."""
+    _load_registry()
+    known = PROFILES.get(str(model_id or ""))
+    if known is not None and known.name.startswith("gemini-4"):
+        return (FAILOVER_MODEL_NAME, CALL_PROFILE_FAILOVER)
+    return None
 
 
 def call_profile(name: str | None) -> CallProfile:

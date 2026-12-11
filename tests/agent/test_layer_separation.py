@@ -79,14 +79,17 @@ def test_the_layer4_runtime_does_not_import_the_training_package_either():
     ]
 
 
-# --- the Phase 7 manifest ---------------------------------------------------
+# --- the hardened module manifest -----------------------------------------
 #
 # Pinned as an exact frozenset of relative paths rather than a count: a count says
-# something changed, the set says what. The tree is 27 files — 7 `__init__.py`,
-# `turn.py`, and 19 subpackage modules — with no compatibility shims at the root.
+# something changed, the set says what. The tree is 34 files — 7 `__init__.py`,
+# `turn.py`, and 26 subpackage modules (including `engine/gateway.py`,
+# `engine/tool_executor.py`, `engine/comparators.py`, `postprocess/evidence_state.py`,
+# `postprocess/discharge_section.py`, and `ingress/safety.py`) — with no compatibility
+# shims at the root.
 #
-# `engine/gateway.py` joined the tree in Sprint 01: it is the one module allowed to import
-# a provider SDK, which is what keeps that import out of the other eighteen.
+# `engine/gateway.py` is the sole module allowed to import `langchain_google_genai`,
+# which is what keeps the provider SDK out of all other modules.
 AGENT_MODULES = frozenset({
     '__init__.py',
     'turn.py',
@@ -163,7 +166,7 @@ def test_agent_module_manifest_is_exact():
 #: layered system.
 ALLOWED = {
     "root": {"routing", "engine", "postprocess", "presentation", "telemetry", "ingress"},
-    "ingress": {"root", "routing", "telemetry", "presentation"},
+    "ingress": {"root", "routing", "telemetry"},
     "engine": {"routing", "postprocess", "telemetry", "engine"},
     "postprocess": {"routing", "telemetry", "postprocess"},
     "presentation": {"postprocess", "presentation"},
@@ -578,6 +581,42 @@ def test_law2_the_engine_never_selects_a_fallback_sentence():
     assert offenders == [], (
         "the engine must not select a fallback sentence or rewrite the answer "
         "(Charter 13 Law 2; audit L2-1..L2-3): " + "; ".join(offenders)
+    )
+
+
+def test_law2_the_engine_never_calls_settle_answer():
+    """Law 2 settlement boundary: only `turn.py` invokes `settle_answer`; `engine/` stays pure."""
+    offenders = []
+    for path, source in _engine_modules():
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_settle":
+                offenders.append(f"engine/{path.name}:{node.lineno} def _settle")
+            elif isinstance(node, ast.Call) and _call_name(node) == "settle_answer":
+                offenders.append(f"engine/{path.name}:{node.lineno} settle_answer()")
+
+    assert offenders == [], (
+        "engine modules must not invoke or define citation settlement "
+        "(Charter 13 Law 2): " + "; ".join(offenders)
+    )
+
+
+def test_only_gateway_imports_vertex_provider_sdk():
+    """Only `engine/gateway.py` may import `langchain_google_genai` under `services/agent/`."""
+    root = pathlib.Path(SERVICES, "agent")
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        rel = path.relative_to(root).as_posix()
+        if rel == "engine/gateway.py":
+            continue
+        for module, lineno in _imports(path):
+            if module == "langchain_google_genai" or module.startswith("langchain_google_genai."):
+                offenders.append(f"{rel}:{lineno} imports {module}")
+
+    assert offenders == [], (
+        "only engine/gateway.py may import langchain_google_genai: " + "; ".join(offenders)
     )
 
 

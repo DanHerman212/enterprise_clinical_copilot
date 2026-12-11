@@ -49,7 +49,7 @@ def timeout_chain(env: Mapping[str, str] | None = None) -> Timeouts:
     """One model call, one tool call, one question — and the order they nest in."""
     values = os.environ if env is None else env
     try:
-        model = float(values.get("MODEL_TIMEOUT_SECONDS", "30"))
+        model = float(values.get("MODEL_TIMEOUT_SECONDS", "45"))
         tool = float(values.get("MCP_TOOL_TIMEOUT_SECONDS", "100"))
         ask = float(values.get("ASK_TIMEOUT_SECONDS", "110"))
     except ValueError as exc:

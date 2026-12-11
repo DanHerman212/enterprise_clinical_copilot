@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
@@ -30,8 +30,10 @@ CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
 CALL_PROFILE_LOW = gateway.CALL_PROFILE_LOW
 CALL_PROFILE_MINIMAL = gateway.CALL_PROFILE_MINIMAL
 CALL_PROFILE_ZERO = gateway.CALL_PROFILE_ZERO
+CALL_PROFILE_FAILOVER = gateway.CALL_PROFILE_FAILOVER
 CALL_PROFILES = gateway.CALL_PROFILES
 call_profile = gateway.call_profile
+failover_target = gateway.failover_target
 resolved_thinking_level = gateway.resolved_thinking_level
 
 FORMATTING_PROFILES: dict[str, str] = {
@@ -81,6 +83,7 @@ FALLBACK_AINVOKE_TIMEOUT_S = EGRESS_BUDGETS.fallback_ainvoke_timeout_s
 _DECLINE_PREFIX_BUFFER_CHARS = 32
 LABEL_DELIBERATING_HEARTBEAT = "Still Reasoning on the Clinical Evidence"
 LABEL_FALLBACK_RETRY = "Retrying Model Response"
+LABEL_REGIONAL_FAILOVER = "Switching to Regional Backup Model"
 
 
 class ModelTimeoutError(TimeoutError):
@@ -307,6 +310,36 @@ async def _read_stream_attempt(
         await _close_stream_quietly(stream)
 
 
+async def _bounded_ainvoke(
+    llm: Any,
+    messages: Any,
+    on_event: Any,
+    *,
+    timeout_source: str,
+    timeout_label: str,
+) -> AIMessage:
+    started = time.monotonic()
+    try:
+        reply = await asyncio.wait_for(
+            llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+        )
+    except TimeoutError as timeout_exc:
+        elapsed = time.monotonic() - started
+        raise ModelTimeoutError(
+            f"{timeout_label} timed out after {elapsed:.1f}s "
+            f"(budget {FALLBACK_AINVOKE_TIMEOUT_S:.0f}s)",
+            timeout_source=timeout_source,
+            budget_seconds=FALLBACK_AINVOKE_TIMEOUT_S,
+            elapsed_seconds=elapsed,
+        ) from timeout_exc
+    gateway.stamp(reply)
+    if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
+        piece = text_of(getattr(reply, "content", None))
+        if piece and '"evidence_found"' not in piece:
+            emit(on_event, stages.answer_delta_event(piece))
+    return reply
+
+
 async def _fallback_ainvoke(
     llm: Any,
     messages: Any,
@@ -321,26 +354,62 @@ async def _fallback_ainvoke(
         exc,
     )
     emit(on_event, stages.reviewing_event(label=LABEL_FALLBACK_RETRY))
+    return await _bounded_ainvoke(
+        llm,
+        messages,
+        on_event,
+        timeout_source="fallback_ainvoke_timeout",
+        timeout_label="fallback ainvoke",
+    )
+
+
+async def _run_regional_failover(
+    failover_factory: Callable[[], Any],
+    messages: Any,
+    on_event: Any,
+    kind: str,
+    exc: Exception,
+    *,
+    immediate: bool,
+) -> AIMessage:
+    elapsed_primary = getattr(exc, "elapsed_seconds", None)
+    logger.warning(
+        "streamed_turn failing over to regional backup (trigger=%s elapsed=%s error=%s)",
+        kind,
+        f"{elapsed_primary:.1f}s" if isinstance(elapsed_primary, (int, float)) else "n/a",
+        exc,
+    )
+    emit(on_event, stages.reviewing_event(label=LABEL_REGIONAL_FAILOVER))
+    backup_llm = failover_factory()
+    if not callable(getattr(backup_llm, "astream", None)):
+        return await _bounded_ainvoke(
+            backup_llm,
+            messages,
+            on_event,
+            timeout_source="regional_failover_timeout",
+            timeout_label="regional failover ainvoke",
+        )
     started = time.monotonic()
+    state = _StreamAttemptState()
     try:
-        reply = await asyncio.wait_for(
-            llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+        await asyncio.wait_for(
+            _read_stream_attempt(backup_llm, messages, state, on_event, immediate=immediate),
+            timeout=FALLBACK_AINVOKE_TIMEOUT_S,
         )
     except TimeoutError as timeout_exc:
         elapsed = time.monotonic() - started
         raise ModelTimeoutError(
-            f"fallback ainvoke timed out after {elapsed:.1f}s "
+            f"regional failover stream timed out after {elapsed:.1f}s "
             f"(budget {FALLBACK_AINVOKE_TIMEOUT_S:.0f}s)",
-            timeout_source="fallback_ainvoke_timeout",
+            timeout_source="regional_failover_timeout",
             budget_seconds=FALLBACK_AINVOKE_TIMEOUT_S,
             elapsed_seconds=elapsed,
         ) from timeout_exc
-    gateway.stamp(reply)
-    if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
-        piece = text_of(getattr(reply, "content", None))
-        if piece and '"evidence_found"' not in piece:
-            emit(on_event, stages.answer_delta_event(piece))
-    return reply
+    if state.turn is None:
+        raise RuntimeError("the regional failover model returned no chunks")
+    gateway.stamp(state.turn)
+    _emit_buffered_prose(state, on_event, immediate=immediate)
+    return state.turn
 
 
 async def _recover_stream_error(
@@ -351,12 +420,23 @@ async def _recover_stream_error(
     *,
     attempt: int,
     seen_output: bool,
+    immediate: bool = False,
+    failover_factory: Callable[[], Any] | None = None,
 ) -> AIMessage | None:
     if seen_output:
         raise exc
     kind = gateway.classify_error(exc)
     timed_out = isinstance(exc, (TimeoutError, asyncio.TimeoutError))
     transient = kind in (gateway.TRANSPORT, gateway.CAPACITY)
+    if failover_factory is not None and (timed_out or transient):
+        return await _run_regional_failover(
+            failover_factory,
+            messages,
+            on_event,
+            kind,
+            exc,
+            immediate=immediate,
+        )
     if attempt == 0 and not timed_out and transient:
         logger.warning(
             "streamed_turn hit transient %s before visible output; retrying once: %s",
@@ -388,7 +468,14 @@ def _emit_buffered_prose(
             emit(on_event, stages.answer_delta_event(piece))
 
 
-async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> AIMessage:
+async def streamed_turn(
+    llm,
+    messages,
+    on_event,
+    *,
+    immediate: bool = False,
+    failover_factory: Callable[[], Any] | None = None,
+) -> AIMessage:
     """Stream one model turn, holding prose until completion unless `immediate=True`."""
     state = _StreamAttemptState()
     for attempt in range(2):
@@ -404,6 +491,8 @@ async def streamed_turn(llm, messages, on_event, *, immediate: bool = False) -> 
                 exc,
                 attempt=attempt,
                 seen_output=state.seen_output,
+                immediate=immediate,
+                failover_factory=failover_factory,
             )
             if fallback is not None:
                 return fallback

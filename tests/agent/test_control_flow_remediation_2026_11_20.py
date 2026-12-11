@@ -447,12 +447,14 @@ class _RecordingModel:
 
     def __init__(self) -> None:
         self.bound: list[list[str]] = []
+        self.messages: list[list[Any]] = []
 
     def bind_tools(self, tools, tool_choice=None):
         return _BoundPass(self, sorted(tool.name for tool in tools))
 
     async def ainvoke(self, messages, **kwargs) -> AIMessage:
         self.bound.append([])
+        self.messages.append(list(messages))
         return AIMessage(content="The discharge dosing plan is recorded.")
 
 
@@ -463,6 +465,7 @@ class _BoundPass:
 
     async def ainvoke(self, messages, **kwargs) -> AIMessage:
         self._owner.bound.append(self._names)
+        self._owner.messages.append(list(messages))
         return AIMessage(content="The discharge dosing plan is recorded.")
 
 
@@ -477,7 +480,7 @@ def _box(*names: str) -> MCPToolbox:
     return box
 
 
-def _medication_turns(monkeypatch) -> list[dict]:
+def _medication_turns(monkeypatch) -> tuple[list[list[str]], dict, list[list[Any]]]:
     model = _RecordingModel()
     monkeypatch.setattr(model_gateway, "build_llm", lambda name, **_kw: model)
     turns = [{
@@ -492,19 +495,24 @@ def _medication_turns(monkeypatch) -> list[dict]:
         }],
     }]
 
-    asyncio.run(graph.ask(
+    state = asyncio.run(graph.ask(
         _box("rag_search", "rag_search_sections", "discharge_medications",
              "get_lab_trends", "predict_readmission"),
         P1_TAPER, hadm_id=HADM, model="test", turns=turns, intent="follow_up"))
 
-    return model.bound
+    return model.bound, state, model.messages
 
 
 def test_a_declared_medication_chip_is_bound_to_the_note_tools_and_nothing_else(monkeypatch):
-    bound = _medication_turns(monkeypatch)
+    bound, state, messages = _medication_turns(monkeypatch)
 
     assert len(bound) == 1, "the run went back for evidence it already had"
-    # The extraction is in the replay, and the panel is a different domain's tool.
-    assert "discharge_medications" not in bound[0]
-    assert "get_lab_trends" not in bound[0]
-    assert "rag_search" in bound[0]
+    # Canonical schemas stay bound for Gemini 4 prefix caching, while runtime policy and
+    # the tail `<turn_tool_policy>` restrict the turn to the note tools.
+    active = graph._still_bound(state["allowed_tools"], state)
+    assert "discharge_medications" not in active
+    assert "get_lab_trends" not in active
+    assert "rag_search" in active
+    overlay = "\n".join(str(getattr(m, "content", "")) for m in messages[0])
+    assert "<turn_tool_policy>" in overlay
+    assert "discharge_medications" in overlay and "get_lab_trends" in overlay

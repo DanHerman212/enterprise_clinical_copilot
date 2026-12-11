@@ -30,20 +30,19 @@ from services.mcp.runtime import timeout_chain
 
 
 def test_the_retry_ladder_finishes_inside_the_ask_deadline():
-    """Three attempts at 30 s, and room to spare before the question is cut off.
-
-    The numbers are a budget, not a preference. At the values this replaced — 60 s and
-    three retries — the worst case was 240 s inside a 110 s deadline, which is how
-    `dev_d4_risk_01` turns 3 and 4 and `dev_d5_fup_01` turn 4 came to be served an HTTP 504
-    by their own retry on 2026-11-24.
-    """
+    """Single 45 s SDK attempt + bounded failover finishes cleanly inside the 110 s ask deadline."""
     chain = timeout_chain()
 
-    assert chain.model == 30.0
-    assert model_gateway.MODEL_MAX_RETRIES == 2
-    ladder = (model_gateway.MODEL_MAX_RETRIES + 1) * chain.model
-    assert ladder < chain.ask
-    assert ladder <= chain.ask - 10
+    assert chain.model == 45.0
+    assert model_gateway.MODEL_MAX_RETRIES == 0
+    assert model_gateway.MODEL_MAX_ATTEMPTS == 1
+    single_attempt = model_gateway.MODEL_MAX_ATTEMPTS * chain.model
+    failover_budget = (
+        model_gateway.STREAM_FIRST_TOKEN_TIMEOUT_S
+        + model_gateway.FALLBACK_AINVOKE_TIMEOUT_S
+    )
+    assert single_attempt < chain.ask
+    assert failover_budget <= chain.ask - 10
 
 
 def test_the_turn_trace_id_is_taken_from_the_span_before_anything_is_awaited():

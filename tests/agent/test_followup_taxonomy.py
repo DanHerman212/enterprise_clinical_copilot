@@ -286,6 +286,7 @@ class _Model:
     def __init__(self) -> None:
         self.choices: list[str | None] = []
         self.bound: list[list[str]] = []
+        self.messages: list[list[Any]] = []
 
     def bind_tools(self, tools, tool_choice=None):
         self.bound.append(sorted(tool.name for tool in tools))
@@ -301,6 +302,7 @@ class _Model:
         passes the run made.
         """
         self.choices.append(None)
+        self.messages.append(list(messages))
         return AIMessage(content=ANSWER)
 
 
@@ -311,6 +313,7 @@ class _Turn:
 
     async def ainvoke(self, messages, **kwargs) -> AIMessage:
         self._owner.choices.append(self._choice)
+        self._owner.messages.append(list(messages))
         return AIMessage(content=ANSWER)
 
 
@@ -356,7 +359,7 @@ def test_the_clicked_chip_is_answered_in_one_pass(case: _Case):
 
     _run(case, model, turns=_replay(case), intent="follow_up")
 
-    assert model.choices == [None], (
+    assert len(model.choices) == 1 and model.choices[0] in (None, "none"), (
         f"{case.id} went back for evidence on a question generated from evidence")
 
 
@@ -366,18 +369,32 @@ CROSSING_CASES = [case for case in CASES if case.crossing]
 TYPED_REACHING = [case for case in CROSSING_CASES if case.typed_reaches]
 
 
+def _inactive_tools(messages: list[Any]) -> set[str]:
+    for msg in messages:
+        content = getattr(msg, "content", "")
+        if isinstance(content, str) and "<turn_tool_policy>" in content:
+            for line in content.splitlines():
+                if line.startswith("Inactive tools for this turn"):
+                    _, _, tail = line.partition(":")
+                    return {part.strip().rstrip(".") for part in tail.split(",") if part.strip()}
+    return set()
+
+
 @pytest.mark.parametrize("case", CROSSING_CASES, ids=[case.id for case in CROSSING_CASES])
 def test_a_declared_chip_is_not_offered_the_tool_it_was_generated_from(case: _Case):
     """`predict_readmission` and `search_literature` cross the free-text boundary on a
-    cue test, and both cues are in the chip's own wording. A declaration is a fact about
-    where the question came from, so the tool that would return what the replay already
-    holds is withheld — absent, not refused."""
+    cue test, and both cues are in the chip's own wording. Under Option A cache-stable
+    bindings, canonical schemas remain bound while runtime `allowed_tools` + `_still_bound`
+    and `<turn_tool_policy>` withdraw the crossed tool so it cannot run."""
     model = _Model()
 
-    _run(case, model, turns=_replay(case), intent="follow_up")
+    state = _run(case, model, turns=_replay(case), intent="follow_up")
 
-    assert case.crossing not in model.bound[0], (
-        f"{case.id} was offered {case.crossing}, which can only re-fetch its own evidence")
+    assert case.crossing in model.bound[0]
+    assert case.crossing not in graph._still_bound(state["allowed_tools"], state), (
+        f"{case.id} left {case.crossing} active in runtime policy")
+    assert case.crossing in _inactive_tools(model.messages[0]), (
+        f"{case.id} did not mark {case.crossing} inactive in <turn_tool_policy>")
 
 
 @pytest.mark.parametrize("case", TYPED_REACHING, ids=[case.id for case in TYPED_REACHING])
@@ -407,7 +424,7 @@ def test_a_declared_literature_chip_keeps_its_search():
     _run(literature_case, model, turns=_replay(literature_case), intent="follow_up")
 
     assert "search_literature" in model.bound[0]
-    assert model.choices == [None], "the chip still answered in one pass"
+    assert len(model.choices) == 1 and model.choices[0] in (None, "none"), "the chip still answered in one pass"
 
 
 def test_the_risk_chip_sentence_typed_now_reaches_the_attribution():
@@ -424,13 +441,18 @@ def test_the_risk_chip_sentence_typed_now_reaches_the_attribution():
     risk_case = next(case for case in CASES if case.id == "P6-risk-driver")
     model = _Model()
 
-    _run(risk_case, model, turns=[])
+    typed_state = _run(risk_case, model, turns=[])
 
     assert "predict_readmission" in model.bound[0]
-    # And the click, which has the prediction already, does not go back for it.
+    assert "predict_readmission" in graph._still_bound(typed_state["allowed_tools"], typed_state)
+    # And the click, which has the prediction already, keeps canonical schemas bound for
+    # prefix caching while withdrawing `predict_readmission` from active runtime policy.
     clicked = _Model()
-    _run(risk_case, clicked, turns=_replay(risk_case), intent="follow_up")
-    assert "predict_readmission" not in clicked.bound[0]
+    clicked_state = _run(risk_case, clicked, turns=_replay(risk_case), intent="follow_up")
+    assert "predict_readmission" not in graph._still_bound(
+        clicked_state["allowed_tools"], clicked_state
+    )
+    assert "predict_readmission" in _inactive_tools(clicked.messages[0])
 
 
 def test_declared_literature_chip_keeps_search_even_when_record_has_literature():

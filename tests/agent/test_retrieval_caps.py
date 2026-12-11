@@ -49,36 +49,60 @@ class _ToolLover:
     def __init__(self, wants: tuple[str, ...] = ("rag_search_sections", "rag_search")):
         self.wants = wants
         self.offered: list[set[str]] = []
+        self.choices: list[str | None] = []
+        self.messages: list[list] = []
         self.turns = 0
         self.unbound_turns = 0
 
-    def bind_tools(self, tools, **kwargs):
+    def bind_tools(self, tools, tool_choice=None, **kwargs):
         names = {tool.name for tool in tools}
-        return _Bound(self, names)
+        return _Bound(self, names, tool_choice=tool_choice)
 
     async def ainvoke(self, messages, **kwargs):
         """The unbound model: nothing left to call, so it answers."""
         self.unbound_turns += 1
         self.offered.append(set())
+        self.choices.append(None)
+        self.messages.append(list(messages))
         return AIMessage(content="The record does not document a separate inpatient "
                                  "diagnosis heading; the diagnoses are under the "
                                  "discharge diagnosis.")
 
 
+def _policy_inactive(messages: list) -> set[str]:
+    for msg in messages:
+        content = getattr(msg, "content", "")
+        if isinstance(content, str) and "<turn_tool_policy>" in content:
+            for line in content.splitlines():
+                if line.startswith("Inactive tools for this turn"):
+                    _, _, tail = line.partition(":")
+                    return {part.strip().rstrip(".") for part in tail.split(",") if part.strip()}
+    return set()
+
+
 class _Bound:
-    def __init__(self, owner: _ToolLover, names: set[str]):
+    def __init__(self, owner: _ToolLover, names: set[str], *, tool_choice: str | None = None):
         self._owner = owner
         self._names = names
+        self._tool_choice = tool_choice
 
     async def ainvoke(self, messages, **kwargs):
-        # Recorded here rather than in `bind_tools`, because `build_graph` binds twice up
-        # front — once for AUTO and once for the forced retrieval — before any turn runs.
-        # What matters is what THIS turn had left when the model was asked, not what the
-        # path could call in principle.
-        self._owner.offered.append(set(self._names))
+        # Recorded here rather than in `bind_tools`, because `build_graph` binds up front
+        # before any turn runs. Respect `tool_choice="none"` (enforced by Gemini API) and
+        # `<turn_tool_policy>` inactive tools under cache-stable canonical bindings.
+        msg_list = list(messages)
+        self._owner.messages.append(msg_list)
+        self._owner.choices.append(self._tool_choice)
+        if self._tool_choice == "none":
+            self._owner.offered.append(set())
+            self._owner.turns += 1
+            return AIMessage(content="The discharge diagnosis records the diagnoses.")
+        inactive = _policy_inactive(msg_list)
+        active = self._names - inactive
+        self._owner.offered.append(active)
         self._owner.turns += 1
         for name in self._owner.wants:
-            if name in self._names:
+            if name in active:
                 return AIMessage(
                     content="",
                     tool_calls=[{
@@ -148,7 +172,8 @@ def test_a_section_read_in_the_replay_is_not_offered_again():
     state, model, called, _ = _run("rag_search", "rag_search_sections",
                                   replayed=REPLAYED_SECTIONS)
 
-    # Never bound on any turn, so there was nothing for the model to call.
+    # Withheld in `<turn_tool_policy>` & runtime `used_up`, so never called across turns.
+    assert "rag_search_sections" in _policy_inactive(model.messages[0])
     assert all("rag_search_sections" not in names for names in model.offered)
     assert "rag_search_sections" not in called
     assert [call["name"] for call in state["tool_calls"]] == ["rag_search"]
@@ -159,8 +184,7 @@ def test_the_vector_search_is_spent_once():
                                   replayed=REPLAYED_SECTIONS)
 
     assert called.count("rag_search") == 1
-    # The tool is gone from the last binding, which is what stops the loop without a
-    # refusal the model could ignore.
+    assert model.choices[-1] == "none"
     assert "rag_search" not in model.offered[-1]
 
 

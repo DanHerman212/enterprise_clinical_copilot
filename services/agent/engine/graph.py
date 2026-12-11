@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import operator
@@ -100,6 +101,10 @@ RECURSION_LIMIT = 25
 ONCE_PER_TRANSCRIPT: frozenset[str] = routing.ONCE_PER_TRANSCRIPT_TOOLS
 
 FULL_FETCH_UNFILTERED: frozenset[str] = routing.FULL_FETCH_UNFILTERED_TOOLS
+
+CACHE_STABLE_TOOL_ALLOWLIST: frozenset[str] = frozenset(
+    routing.FREETEXT_TOOLS | routing.LITERATURE_TOOLS | {"predict_readmission"}
+)
 
 BUDGET_EXHAUSTED_ANSWER = (
     "I've reached the limit on how much I can look up in one turn, and I don't "
@@ -436,6 +441,24 @@ def _record_has_content(record: Any) -> bool:
     )
 
 
+def _turn_tool_policy(
+    allowed: frozenset[str], state: AgentState | Mapping[str, Any]
+) -> str:
+    """Tail directive naming active vs inactive tools so bound schemas stay cache-stable."""
+    active = sorted(_still_bound(allowed, state))
+    inactive = sorted(CACHE_STABLE_TOOL_ALLOWLIST - set(active))
+    if not inactive:
+        return ""
+    active_text = ", ".join(active) if active else "none (answer directly from session evidence)"
+    inactive_text = ", ".join(inactive)
+    return (
+        "<turn_tool_policy>\n"
+        f"Active tools for this turn: {active_text}.\n"
+        f"Inactive tools for this turn (do NOT call): {inactive_text}.\n"
+        "</turn_tool_policy>"
+    )
+
+
 def _working_memory(state: AgentState | Mapping[str, Any], allowed: frozenset[str]) -> str:
     """The overlay a model round reads: what the session holds, and what it cannot ask for."""
     parts: list[str] = []
@@ -454,6 +477,9 @@ def _working_memory(state: AgentState | Mapping[str, Any], allowed: frozenset[st
                 routing.RESULT_NOUNS.get(name, name) for name in withdrawn
             ).lower(),
         ))
+    policy = _turn_tool_policy(allowed, state)
+    if policy:
+        parts.append(policy)
     context = _context_block(
         state.get("admission_context") or "",
         state.get("hadm_id"),
@@ -565,6 +591,24 @@ def _is_direct_answer_call(call: Mapping[str, Any]) -> bool:
     return True
 
 
+def _build_backup_client(
+    backup_model: str,
+    backup_profile: str,
+    tools: tuple[Any, ...],
+    bind_mode: str,
+) -> Any:
+    """Construct and bind a regional backup model runnable for `_streamed_turn` failover."""
+    backup = model_gateway.build_llm(backup_model, call_profile=backup_profile)
+    tool_list = list(tools)
+    if not tool_list or bind_mode == "unbound":
+        return backup
+    if bind_mode == "any":
+        return backup.bind_tools(tool_list, tool_choice="any")
+    if bind_mode == "none":
+        return backup.bind_tools(tool_list, tool_choice="none")
+    return backup.bind_tools(tool_list)
+
+
 @dataclass(frozen=True)
 class _GraphRuntime:
     toolbox: MCPToolbox
@@ -572,6 +616,9 @@ class _GraphRuntime:
     chat_model: Any
     llm: Any
     llm_retrieving: Any
+    llm_no_tools: Any
+    canonical_tools: tuple[Any, ...]
+    failover_spec: tuple[str, str] | None
     on_event: Callable[[dict[str, Any]], None] | None
     question_kind: str | None
     guard: Callable[[str, dict], dict | None] | None
@@ -583,7 +630,7 @@ class _GraphRuntime:
     administrative: Mapping[str, str] | None
 
     def ready_for_direct_answer(self, state: AgentState) -> bool:
-        """Whether tools can be unbound so the model streams prose live."""
+        """Whether tools can be withheld via `tool_choice='none'` so prose streams live."""
         if self.manifest_answers_question:
             return True
         if state.get("retrieval_demanded") or _unqueried_analytes(state):
@@ -593,39 +640,69 @@ class _GraphRuntime:
             return False
         return any(_is_direct_answer_call(c) for c in calls)
 
-    def bound_for(self, state: AgentState) -> Any:
-        """The model, bound to what this turn may still call."""
-        if self.ready_for_direct_answer(state):
-            return self.chat_model
-        remaining = _still_bound(self.allowed, state)
-        if remaining == self.allowed:
-            return self.llm_retrieving if state["retrieval_demanded"] else self.llm
-        if not remaining:
-            return self.chat_model
-        tools = _tools(self.toolbox, allowed=remaining)
-        if not tools:
-            return self.chat_model
+    def _selected_binding(self, state: AgentState) -> tuple[Any, str, bool]:
+        """Return `(runnable, bind_mode, immediate)` for the current graph round."""
+        if _spent(state) >= MAX_TOOL_CALLS_PER_TURN:
+            return (self.chat_model, "unbound", True)
+        if self.ready_for_direct_answer(state) or not _still_bound(self.allowed, state):
+            return (self.llm_no_tools, "none", True)
         if state["retrieval_demanded"]:
-            return self.chat_model.bind_tools(tools, tool_choice="any")
-        return self.chat_model.bind_tools(tools)
+            return (self.llm_retrieving, "any", False)
+        return (self.llm, "auto", False)
 
-    async def _call_model(self, client: Any, msgs: list[BaseMessage]) -> AIMessage:
+    def bound_for(self, state: AgentState) -> Any:
+        """The model runnable bound for this round under cache-stable schemas."""
+        if self.ready_for_direct_answer(state) or not _still_bound(self.allowed, state):
+            return self.llm_no_tools
+        return self.llm_retrieving if state["retrieval_demanded"] else self.llm
+
+    def _failover_factory(self, bind_mode: str) -> Callable[[], Any] | None:
+        """Return a lazy regional backup builder when configured for the primary model."""
+        if self.failover_spec is None:
+            return None
+        backup_model, backup_profile = self.failover_spec
+        return functools.partial(
+            _build_backup_client,
+            backup_model,
+            backup_profile,
+            self.canonical_tools,
+            bind_mode,
+        )
+
+    async def _call_model(
+        self,
+        client: Any,
+        msgs: list[BaseMessage],
+        *,
+        immediate: bool = False,
+        bind_mode: str = "unbound",
+    ) -> AIMessage:
         if self.prose_stream and self.on_event is not None:
             return await _streamed_turn(
-                client, msgs, self.on_event, immediate=client is self.chat_model,
+                client,
+                msgs,
+                self.on_event,
+                immediate=immediate,
+                failover_factory=self._failover_factory(bind_mode),
             )
         return await client.ainvoke(msgs)
 
     async def _recover_malformed_tool_call(
-        self, answering_llm: Any, conversation: list[BaseMessage]
+        self,
+        answering_llm: Any,
+        conversation: list[BaseMessage],
+        *,
+        bind_mode: str = "unbound",
     ) -> AIMessage:
-        if answering_llm is self.chat_model:
+        if answering_llm is self.chat_model or answering_llm is self.llm_no_tools:
             logger.warning(
-                "agent_node hit MALFORMED_FUNCTION_CALL on unbound model; retrying with prose-only guidance"
+                "agent_node hit MALFORMED_FUNCTION_CALL without active tools; retrying with prose-only guidance"
             )
             return await self._call_model(
-                self.chat_model,
+                answering_llm,
                 [*conversation, HumanMessage(content=_UNBOUND_RETRY_MSG)],
+                immediate=True,
+                bind_mode=bind_mode,
             )
         logger.warning(
             "agent_node hit MALFORMED_FUNCTION_CALL; retrying once with valid-JSON tool guidance"
@@ -634,7 +711,9 @@ class _GraphRuntime:
             *conversation,
             HumanMessage(content=_MALFORMED_TOOL_RETRY_MSG),
         ]
-        response = await self._call_model(answering_llm, retry_conversation)
+        response = await self._call_model(
+            answering_llm, retry_conversation, immediate=False, bind_mode=bind_mode
+        )
         if _is_malformed_tool_call(response):
             logger.warning(
                 "agent_node retry still hit MALFORMED_FUNCTION_CALL; falling back to unbound model"
@@ -642,6 +721,8 @@ class _GraphRuntime:
             return await self._call_model(
                 self.chat_model,
                 [*conversation, HumanMessage(content=_UNBOUND_RETRY_MSG)],
+                immediate=True,
+                bind_mode="unbound",
             )
         return response
 
@@ -660,17 +741,17 @@ class _GraphRuntime:
             else stages.planning_event(self.question_kind),
         )
         spent = _spent(state)
-        answering_llm = (
-            self.chat_model if spent >= MAX_TOOL_CALLS_PER_TURN else self.bound_for(state)
-        )
+        answering_llm, bind_mode, immediate = self._selected_binding(state)
         conversation = list(state["messages"])
         overlay = _working_memory(state, self.allowed)
         if overlay:
             conversation = _with_overlay(conversation, overlay)
-        response = await self._call_model(answering_llm, conversation)
+        response = await self._call_model(
+            answering_llm, conversation, immediate=immediate, bind_mode=bind_mode
+        )
         if _is_malformed_tool_call(response):
             response = await self._recover_malformed_tool_call(
-                answering_llm, conversation
+                answering_llm, conversation, bind_mode=bind_mode
             )
         if spent >= MAX_TOOL_CALLS_PER_TURN:
             response = _budget_exhausted_turn(response)
@@ -760,17 +841,29 @@ def build_graph(
     allowed = _freetext_allowed(risk_driver_question, wants_literature,
                                lab_driver_question, follow_up_declared,
                                risk_score_question, question=question, domains=domains)
-    freetext_tools = _tools(toolbox, allowed=allowed)
+    canonical_tools = tuple(_tools(toolbox, allowed=CACHE_STABLE_TOOL_ALLOWLIST))
     chat_model = model_gateway.build_llm(
         model, call_profile=model_gateway.CALL_PROFILE_LOW)
-    llm = chat_model.bind_tools(freetext_tools)
-    llm_retrieving = chat_model.bind_tools(freetext_tools, tool_choice="any")
+    llm = chat_model.bind_tools(list(canonical_tools))
+    llm_retrieving = (
+        chat_model.bind_tools(list(canonical_tools), tool_choice="any")
+        if canonical_tools
+        else llm
+    )
+    llm_no_tools = (
+        chat_model.bind_tools(list(canonical_tools), tool_choice="none")
+        if canonical_tools
+        else chat_model
+    )
     runtime = _GraphRuntime(
         toolbox=toolbox,
         allowed=allowed,
         chat_model=chat_model,
         llm=llm,
         llm_retrieving=llm_retrieving,
+        llm_no_tools=llm_no_tools,
+        canonical_tools=canonical_tools,
+        failover_spec=model_gateway.failover_target(model),
         on_event=on_event,
         question_kind=question_kind,
         guard=guard,
@@ -1111,24 +1204,9 @@ async def ask(
             on_event=on_event, cite_offset=replayed_positions,
             replayed=cast(Sequence[Mapping[str, Any]], [*(replayed_calls or []), *prefetched]),
         )
-        system_prompt = prompts.compose_system_prompt(
-            allowed_tools=allowed_for_prompt,
-            wants_literature=wants_literature,
-            has_literature=bool((session.literature if session is not None else None)
-                                or thread_literature),
-            risk_driver_question=risk_driver_question,
-            risk_score_question=risk_score_question,
-            lab_driver_question=lab_driver_question,
-            has_prediction=(session is not None and session.prediction is not None),
-            has_labs=(
-                session is not None
-                and any(item.source_tool == "get_lab_trends" for item in session.items.values())
-            ),
-            domains=question_domains,
-        )
         graph_payload: AgentState = {
             "messages": [
-                SystemMessage(content=system_prompt),
+                SystemMessage(content=SYSTEM_PROMPT),
                 *replayed,
                 HumanMessage(content=routing.strip_admission_suffix(question, hadm_id)),
             ],

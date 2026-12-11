@@ -672,7 +672,7 @@ def _tools(toolbox: MCPToolbox, allowed: frozenset[str] | None = None) -> list[B
             args_schema=_model_schema(name, tool.input_schema),
             box=toolbox,
         )
-        for name, tool in toolbox._tools.items()
+        for name, tool in sorted(toolbox._tools.items())
         if allowed is None or name in allowed
     ]
 

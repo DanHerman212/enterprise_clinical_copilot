@@ -283,7 +283,7 @@ _ADMISSION_REF_RE = re.compile(
     rf"\b{_ADMISSION_CUE}\b[^\d]{{0,24}}(\d{{6,9}})(?!\d)", re.IGNORECASE
 )
 _DATE_RE = re.compile(r"\b\d{1,4}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{1,4}\b")
-_PMID_RE = re.compile(r"\^?\[\s*PMID[^\]]*\]|\bpmid\b\s*[:=#]?\s*(\d{6,9})", re.IGNORECASE)
+_PMID_RE = re.compile(r"\^?\[\s*PMID[^\[\]]*\]|\bpmid\b\s*(?:[:=#]\s*)?(\d{6,9})", re.IGNORECASE)
 
 
 def requests_foreign_admission(question: str, hadm_id: int | None) -> bool:
@@ -326,7 +326,7 @@ _READMISSION_TOKENS = frozenset({
 })
 
 _RISK_VERDICT_WORDS = frozenset({"high", "low", "elevated", "raised", "borderline"})
-_STATED_PERCENT = re.compile(r"\d+(?:\.\d+)?\s*%")
+_STATED_PERCENT = re.compile(r"(?<!\d)\d{1,6}(?:\.\d{1,6})?[ \t]{0,4}%")
 
 _READMISSION_PHRASES = ("bounce back", "bounceback", "bouncing back",
                         "bounces back", "bounced back",
@@ -421,15 +421,19 @@ def _templated_arguments(args: dict, hadm_id: int | None,
 
 def supplementary_arguments(
         command: Command, hadm_id: int | None,
-        topic: str | None = None) -> list[tuple[str, dict]]:
+        topic: str | None = None, *, is_outpatient: bool | None = None) -> list[tuple[str, dict]]:
     """`(tool, arguments)` for each of this command's supplementary calls."""
     del topic
+    outpatient = (
+        is_outpatient is True
+        if is_outpatient is not None
+        else not encounter.states_inpatient_fields()
+    )
     return [
         (spec.tool, _templated_arguments(spec.args, hadm_id, command))
         for spec in command.supplementary
         if not (spec.skipped_without_admission and hadm_id is None)
-        and not (spec.tool == "predict_readmission"
-                 and not encounter.states_inpatient_fields())
+        and not (spec.tool == "predict_readmission" and outpatient)
     ]
 
 
@@ -441,9 +445,10 @@ def tool_arguments(command: Command, hadm_id: int | None,
         if topic is not None:
             raise ValueError(f"{command.slash} takes no topic")
         return arguments
-    if not (topic or "").strip():
+    cleaned_topic = (topic or "").strip()
+    if not cleaned_topic:
         raise MissingTopic(command)
-    arguments[command.topic_arg] = topic.strip()
+    arguments[command.topic_arg] = cleaned_topic
     return arguments
 
 
@@ -479,9 +484,10 @@ def own_words(*, chip=None, question=None, hadm_id=None, topic=None) -> str:
             raise UnknownChip(chip)
         template = TOPIC_QUESTIONS.get(chip)
         if template is not None:
-            if not (topic or "").strip():
+            cleaned_topic = (topic or "").strip()
+            if not cleaned_topic:
                 raise ValueError(f"{chip} was asked with no topic")
-            wording = template.format(topic=topic.strip())
+            wording = template.format(topic=cleaned_topic)
         return wording
     if isinstance(question, str) and question.strip():
         return question.strip()
@@ -497,7 +503,7 @@ def compose_question(*, chip=None, question=None, hadm_id=None, topic=None) -> s
     return wording
 
 
-_ADMISSION_SUFFIX = re.compile(r"(?<=[.?!])\s+For admission \d+\.\s*$", re.IGNORECASE)
+_ADMISSION_SUFFIX = re.compile(r"(?<=[.?!]) For admission \d+\.$", re.IGNORECASE)
 
 
 def words_of(question: str) -> str:

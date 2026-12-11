@@ -40,7 +40,7 @@ def test_outpatient_ask_stream_parity_across_task_boundary():
             return {}
 
     async def _fake_ask(_box, _question, **_options):
-        assert encounter.current_is_outpatient() is True
+        assert _options.get("is_outpatient") is True
         return {
             "deterministic_answer": "The outpatient speech therapy progress note is documented.",
             "tool_calls": [

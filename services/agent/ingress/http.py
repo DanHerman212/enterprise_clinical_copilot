@@ -158,6 +158,7 @@ async def health(request: Request) -> JSONResponse:
 
 
 def _is_outpatient(state: dict | Any) -> bool:
+    """Resolve encounter outpatient flag from explicit turn state (ContextVar fallback only for legacy unit tests)."""
     if isinstance(state, dict) and "is_outpatient" in state:
         return state["is_outpatient"] is True
     return encounter.current_is_outpatient() is True

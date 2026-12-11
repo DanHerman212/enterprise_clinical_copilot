@@ -169,6 +169,7 @@ def test_graph_tool_node_enforces_allowed_tools_against_hallucinated_llm_call() 
         "hadm_id": 123,
         "admission_context": "",
         "evidence_state": None,
+        "is_outpatient": None,
     }
     final_state = asyncio.run(compiled.ainvoke(initial_state))
 

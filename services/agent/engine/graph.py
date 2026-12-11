@@ -92,6 +92,7 @@ class AgentState(TypedDict):
     hadm_id: int | None
     admission_context: str
     evidence_state: Any
+    is_outpatient: bool | None
 
 
 RECURSION_LIMIT = 25
@@ -456,6 +457,7 @@ def _working_memory(state: AgentState | Mapping[str, Any], allowed: frozenset[st
     context = _context_block(
         state.get("admission_context") or "",
         state.get("hadm_id"),
+        is_outpatient=state.get("is_outpatient"),
     ).strip()
     if context:
         parts.append(context)
@@ -895,7 +897,13 @@ async def _correct_invalid_decline(
     return answer.text
 
 
-def _foreign_admission_turn(question: str, hadm_id: int, trace_id: str = "") -> dict:
+def _foreign_admission_turn(
+    question: str,
+    hadm_id: int,
+    trace_id: str = "",
+    *,
+    is_outpatient: bool | None = None,
+) -> dict:
     """A question about another admission, answered without asking the model anything."""
     return {
         "messages": [SystemMessage(content=SYSTEM_PROMPT),
@@ -912,6 +920,7 @@ def _foreign_admission_turn(question: str, hadm_id: int, trace_id: str = "") -> 
         "retrieval_demanded": False,
         "deterministic_answer": answer_text.foreign_admission_refusal(),
         "zero_llm": True,
+        "is_outpatient": is_outpatient,
         "langfuse_trace_id": trace_id,
     }
 
@@ -941,6 +950,7 @@ async def ask(
     run_tag: str | None = None,
     intent: str | None = None,
     context_task: Any = None,
+    is_outpatient: bool | None = None,
 ) -> dict:
     """Run one question to completion. Returns the final state."""
     if routing.is_command(question_kind):
@@ -974,6 +984,7 @@ async def ask(
                 context_task=context_task,
                 replayed_calls=replayed_calls,
                 evidence_state=replay_state.get("record"),
+                is_outpatient=is_outpatient,
             )
             command_state["wants_literature"] = turn_is_about_literature(
                 question, question_kind)
@@ -1001,9 +1012,12 @@ async def ask(
                 return _foreign_admission_turn(
                     question, hadm_id,
                     trace_id=observability.span_trace_id(refusal_span) or trace,
+                    is_outpatient=is_outpatient,
                 )
         observability.stamp_trace_tags(turn_root, refusal_tags)
-        return _foreign_admission_turn(question, hadm_id, trace_id=trace)
+        return _foreign_admission_turn(
+            question, hadm_id, trace_id=trace, is_outpatient=is_outpatient
+        )
 
     manifest_answers_question = bool(admission_context) and (
         routing.asks_for_administrative_detail(question)
@@ -1128,6 +1142,7 @@ async def ask(
             "hadm_id": hadm_id,
             "admission_context": admission_context,
             "evidence_state": session,
+            "is_outpatient": is_outpatient,
             "replay_positions": replayed_positions,
             "question": question,
             "allowed_tools": allowed_for_prompt,

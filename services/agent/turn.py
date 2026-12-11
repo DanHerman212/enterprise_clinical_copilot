@@ -234,7 +234,7 @@ async def compose_success(
                 continue
             response = call.get("response")
             if isinstance(response, dict) and "cited_pmids" not in response:
-                stamped = {"cited_pmids": cited_records}
+                stamped: dict[str, Any] = {"cited_pmids": cited_records}
                 if cited_markers:
                     stamped["cited_markers"] = dict(cited_markers)
                 call["response"] = {**response, **stamped}
@@ -446,10 +446,11 @@ async def run_chain(
         async with toolbox_fn() as box:
             observability.set_run_tag(parsed.get("run_tag"))
             context = ""
-            context_task: asyncio.Task[tuple[str, Any]] | None = None
+            is_outpatient: bool | None = None
+            context_task: asyncio.Task[tuple[str, str | None]] | None = None
             turns = parsed["turns"]
             if parsed["kind"] == "literature":
-                encounter.set_current(None)
+                is_outpatient = None
             elif (
                 ask_fn is _REAL_ASK
                 and routing.is_command(parsed.get("kind"))
@@ -460,14 +461,18 @@ async def run_chain(
                     admission_context.hydrate_with_encounter(box, parsed.get("hadm_id"))
                 )
             else:
-                context = await admission_context.hydrate(box, parsed.get("hadm_id"))
-            options: dict = {
+                context, enc_type = await admission_context.hydrate_with_encounter(
+                    box, parsed.get("hadm_id")
+                )
+                is_outpatient = encounter.is_outpatient(enc_type)
+            options: dict[str, Any] = {
                 "question_kind": parsed["kind"],
                 "hadm_id": parsed["hadm_id"],
                 "topic": parsed["topic"],
                 "on_event": forwarded_event,
                 "turns": turns,
                 "prose_stream": parsed["stream_prose"],
+                "is_outpatient": is_outpatient,
             }
             if parsed.get("intent"):
                 options["intent"] = parsed["intent"]
@@ -485,5 +490,5 @@ async def run_chain(
                 if context and not state.get("admission_context"):
                     state["admission_context"] = context
                 if "is_outpatient" not in state:
-                    state["is_outpatient"] = encounter.current_is_outpatient()
+                    state["is_outpatient"] = is_outpatient
             return state

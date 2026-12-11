@@ -7,6 +7,7 @@ import collections
 import copy
 import json
 import logging
+import math
 import re
 import time
 from typing import Any, Mapping
@@ -74,7 +75,7 @@ def _clinical_number_text(text: str, feature: str = "") -> str:
         number = float(text)
     except (TypeError, ValueError):
         return text
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):
         return text
     return _clinical_number(number, feature)
 
@@ -131,7 +132,7 @@ def clinical_measure(feature: str, value: float) -> str:
     return f"{text} {unit}"
 
 
-_WAREHOUSE_CODE = re.compile(r"\s*\([A-Z0-9][A-Z0-9 .\-/&']*\)$")
+_WAREHOUSE_CODE = re.compile(r"\([A-Z0-9][A-Z0-9 .\-/&']*\)$")
 
 
 def _without_warehouse_code(text: str) -> str:
@@ -211,33 +212,34 @@ def render(hadm_id: int, profile: dict[str, Any]) -> str:
     return "\n".join(lines) if len(lines) > 2 else ""
 
 
-async def hydrate_with_encounter(box: Any, hadm_id: int | None) -> tuple[str, Any]:
+async def hydrate_with_encounter(
+    box: Any, hadm_id: int | None
+) -> tuple[str, str | None]:
     """Fetch and render the profile, returning `(rendered_block, encounter_classification)`."""
-    rendered = await hydrate(box, hadm_id)
-    return rendered, encounter.current()
-
-
-async def hydrate(box: Any, hadm_id: int | None) -> str:
-    """Fetch and render the profile, and record the turn's encounter type."""
-    encounter.set_current(None)
     if not hadm_id or box is None:
-        return ""
+        return "", None
     try:
         payload = await cached_read(
             box, PROFILE_TOOL, {"hadm_id": int(hadm_id)}, hadm_id=hadm_id)
     except Exception:  # noqa: BLE001 — a missing profile may not fail the turn
         _LOG.warning("admission profile pre-flight failed for hadm %s", hadm_id,
                      exc_info=True)
-        return ""
+        return "", None
     if not isinstance(payload, dict) or payload.get("error"):
         _LOG.info(
             "admission profile unavailable for hadm %s: %s",
             hadm_id, payload.get("error") if isinstance(payload, dict) else "no payload",
         )
-        return ""
+        return "", None
     profile = payload.get("profile") or {}
-    encounter.set_current(encounter.classify(profile))
-    return render(hadm_id, profile)
+    return render(hadm_id, profile), encounter.classify(profile)
+
+
+async def hydrate(box: Any, hadm_id: int | None) -> str:
+    """Legacy wrapper that fetches the profile and sets ambient encounter ContextVar."""
+    rendered, enc_type = await hydrate_with_encounter(box, hadm_id)
+    encounter.set_current(enc_type)
+    return rendered
 
 
 READ_CACHE_TTL_SECONDS = 300.0

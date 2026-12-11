@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from services.agent import turn
+from services.agent.ingress import safety
 from services.agent.ingress.contracts import AgentRequestError, parse_agent_request
 from services.agent.routing import encounter, routing
 from services.agent.telemetry import observability, stages
@@ -269,6 +270,31 @@ def _record_chain_failure(
     )
 
 
+async def _ingress_safety_error(
+    parsed: dict[str, Any], trace: str
+) -> JSONResponse | None:
+    """Enforce Client-to-Agent ingress safety before executing the turn."""
+    question = str(parsed.get("question") or "")
+    verdict = await safety.inspect_ingress(question, trace=trace)
+    if verdict.allowed:
+        return None
+    code = verdict.code or safety.INGRESS_POLICY_REFUSED
+    message = verdict.reason or "The request was refused by ingress safety policy."
+    with observability.observation(
+        "turn.refused", trace_metadata=turn.refusal_trace_metadata(parsed),
+    ) as span:
+        _StageLog(intent=parsed.get("intent")).record(
+            trace, question, "refused", error=code,
+        )
+        trace_id = (
+            observability.span_trace_id(span) or observability.current_trace_id()
+        )
+    return JSONResponse(
+        {"error": code, "message": message, "langfuse_trace_id": trace_id},
+        status_code=400,
+    )
+
+
 async def ask_route(request: Request) -> JSONResponse:
     error = _auth_error(request)
     if error is not None:
@@ -277,6 +303,10 @@ async def ask_route(request: Request) -> JSONResponse:
     parsed, error = await _question_or_error(request)
     if error is not None or parsed is None:
         return error or JSONResponse({"error": "invalid_request"}, status_code=400)
+
+    safety_error = await _ingress_safety_error(parsed, trace)
+    if safety_error is not None:
+        return safety_error
 
     log = _StageLog(intent=parsed.get("intent"))
     refusal = await _unserved_admission(parsed, trace)
@@ -351,6 +381,10 @@ async def ask_stream_route(request: Request) -> Response:
     parsed, error = await _question_or_error(request)
     if error is not None or parsed is None:
         return error or JSONResponse({"error": "invalid_request"}, status_code=400)
+
+    safety_error = await _ingress_safety_error(parsed, trace)
+    if safety_error is not None:
+        return safety_error
 
     refusal = await _unserved_admission(parsed, trace)
     if refusal is not None:

@@ -103,6 +103,7 @@ AGENT_MODULES = frozenset({
     'ingress/contracts.py',
     'ingress/http.py',
     'ingress/run.py',
+    'ingress/safety.py',
     'postprocess/__init__.py',
     'postprocess/answer.py',
     'postprocess/citations.py',

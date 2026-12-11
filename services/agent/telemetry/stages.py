@@ -134,8 +134,8 @@ def verify_event() -> dict[str, Any]:
 
 
 def answer_delta_event(text: str) -> dict[str, Any]:
-    """A chunk of the answer's prose, in the order it was written."""
-    return {"stage": STAGE_ANSWER_DELTA, "text": text}
+    """A provisional chunk of the answer's prose, in the order it was written."""
+    return {"stage": STAGE_ANSWER_DELTA, "text": text, "provisional": True}
 
 
 def prose_settled_event(swap: str) -> dict[str, Any]:

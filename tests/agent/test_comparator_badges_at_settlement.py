@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage
 
-from services.agent.engine import graph
+from services.agent import turn
 from services.agent.postprocess import answer as answer_text
 from services.agent.presentation import a2ui
 
@@ -215,7 +215,7 @@ def test_the_surviving_badge_reaches_the_wire_and_resolves_to_its_row():
     """
     state = _state(RISK_PARAGRAPH, comparators=[COMPARATOR])
 
-    graph._settle(state, prose=RISK_PARAGRAPH)
+    turn.settle_state(state, prose=RISK_PARAGRAPH)
     assert "^[PMID: 24108298]" in state["messages"][-1].content
 
     out = a2ui.compose_presentation(

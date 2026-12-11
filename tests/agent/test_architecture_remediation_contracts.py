@@ -390,6 +390,7 @@ def test_settlement_settles_a_streamed_answer_whose_content_is_blocks():
     import asyncio
     from unittest.mock import patch
 
+    from services.agent import turn
     from services.agent.engine import graph as graph_module
 
     replay = [{"name": "rag_search_sections", "args": {}, "response": {"passages": [
@@ -409,6 +410,9 @@ def test_settlement_settles_a_streamed_answer_whose_content_is_blocks():
     with patch.object(graph_module, "build_graph", lambda *_a, **_k: _Stub()):
         state = asyncio.run(graph_module.ask(
             object(), "which issue first? For admission 90000023."))
+
+    assert not state.get("citations_settled")
+    turn.settle_state(state)
 
     assert state["messages"][-1].content == (
         "The notes do not rank them ^[1]. The record lists them.")

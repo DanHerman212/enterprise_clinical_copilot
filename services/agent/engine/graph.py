@@ -988,7 +988,6 @@ async def ask(
             )
             command_state["wants_literature"] = turn_is_about_literature(
                 question, question_kind)
-            _settle(command_state, prose=final_text(command_state))
             observability.stamp_trace_tags(
                 turn_root if turn_root is not None else root_span,
                 [*command_meta.get("langfuse_tags", []),
@@ -1186,9 +1185,7 @@ async def ask(
             )
             answer_text.reject_model_reply(state)
 
-    _settle(state, prose=final_text(state))
-
-    state["langfuse_trace_id"] = observability.trace_id(tracing)
+    state["langfuse_trace_id"] = state.get("langfuse_trace_id") or observability.trace_id(tracing)
     return state
 
 
@@ -1349,33 +1346,6 @@ async def replay_messages(
     if record_sink is not None:
         record_sink["record"] = record
     return messages, calls, thread_articles
-
-
-def _settle(state: dict, *, prose: str | None) -> None:
-    """Apply settlement to this state — the engine's half of the boundary."""
-    settled = answer_text.settle_answer(
-        prose=prose,
-        deterministic=state.get("deterministic_answer"),
-        tool_calls=state.get("tool_calls") or [],
-        replayed_tool_calls=state.get("replayed_tool_calls") or [],
-        wants_literature=bool(state.get("wants_literature")),
-        comparators=state.get("comparators") or [],
-        fallback_literature=state.get("fallback_literature") or [],
-        thread_literature=state.get("thread_literature") or [],
-        evidence_state=state.get("evidence_state"),
-        command=state.get("command"),
-    )
-    message = final_message(state)
-    if message is not None and settled.prose is not None:
-        message.content = settled.prose
-    if settled.deterministic is not None:
-        state["deterministic_answer"] = settled.deterministic
-    if settled.display:
-        state["citation_display_map"] = dict(settled.display)
-    if settled.flags:
-        state["guardrail_flags"] = [*(state.get("guardrail_flags") or []),
-                                    *settled.flags]
-    state["citations_settled"] = True
 
 
 def final_message(state: dict) -> AIMessage | None:

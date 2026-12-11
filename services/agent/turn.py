@@ -31,6 +31,7 @@ from services.agent.ingress.contracts import (
     is_served,
     validate_agent_success,
 )
+from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations, followups
 from services.agent.postprocess.guardrail import guard_answer
 from services.agent.presentation.a2ui import compose_presentation
@@ -149,6 +150,38 @@ def _signal_tags(signals: dict) -> list[str]:
     return tags
 
 
+def settle_state(state: dict[str, Any], *, prose: str | None = None) -> None:
+    """Apply postprocess citation settlement onto turn state at the orchestrator boundary."""
+    if state.get("citations_settled") or state.get("citation_display_map"):
+        return
+    resolved_prose = final_text(state) if prose is None else prose
+    settled = answer_text.settle_answer(
+        prose=resolved_prose,
+        deterministic=state.get("deterministic_answer"),
+        tool_calls=state.get("tool_calls") or [],
+        replayed_tool_calls=state.get("replayed_tool_calls") or [],
+        wants_literature=bool(state.get("wants_literature")),
+        comparators=state.get("comparators") or [],
+        fallback_literature=state.get("fallback_literature") or [],
+        thread_literature=state.get("thread_literature") or [],
+        evidence_state=state.get("evidence_state"),
+        command=state.get("command"),
+    )
+    message = final_message(state)
+    if message is not None and settled.prose is not None:
+        message.content = settled.prose
+    if settled.deterministic is not None:
+        state["deterministic_answer"] = settled.deterministic
+    if settled.display:
+        state["citation_display_map"] = dict(settled.display)
+    if settled.flags:
+        state["guardrail_flags"] = [
+            *(state.get("guardrail_flags") or []),
+            *settled.flags,
+        ]
+    state["citations_settled"] = True
+
+
 async def compose_success(
     question: str, state: dict, trace: str, *, want_follow_ups: bool = False,
     outpatient: bool = False, asked: Sequence[str] = (),
@@ -161,6 +194,7 @@ async def compose_success(
         else encounter.current_is_outpatient()
     )
     effective_outpatient = outpatient or (is_outpatient is True)
+    settle_state(state)
     text = state.get("deterministic_answer") or final_text(state)
     if not text and not state.get("answer_in_surface"):
         message = final_message(state)

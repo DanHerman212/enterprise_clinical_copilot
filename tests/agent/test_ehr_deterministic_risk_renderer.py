@@ -9,6 +9,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from starlette.testclient import TestClient
 
+from services.agent import turn
 from services.agent.engine import deterministic, graph, prompts
 from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import guardrail
@@ -190,7 +191,7 @@ def test_ehr_run_command_streams_sections_and_attaches_deterministic_risk_sectio
     assert reviewing[-1]["cite_labels"]["1"] == "History of Present Illness"
     assert reviewing[-1]["cite_labels"]["2"] == "Discharge Diagnosis"
 
-    graph._settle(state, prose=text)
+    turn.settle_state(state, prose=text)
     assert state.get("citations_settled") is True
     guarded = guardrail.guard_answer(
         graph.final_text(state), state["tool_calls"], state=state,

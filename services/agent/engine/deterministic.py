@@ -49,7 +49,7 @@ from shared.labels import cite_labels_from
 
 logger = logging.getLogger(__name__)
 
-COMPARATOR_BUDGET_S = 25.0
+COMPARATOR_BUDGET_S = gateway.EGRESS_BUDGETS.comparator_budget_s
 
 def _deterministic_fallback_literature_prose(
     articles: list[dict[str, Any]] | None,
@@ -472,10 +472,18 @@ def medication_narrative(verified: list[dict[str, str]], returned_passages: int,
 _NO_READMISSION = OUTPATIENT_ENCOUNTER_NOTICE
 
 
-def _context_block(admission_context: str, hadm_id: int | None = None) -> str:
+def _context_block(
+    admission_context: str,
+    hadm_id: int | None = None,
+    *,
+    is_outpatient: bool | None = None,
+) -> str:
     """The pre-flight manifest, as the text that qualifies a prompt."""
     parts = [(admission_context or "").strip()]
-    if encounter.current_is_outpatient() is True:
+    outpatient = (
+        is_outpatient if is_outpatient is not None else encounter.current_is_outpatient()
+    )
+    if outpatient is True:
         parts.append("<encounter_notice>\n"
                      f"{prompts.OUTPATIENT_ENCOUNTER_NOTICE}\n"
                      "</encounter_notice>")
@@ -829,10 +837,10 @@ async def _retrying(
         call, what=what, attempts=attempts, pause_fn=_pause_before_retry
     )
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 25.0
-MEDS_AINVOKE_TIMEOUT_S = 12.0
-STREAM_CHUNK_TIMEOUT_S = 30.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = gateway.EGRESS_BUDGETS.command_first_token_timeout_s
+MEDS_AINVOKE_TIMEOUT_S = gateway.EGRESS_BUDGETS.meds_ainvoke_timeout_s
+STREAM_CHUNK_TIMEOUT_S = gateway.EGRESS_BUDGETS.stream_chunk_timeout_s
+FALLBACK_AINVOKE_TIMEOUT_S = gateway.EGRESS_BUDGETS.fallback_ainvoke_timeout_s
 
 
 @dataclass
@@ -1319,11 +1327,17 @@ class _CommandContext:
 
 
 def _prepare_command_calls(
-    command: Command, hadm_id: int | None, topic: str | None
+    command: Command,
+    hadm_id: int | None,
+    topic: str | None,
+    *,
+    is_outpatient: bool | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     arguments = tool_arguments(command, hadm_id, topic)
     calls = [{"name": command.tool, "args": arguments, "id": f"{command.wire}-1"}]
-    supplementary = supplementary_arguments(command, hadm_id, topic)
+    supplementary = supplementary_arguments(
+        command, hadm_id, topic, is_outpatient=is_outpatient
+    )
     calls += [
         {"name": name, "args": extra, "id": f"{command.wire}-{index}"}
         for index, (name, extra) in enumerate(supplementary, start=2)
@@ -1644,6 +1658,7 @@ async def run_command(
     admission_context: str = "",
     context_task: Any = None,
     evidence_state: Any = None,
+    is_outpatient: bool | None = None,
 ) -> dict[str, Any]:
     """Run one command to completion and return a state the pipeline understands."""
     _emit(on_event, stages.planning_event(command.wire))
@@ -1651,7 +1666,9 @@ async def run_command(
     evidence_state, prior_session_block, replay_positions = _hydrate_command_evidence(
         hadm_id, evidence_state, replayed_calls
     )
-    primary_calls, predict_calls = _prepare_command_calls(command, hadm_id, topic)
+    primary_calls, predict_calls = _prepare_command_calls(
+        command, hadm_id, topic, is_outpatient=is_outpatient
+    )
     ctx = _CommandContext(
         toolbox=toolbox,
         command=command,
@@ -1692,21 +1709,30 @@ async def run_command(
             (ctx.tool_messages, ctx.recorded), (hydrated_context, enc_type) = await asyncio.gather(
                 tools_coro, context_task
             )
-            encounter.set_current(enc_type)
+            resolved_is_outpatient = (
+                encounter.is_outpatient(enc_type)
+                if enc_type is not None
+                else is_outpatient
+            )
             if hydrated_context:
                 ctx.admission_context = hydrated_context
         else:
             ctx.tool_messages, ctx.recorded = await tools_coro
+            resolved_is_outpatient = (
+                is_outpatient
+                if is_outpatient is not None
+                else encounter.current_is_outpatient()
+            )
 
         ctx.primary_msg_count = len(ctx.tool_messages)
         ctx.primary_rec_count = len(ctx.recorded)
         ctx.outpatient = (
-            not encounter.states_inpatient_fields()
+            resolved_is_outpatient is True
             and any(spec.tool == "predict_readmission" for spec in command.supplementary)
         )
         await _maybe_run_summarize_fallback(ctx)
         ctx.outpatient_record = (
-            hadm_id is not None and encounter.current_is_outpatient() is True
+            hadm_id is not None and resolved_is_outpatient is True
         )
 
         if command.wire == "summarize" and ctx.outpatient_record:
@@ -1725,7 +1751,9 @@ async def run_command(
             )
 
         context_block = (
-            _context_block(ctx.admission_context, hadm_id)
+            _context_block(
+                ctx.admission_context, hadm_id, is_outpatient=resolved_is_outpatient
+            )
             if command.wire == "summarize" and not ctx.outpatient_record
             else ""
         )

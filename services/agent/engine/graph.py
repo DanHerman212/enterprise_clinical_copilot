@@ -7,7 +7,7 @@ import logging
 import operator
 import re
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Mapping, TypedDict
+from typing import Annotated, Any, Callable, Mapping, Sequence, TypedDict, cast
 
 from langchain_core.messages import (
     AIMessage,
@@ -15,6 +15,7 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from services.agent.engine import model as model_gateway
@@ -91,6 +92,7 @@ class AgentState(TypedDict):
     hadm_id: int | None
     admission_context: str
     evidence_state: Any
+    is_outpatient: bool | None
 
 
 RECURSION_LIMIT = 25
@@ -249,7 +251,7 @@ def _budget_exhausted_turn(response: AIMessage) -> AIMessage:
     )
 
 
-def _fulfilled_by_replay(name: str, replayed: list[dict]) -> bool:
+def _fulfilled_by_replay(name: str, replayed: Sequence[Mapping[str, Any]]) -> bool:
     """Whether the replayed turns already hold what a call to `name` would return."""
     made = [call for call in replayed if str(call.get("name")) == name]
     if not made:
@@ -268,7 +270,7 @@ def _record_holds(record: Any, *source_tools: str) -> bool:
     )
 
 
-def _redundant_on_declared_turn(name: str, state: AgentState) -> bool:
+def _redundant_on_declared_turn(name: str, state: AgentState | Mapping[str, Any]) -> bool:
     """Whether the record already answers what a call to `name` would go and fetch."""
     record = state.get("evidence_state")
     if record is None:
@@ -286,7 +288,7 @@ def _redundant_on_declared_turn(name: str, state: AgentState) -> bool:
     return False
 
 
-def _lab_analyte_already_read(state: AgentState, record: Any) -> bool:
+def _lab_analyte_already_read(state: AgentState | Mapping[str, Any], record: Any) -> bool:
     """Whether the record already holds the analyte THIS question asks about."""
     named = analytes_canonical(str(state.get("question") or ""))
     held = {str(analyte).strip().lower()
@@ -298,8 +300,8 @@ def _lab_analyte_already_read(state: AgentState, record: Any) -> bool:
 
 async def _prefetch_full_panel(
     toolbox: Any, session: Any, *, question: str, hadm_id: int | None,
-    on_event: Any, cite_offset: int, replayed: list[dict],
-) -> list[dict]:
+    on_event: Any, cite_offset: int, replayed: Sequence[Mapping[str, Any]],
+) -> list[RecordedToolCall]:
     """Read the WHOLE panel when the question asks for blood counts as a set."""
     if session is None or hadm_id is None:
         return []
@@ -322,7 +324,7 @@ async def _prefetch_full_panel(
     return recorded
 
 
-def _arguments_of(call: dict) -> dict:
+def _arguments_of(call: Mapping[str, Any]) -> dict[str, Any]:
     """A replayed call's arguments, whether stored as a mapping or as JSON text."""
     raw = call.get("args")
     if isinstance(raw, dict):
@@ -339,7 +341,7 @@ def _arguments_of(call: dict) -> dict:
 async def _prefetch_lab_series(
     toolbox: Any, session: Any, *, question: str, hadm_id: int | None,
     on_event: Any, cite_offset: int,
-) -> list[dict]:
+) -> list[RecordedToolCall]:
     """Read the analyte a driver question names, before the model runs."""
     if session is None or hadm_id is None:
         return []
@@ -362,7 +364,7 @@ async def _prefetch_lab_series(
     return recorded
 
 
-def _still_bound(allowed: frozenset[str], state: AgentState) -> frozenset[str]:
+def _still_bound(allowed: frozenset[str], state: AgentState | Mapping[str, Any]) -> frozenset[str]:
     """The tools still worth binding, given what this turn and its replay have run."""
     spent = {
         str(call.get("name"))
@@ -434,7 +436,7 @@ def _record_has_content(record: Any) -> bool:
     )
 
 
-def _working_memory(state: AgentState, allowed: frozenset[str]) -> str:
+def _working_memory(state: AgentState | Mapping[str, Any], allowed: frozenset[str]) -> str:
     """The overlay a model round reads: what the session holds, and what it cannot ask for."""
     parts: list[str] = []
     record = state.get("evidence_state")
@@ -455,6 +457,7 @@ def _working_memory(state: AgentState, allowed: frozenset[str]) -> str:
     context = _context_block(
         state.get("admission_context") or "",
         state.get("hadm_id"),
+        is_outpatient=state.get("is_outpatient"),
     ).strip()
     if context:
         parts.append(context)
@@ -500,7 +503,7 @@ def _session_names_analyte(analyte: str, record: Any) -> bool:
     return False
 
 
-def _unqueried_analytes(state: AgentState) -> list[str]:
+def _unqueried_analytes(state: AgentState | Mapping[str, Any]) -> list[str]:
     """The analytes this question names that the session has not read or refused."""
     question = str(state.get("question") or "")
     named = routing.lab_analytes_named(question)
@@ -688,8 +691,10 @@ class _GraphRuntime:
                 name, payload, self.administrative),
             already_called=list(state.get("tool_calls") or []),
             used_up=self.allowed - _still_bound(self.allowed, state),
+            allowed_tools=self.allowed,
             cite_offset=citations.citation_bound(
-                state.get("tool_calls") or [], state.get("replayed_tool_calls") or [],
+                cast(list[dict], state.get("tool_calls") or []),
+                cast(list[dict], state.get("replayed_tool_calls") or []),
                 evidence_state=state.get("evidence_state"),
             ),
             evidence_state=state.get("evidence_state"),
@@ -709,10 +714,14 @@ class _GraphRuntime:
     def route(self, state: AgentState) -> str:
         last = state["messages"][-1]
         if isinstance(last, AIMessage) and last.tool_calls:
-            if len(state.get("tool_calls") or []) >= MAX_TOOL_CALLS_PER_TURN:
+            if _spent(state) >= MAX_TOOL_CALLS_PER_TURN:
                 return END
             return "tools"
-        if state["tool_calls"] or state["retrieval_demanded"]:
+        if (
+            state["tool_calls"]
+            or state["retrieval_demanded"]
+            or _spent(state) >= MAX_TOOL_CALLS_PER_TURN
+        ):
             return END
         answer = text_of(getattr(last, "content", ""))
         if not answer.strip() or self.manifest_answers_question:
@@ -888,7 +897,13 @@ async def _correct_invalid_decline(
     return answer.text
 
 
-def _foreign_admission_turn(question: str, hadm_id: int, trace_id: str = "") -> dict:
+def _foreign_admission_turn(
+    question: str,
+    hadm_id: int,
+    trace_id: str = "",
+    *,
+    is_outpatient: bool | None = None,
+) -> dict:
     """A question about another admission, answered without asking the model anything."""
     return {
         "messages": [SystemMessage(content=SYSTEM_PROMPT),
@@ -905,6 +920,7 @@ def _foreign_admission_turn(question: str, hadm_id: int, trace_id: str = "") -> 
         "retrieval_demanded": False,
         "deterministic_answer": answer_text.foreign_admission_refusal(),
         "zero_llm": True,
+        "is_outpatient": is_outpatient,
         "langfuse_trace_id": trace_id,
     }
 
@@ -934,6 +950,7 @@ async def ask(
     run_tag: str | None = None,
     intent: str | None = None,
     context_task: Any = None,
+    is_outpatient: bool | None = None,
 ) -> dict:
     """Run one question to completion. Returns the final state."""
     if routing.is_command(question_kind):
@@ -954,7 +971,7 @@ async def ask(
                 administrative=administrative_values(admission_context))
             command_state = await run_command(
                 toolbox,
-                routing.command_for(question_kind),
+                routing.command_for(str(question_kind)),
                 hadm_id,
                 topic=topic,
                 question=question,
@@ -967,10 +984,10 @@ async def ask(
                 context_task=context_task,
                 replayed_calls=replayed_calls,
                 evidence_state=replay_state.get("record"),
+                is_outpatient=is_outpatient,
             )
             command_state["wants_literature"] = turn_is_about_literature(
                 question, question_kind)
-            _settle(command_state, prose=final_text(command_state))
             observability.stamp_trace_tags(
                 turn_root if turn_root is not None else root_span,
                 [*command_meta.get("langfuse_tags", []),
@@ -979,7 +996,7 @@ async def ask(
             command_state["langfuse_trace_id"] = trace_id
         return command_state
 
-    if routing.requests_foreign_admission(question, hadm_id):
+    if hadm_id is not None and routing.requests_foreign_admission(question, hadm_id):
         turn_root = observability.current_turn_span()
         refusal_name, refusal_meta = turn_scope(
             question_kind, hadm_id, turns, run_tag, intent)
@@ -994,9 +1011,12 @@ async def ask(
                 return _foreign_admission_turn(
                     question, hadm_id,
                     trace_id=observability.span_trace_id(refusal_span) or trace,
+                    is_outpatient=is_outpatient,
                 )
         observability.stamp_trace_tags(turn_root, refusal_tags)
-        return _foreign_admission_turn(question, hadm_id, trace_id=trace)
+        return _foreign_admission_turn(
+            question, hadm_id, trace_id=trace, is_outpatient=is_outpatient
+        )
 
     manifest_answers_question = bool(admission_context) and (
         routing.asks_for_administrative_detail(question)
@@ -1011,7 +1031,7 @@ async def ask(
     session = replay_state.get("record") if hadm_id is not None else None
     replayed_positions = (
         session.position_count() if session is not None
-        else citations.citation_bound([], replayed_calls)
+        else citations.citation_bound([], cast(list[dict], replayed_calls))
     )
 
     risk_driver_question = routing.wants_risk_driver(question, intent)
@@ -1036,7 +1056,7 @@ async def ask(
         administrative=administrative_values(admission_context),
     )
 
-    config: dict = {"recursion_limit": RECURSION_LIMIT}
+    config: RunnableConfig = {"recursion_limit": RECURSION_LIMIT}
     allowed_for_prompt = _freetext_allowed(
         risk_driver_question,
         wants_literature,
@@ -1089,7 +1109,7 @@ async def ask(
         prefetched += await _prefetch_full_panel(
             toolbox, session, question=question, hadm_id=hadm_id,
             on_event=on_event, cite_offset=replayed_positions,
-            replayed=[*(replayed_calls or []), *prefetched],
+            replayed=cast(Sequence[Mapping[str, Any]], [*(replayed_calls or []), *prefetched]),
         )
         system_prompt = prompts.compose_system_prompt(
             allowed_tools=allowed_for_prompt,
@@ -1106,7 +1126,7 @@ async def ask(
             ),
             domains=question_domains,
         )
-        graph_payload = {
+        graph_payload: AgentState = {
             "messages": [
                 SystemMessage(content=system_prompt),
                 *replayed,
@@ -1121,6 +1141,7 @@ async def ask(
             "hadm_id": hadm_id,
             "admission_context": admission_context,
             "evidence_state": session,
+            "is_outpatient": is_outpatient,
             "replay_positions": replayed_positions,
             "question": question,
             "allowed_tools": allowed_for_prompt,
@@ -1164,9 +1185,7 @@ async def ask(
             )
             answer_text.reject_model_reply(state)
 
-    _settle(state, prose=final_text(state))
-
-    state["langfuse_trace_id"] = observability.trace_id(tracing)
+    state["langfuse_trace_id"] = state.get("langfuse_trace_id") or observability.trace_id(tracing)
     return state
 
 
@@ -1327,33 +1346,6 @@ async def replay_messages(
     if record_sink is not None:
         record_sink["record"] = record
     return messages, calls, thread_articles
-
-
-def _settle(state: dict, *, prose: str | None) -> None:
-    """Apply settlement to this state — the engine's half of the boundary."""
-    settled = answer_text.settle_answer(
-        prose=prose,
-        deterministic=state.get("deterministic_answer"),
-        tool_calls=state.get("tool_calls") or [],
-        replayed_tool_calls=state.get("replayed_tool_calls") or [],
-        wants_literature=bool(state.get("wants_literature")),
-        comparators=state.get("comparators") or [],
-        fallback_literature=state.get("fallback_literature") or [],
-        thread_literature=state.get("thread_literature") or [],
-        evidence_state=state.get("evidence_state"),
-        command=state.get("command"),
-    )
-    message = final_message(state)
-    if message is not None and settled.prose is not None:
-        message.content = settled.prose
-    if settled.deterministic is not None:
-        state["deterministic_answer"] = settled.deterministic
-    if settled.display:
-        state["citation_display_map"] = dict(settled.display)
-    if settled.flags:
-        state["guardrail_flags"] = [*(state.get("guardrail_flags") or []),
-                                    *settled.flags]
-    state["citations_settled"] = True
 
 
 def final_message(state: dict) -> AIMessage | None:

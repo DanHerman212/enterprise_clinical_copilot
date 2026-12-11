@@ -4,6 +4,7 @@
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,9 +19,11 @@ from shared import model_outcomes
 
 logger = logging.getLogger(__name__)
 
-MODEL_TIMEOUT_SECONDS = gateway.MODEL_TIMEOUT_SECONDS
+EGRESS_BUDGETS = gateway.EGRESS_BUDGETS
 
-MODEL_MAX_RETRIES = gateway.MODEL_MAX_RETRIES
+MODEL_TIMEOUT_SECONDS = EGRESS_BUDGETS.model_timeout_s
+
+MODEL_MAX_RETRIES = EGRESS_BUDGETS.model_max_retries
 MODEL_MAX_ATTEMPTS = gateway.MODEL_MAX_ATTEMPTS
 
 CALL_PROFILE_DEFAULT = gateway.CALL_PROFILE_DEFAULT
@@ -71,10 +74,30 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
-STREAM_FIRST_TOKEN_TIMEOUT_S = 30.0
-STREAM_CHUNK_TIMEOUT_S = 30.0
-FALLBACK_AINVOKE_TIMEOUT_S = 35.0
+STREAM_FIRST_TOKEN_TIMEOUT_S = EGRESS_BUDGETS.stream_first_token_timeout_s
+STREAM_HEARTBEAT_INTERVAL_S = EGRESS_BUDGETS.stream_heartbeat_interval_s
+STREAM_CHUNK_TIMEOUT_S = EGRESS_BUDGETS.stream_chunk_timeout_s
+FALLBACK_AINVOKE_TIMEOUT_S = EGRESS_BUDGETS.fallback_ainvoke_timeout_s
 _DECLINE_PREFIX_BUFFER_CHARS = 32
+LABEL_DELIBERATING_HEARTBEAT = "Still Reasoning on the Clinical Evidence"
+LABEL_FALLBACK_RETRY = "Retrying Model Response"
+
+
+class ModelTimeoutError(TimeoutError):
+    """Bounded model-egress timeout carrying its source, budget, and elapsed time."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        timeout_source: str,
+        budget_seconds: float,
+        elapsed_seconds: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.timeout_source = timeout_source
+        self.budget_seconds = budget_seconds
+        self.elapsed_seconds = elapsed_seconds
 
 
 def has_deliberation(chunk: Any) -> bool:
@@ -147,6 +170,7 @@ class _StreamAttemptState:
     turn: AIMessageChunk | None = None
     seen_output: bool = False
     seen_thought: bool = False
+    emitted_heartbeat: bool = False
     prefix_buf: list[str] = field(default_factory=list)
     decided_streaming: bool = False
     headlines: ThoughtHeadlineExtractor = field(default_factory=ThoughtHeadlineExtractor)
@@ -211,6 +235,53 @@ def _consume_stream_chunk(
             _flush_immediate_piece(piece, state, on_event)
 
 
+async def _cancel_task_quietly(task: asyncio.Task[Any]) -> None:
+    if task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except (asyncio.CancelledError, StopAsyncIteration):
+        pass
+    except Exception as exc:  # noqa: BLE001 — ignore cleanup errors on cancelled stream
+        logger.debug("Ignoring cancelled stream task error: %s", exc)
+
+
+async def _await_stream_chunk(
+    stream: Any,
+    timeout: float,
+    state: _StreamAttemptState,
+    on_event: Any,
+) -> Any:
+    started = time.monotonic()
+    waiting_first = not (state.seen_output or state.seen_thought)
+    source = "stream_first_token_timeout" if waiting_first else "stream_chunk_timeout"
+    next_task: asyncio.Task[Any] = asyncio.ensure_future(stream.__anext__())
+    remaining = timeout
+    if (
+        waiting_first
+        and not state.emitted_heartbeat
+        and 0 < STREAM_HEARTBEAT_INTERVAL_S < timeout
+    ):
+        done, _ = await asyncio.wait({next_task}, timeout=STREAM_HEARTBEAT_INTERVAL_S)
+        if next_task in done:
+            return next_task.result()
+        state.emitted_heartbeat = True
+        emit(on_event, stages.reviewing_event(label=LABEL_DELIBERATING_HEARTBEAT))
+        remaining = max(timeout - (time.monotonic() - started), 0.001)
+    try:
+        return await asyncio.wait_for(next_task, timeout=remaining)
+    except TimeoutError as exc:
+        await _cancel_task_quietly(next_task)
+        elapsed = time.monotonic() - started
+        raise ModelTimeoutError(
+            f"model stream timed out ({source}) after {elapsed:.1f}s (budget {timeout:.0f}s)",
+            timeout_source=source,
+            budget_seconds=timeout,
+            elapsed_seconds=elapsed,
+        ) from exc
+
+
 async def _read_stream_attempt(
     llm: Any,
     messages: Any,
@@ -228,7 +299,7 @@ async def _read_stream_attempt(
                 else STREAM_CHUNK_TIMEOUT_S
             )
             try:
-                chunk = await asyncio.wait_for(stream.__anext__(), timeout=timeout)
+                chunk = await _await_stream_chunk(stream, timeout, state, on_event)
             except StopAsyncIteration:
                 break
             _consume_stream_chunk(chunk, state, on_event, immediate=immediate)
@@ -249,9 +320,21 @@ async def _fallback_ainvoke(
         kind,
         exc,
     )
-    reply = await asyncio.wait_for(
-        llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
-    )
+    emit(on_event, stages.reviewing_event(label=LABEL_FALLBACK_RETRY))
+    started = time.monotonic()
+    try:
+        reply = await asyncio.wait_for(
+            llm.ainvoke(messages), timeout=FALLBACK_AINVOKE_TIMEOUT_S
+        )
+    except TimeoutError as timeout_exc:
+        elapsed = time.monotonic() - started
+        raise ModelTimeoutError(
+            f"fallback ainvoke timed out after {elapsed:.1f}s "
+            f"(budget {FALLBACK_AINVOKE_TIMEOUT_S:.0f}s)",
+            timeout_source="fallback_ainvoke_timeout",
+            budget_seconds=FALLBACK_AINVOKE_TIMEOUT_S,
+            elapsed_seconds=elapsed,
+        ) from timeout_exc
     gateway.stamp(reply)
     if not (has_tool_call(reply) or bool(getattr(reply, "tool_calls", None))):
         piece = text_of(getattr(reply, "content", None))
@@ -375,7 +458,7 @@ def served_model(message: Any) -> str | None:
     return str(name) if name else None
 
 
-def token_usage(state: dict) -> dict | None:
+def token_usage(state: dict) -> dict[str, int | None] | None:
     """The tokens this execution was billed for, summed over its model turns."""
     totals = {"input": 0, "output": 0, "total": 0}
     reported = False
@@ -401,9 +484,11 @@ def token_usage(state: dict) -> dict | None:
             cached += input_details.get("cache_read") or 0
     if not reported:
         return None
-    totals["thinking"] = thinking if thinking_reported else None
-    totals["cached"] = cached if cached_reported else None
-    return totals
+    return {
+        **totals,
+        "thinking": thinking if thinking_reported else None,
+        "cached": cached if cached_reported else None,
+    }
 
 
 def outcome(message: Any) -> str:

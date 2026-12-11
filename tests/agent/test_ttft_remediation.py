@@ -446,7 +446,11 @@ def test_thought_headline_extractor_streams_clinical_headers_and_filters_prompt_
     assert model_turn.text_of(reply.content) == "Visible prose answer."
     review_labels = [e["label"] for e in events if e.get("stage") == stages.STAGE_REVIEWING]
     assert review_labels == ["Synthesizing Patient Data", "Consolidating Medication Regimen"]
-    assert events[-1] == {"stage": stages.STAGE_ANSWER_DELTA, "text": "Visible prose answer."}
+    assert events[-1] == {
+        "stage": stages.STAGE_ANSWER_DELTA,
+        "text": "Visible prose answer.",
+        "provisional": True,
+    }
 
 
 def test_medication_narrative_filters_continued_drugs_from_not_continued_list():
@@ -565,7 +569,7 @@ def test_predict_one_passes_bounded_timeout_and_retries_on_deadline_exceeded(mon
 def test_stream_first_token_timeout_hardened():
     """Stream first-token guards fail over promptly on dead sockets without clipping healthy turns."""
     assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
-    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 30.0
+    assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == 25.0
 
 
 def test_ehr_command_routes_default_pin_to_helper_model(monkeypatch):

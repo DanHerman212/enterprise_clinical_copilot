@@ -183,3 +183,93 @@ def test_streamed_turn_does_not_retry_after_first_chunk_or_on_400(monkeypatch):
     with pytest.raises(RuntimeError, match="400 INVALID_ARGUMENT"):
         asyncio.run(model_gateway.streamed_turn(_InvalidArgLLM(), [HumanMessage(content="q")], None))
     assert bad_req_attempts["n"] == 1
+
+
+def test_streamed_turn_emits_deliberation_heartbeat_without_cancelling_stream(monkeypatch):
+    import asyncio
+
+    from langchain_core.messages import AIMessageChunk, HumanMessage
+
+    monkeypatch.setattr(model_gateway, "STREAM_HEARTBEAT_INTERVAL_S", 0.02)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.25)
+
+    class _SlowDeliberatingLLM:
+        async def astream(self, _messages):
+            await asyncio.sleep(0.05)
+            yield AIMessageChunk(content="Completed after heartbeat.")
+
+    events: list[dict] = []
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _SlowDeliberatingLLM(),
+            [HumanMessage(content="q")],
+            events.append,
+            immediate=True,
+        )
+    )
+
+    assert turn.content == "Completed after heartbeat."
+    assert any(
+        e.get("stage") == "reviewing"
+        and e.get("label") == model_gateway.LABEL_DELIBERATING_HEARTBEAT
+        for e in events
+    )
+
+
+def test_streamed_turn_emits_fallback_status_before_ainvoke_and_tags_timeout(monkeypatch):
+    import asyncio
+
+    import pytest
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    monkeypatch.setattr(model_gateway, "STREAM_HEARTBEAT_INTERVAL_S", 0.01)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.03)
+    monkeypatch.setattr(model_gateway, "FALLBACK_AINVOKE_TIMEOUT_S", 0.2)
+
+    class _StallThenRecoverLLM:
+        async def astream(self, _messages):
+            await asyncio.sleep(0.2)
+            yield  # pragma: no cover
+
+        async def ainvoke(self, _messages):
+            return AIMessage(content="Fallback answer.")
+
+    events: list[dict] = []
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _StallThenRecoverLLM(),
+            [HumanMessage(content="q")],
+            events.append,
+            immediate=True,
+        )
+    )
+    assert turn.content == "Fallback answer."
+    labels = [e.get("label") for e in events if e.get("stage") == "reviewing"]
+    assert model_gateway.LABEL_DELIBERATING_HEARTBEAT in labels
+    assert model_gateway.LABEL_FALLBACK_RETRY in labels
+    assert labels.index(model_gateway.LABEL_FALLBACK_RETRY) < [
+        i for i, e in enumerate(events) if e.get("stage") == "answer_delta"
+    ][0]
+
+    monkeypatch.setattr(model_gateway, "FALLBACK_AINVOKE_TIMEOUT_S", 0.02)
+
+    class _StallBothLLM:
+        async def astream(self, _messages):
+            await asyncio.sleep(0.2)
+            yield  # pragma: no cover
+
+        async def ainvoke(self, _messages):
+            await asyncio.sleep(0.2)
+            return AIMessage(content="never")
+
+    with pytest.raises(model_gateway.ModelTimeoutError) as caught:
+        asyncio.run(
+            model_gateway.streamed_turn(
+                _StallBothLLM(),
+                [HumanMessage(content="q")],
+                None,
+                immediate=True,
+            )
+        )
+    assert caught.value.timeout_source == "fallback_ainvoke_timeout"
+    assert caught.value.budget_seconds == 0.02

@@ -31,6 +31,7 @@ from services.agent.ingress.contracts import (
     is_served,
     validate_agent_success,
 )
+from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations, followups
 from services.agent.postprocess.guardrail import guard_answer
 from services.agent.presentation.a2ui import compose_presentation
@@ -149,6 +150,38 @@ def _signal_tags(signals: dict) -> list[str]:
     return tags
 
 
+def settle_state(state: dict[str, Any], *, prose: str | None = None) -> None:
+    """Apply postprocess citation settlement onto turn state at the orchestrator boundary."""
+    if state.get("citations_settled") or state.get("citation_display_map"):
+        return
+    resolved_prose = final_text(state) if prose is None else prose
+    settled = answer_text.settle_answer(
+        prose=resolved_prose,
+        deterministic=state.get("deterministic_answer"),
+        tool_calls=state.get("tool_calls") or [],
+        replayed_tool_calls=state.get("replayed_tool_calls") or [],
+        wants_literature=bool(state.get("wants_literature")),
+        comparators=state.get("comparators") or [],
+        fallback_literature=state.get("fallback_literature") or [],
+        thread_literature=state.get("thread_literature") or [],
+        evidence_state=state.get("evidence_state"),
+        command=state.get("command"),
+    )
+    message = final_message(state)
+    if message is not None and settled.prose is not None:
+        message.content = settled.prose
+    if settled.deterministic is not None:
+        state["deterministic_answer"] = settled.deterministic
+    if settled.display:
+        state["citation_display_map"] = dict(settled.display)
+    if settled.flags:
+        state["guardrail_flags"] = [
+            *(state.get("guardrail_flags") or []),
+            *settled.flags,
+        ]
+    state["citations_settled"] = True
+
+
 async def compose_success(
     question: str, state: dict, trace: str, *, want_follow_ups: bool = False,
     outpatient: bool = False, asked: Sequence[str] = (),
@@ -161,6 +194,7 @@ async def compose_success(
         else encounter.current_is_outpatient()
     )
     effective_outpatient = outpatient or (is_outpatient is True)
+    settle_state(state)
     text = state.get("deterministic_answer") or final_text(state)
     if not text and not state.get("answer_in_surface"):
         message = final_message(state)
@@ -234,7 +268,7 @@ async def compose_success(
                 continue
             response = call.get("response")
             if isinstance(response, dict) and "cited_pmids" not in response:
-                stamped = {"cited_pmids": cited_records}
+                stamped: dict[str, Any] = {"cited_pmids": cited_records}
                 if cited_markers:
                     stamped["cited_markers"] = dict(cited_markers)
                 call["response"] = {**response, **stamped}
@@ -446,10 +480,11 @@ async def run_chain(
         async with toolbox_fn() as box:
             observability.set_run_tag(parsed.get("run_tag"))
             context = ""
-            context_task: asyncio.Task[tuple[str, Any]] | None = None
+            is_outpatient: bool | None = None
+            context_task: asyncio.Task[tuple[str, str | None]] | None = None
             turns = parsed["turns"]
             if parsed["kind"] == "literature":
-                encounter.set_current(None)
+                is_outpatient = None
             elif (
                 ask_fn is _REAL_ASK
                 and routing.is_command(parsed.get("kind"))
@@ -460,14 +495,18 @@ async def run_chain(
                     admission_context.hydrate_with_encounter(box, parsed.get("hadm_id"))
                 )
             else:
-                context = await admission_context.hydrate(box, parsed.get("hadm_id"))
-            options: dict = {
+                context, enc_type = await admission_context.hydrate_with_encounter(
+                    box, parsed.get("hadm_id")
+                )
+                is_outpatient = encounter.is_outpatient(enc_type)
+            options: dict[str, Any] = {
                 "question_kind": parsed["kind"],
                 "hadm_id": parsed["hadm_id"],
                 "topic": parsed["topic"],
                 "on_event": forwarded_event,
                 "turns": turns,
                 "prose_stream": parsed["stream_prose"],
+                "is_outpatient": is_outpatient,
             }
             if parsed.get("intent"):
                 options["intent"] = parsed["intent"]
@@ -485,5 +524,5 @@ async def run_chain(
                 if context and not state.get("admission_context"):
                     state["admission_context"] = context
                 if "is_outpatient" not in state:
-                    state["is_outpatient"] = encounter.current_is_outpatient()
+                    state["is_outpatient"] = is_outpatient
             return state

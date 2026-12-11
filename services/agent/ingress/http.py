@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from services.agent import turn
+from services.agent.ingress import safety
 from services.agent.ingress.contracts import AgentRequestError, parse_agent_request
 from services.agent.routing import encounter, routing
 from services.agent.telemetry import observability, stages
@@ -73,7 +74,7 @@ def _trace(request: Request) -> str:
 
 async def _question_or_error(
     request: Request,
-) -> tuple[dict | None, JSONResponse | None]:
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """The validated request, or the response that refuses it."""
     try:
         body = await request.json()
@@ -89,25 +90,26 @@ async def _question_or_error(
             {"error": exc.code, "message": exc.message},
             status_code=exc.status_code,
         )
-    refused = _unknown_command(parsed)
+    parsed_dict: dict[str, Any] = dict(parsed)
+    refused = _unknown_command(parsed_dict)
     if refused is not None:
         return None, refused
-    return parsed, None
+    return parsed_dict, None
 
 
 _SLASH_TOKEN = re.compile(r"^/([A-Za-z0-9_-]+)")
 
 
-def _asked_questions(parsed: dict) -> list[str]:
+def _asked_questions(parsed: dict[str, Any]) -> list[str]:
     """Every question this thread has already put to the service, in order."""
-    asked = [questions.words_of(turn.get("question"))
+    asked = [questions.words_of(str(turn.get("question") or ""))
              for turn in parsed.get("turns") or [] if isinstance(turn, dict)]
     asked.append(str(parsed.get("own_words")
                      or questions.words_of(parsed.get("question") or "")))
     return [question for question in asked if question.strip()]
 
 
-def _unknown_command(parsed: dict) -> JSONResponse | None:
+def _unknown_command(parsed: dict[str, Any]) -> JSONResponse | None:
     """Refuse a command-shaped question that names no command, before the chain runs."""
     if parsed.get("kind"):
         return None
@@ -133,7 +135,7 @@ def _unknown_command(parsed: dict) -> JSONResponse | None:
 
 
 async def _run_chain(
-    parsed: dict,
+    parsed: dict[str, Any],
     on_event=None,
 ) -> dict:
     """The seam the route tests stub through."""
@@ -156,30 +158,92 @@ async def health(request: Request) -> JSONResponse:
 
 
 def _is_outpatient(state: dict | Any) -> bool:
+    """Resolve encounter outpatient flag from explicit turn state (ContextVar fallback only for legacy unit tests)."""
     if isinstance(state, dict) and "is_outpatient" in state:
         return state["is_outpatient"] is True
     return encounter.current_is_outpatient() is True
 
 
+_TIMEOUT_MESSAGES: dict[str, str] = {
+    "fallback_ainvoke_timeout": (
+        "The model fallback timed out after {elapsed:.0f}s "
+        "(limit {budget:.0f}s). Please retry."
+    ),
+    "stream_first_token_timeout": (
+        "The model stream stalled before its first token after {elapsed:.0f}s "
+        "(limit {budget:.0f}s). Please retry."
+    ),
+    "stream_chunk_timeout": (
+        "The model stream stalled mid-response after {elapsed:.0f}s "
+        "(limit {budget:.0f}s). Please retry."
+    ),
+    "upstream_deadline_exceeded": (
+        "The upstream model provider timed out (504 DEADLINE_EXCEEDED) "
+        "after {elapsed:.0f}s. Please retry."
+    ),
+    "inner_timeout": "The request timed out after {elapsed:.0f}s. Please retry.",
+}
+
+
+def _is_upstream_504(exc: BaseException) -> bool:
+    detail = f"{type(exc).__name__} {exc} {getattr(exc, '__cause__', None) or ''}".lower()
+    return "504" in detail or "deadline_exceeded" in detail or "deadlineexceeded" in detail
+
+
+def _classify_timeout(exc: TimeoutError, elapsed_s: float) -> tuple[str, float]:
+    explicit_source = getattr(exc, "timeout_source", None)
+    explicit_budget = getattr(exc, "budget_seconds", None)
+    budget = (
+        float(explicit_budget)
+        if isinstance(explicit_budget, (int, float))
+        and not isinstance(explicit_budget, bool)
+        else elapsed_s
+    )
+    if _is_upstream_504(exc):
+        return "upstream_deadline_exceeded", budget
+    if isinstance(explicit_source, str) and explicit_source:
+        return explicit_source, budget
+    if elapsed_s >= ASK_TIMEOUT_SECONDS * 0.85:
+        return "ask_deadline", float(ASK_TIMEOUT_SECONDS)
+    return "inner_timeout", elapsed_s
+
+
+def _timeout_caller_message(source: str, elapsed_s: float, budget_s: float) -> str:
+    if source == "ask_deadline":
+        return f"The agent did not answer within {ASK_TIMEOUT_SECONDS:.0f}s."
+    template = _TIMEOUT_MESSAGES.get(source, _TIMEOUT_MESSAGES["inner_timeout"])
+    return template.format(elapsed=elapsed_s, budget=budget_s)
+
+
 def _record_chain_failure(
     exc: BaseException,
     route_path: str,
-    parsed: dict,
+    parsed: dict[str, Any],
     trace: str,
     log: _StageLog,
 ) -> tuple[str, str, str | None, int]:
     """Unwrap, log, and record timeout or infrastructure errors for `/ask` and `/ask/stream`."""
     if isinstance(exc, TimeoutError):
+        wall_s = log.duration_ms / 1000.0
+        exc_elapsed = getattr(exc, "elapsed_seconds", None)
+        elapsed_s = (
+            max(wall_s, float(exc_elapsed))
+            if isinstance(exc_elapsed, (int, float)) and not isinstance(exc_elapsed, bool)
+            else wall_s
+        )
+        source, budget_s = _classify_timeout(exc, elapsed_s)
         logger.error(
-            "agent %s timed out after %.0fs trace=%s",
+            "agent %s timed out after %.1fs (source=%s budget=%.0fs) trace=%s",
             route_path,
-            ASK_TIMEOUT_SECONDS,
+            elapsed_s,
+            source,
+            budget_s,
             trace,
         )
         log.record(trace, parsed["question"], "timeout", error="timeout")
         return (
             "timeout",
-            f"The agent did not answer within {ASK_TIMEOUT_SECONDS:.0f}s.",
+            _timeout_caller_message(source, elapsed_s, budget_s),
             None,
             504,
         )
@@ -189,10 +253,12 @@ def _record_chain_failure(
         cause = RuntimeError(f"{type(exc).__name__}: {detail}")
         cause.__cause__ = exc
     correlation_id = uuid.uuid4().hex[:12]
+    source_note = " source=upstream_deadline_exceeded" if _is_upstream_504(cause) else ""
     logger.error(
-        "agent %s failed [%s] trace=%s",
+        "agent %s failed [%s]%s trace=%s",
         route_path,
         correlation_id,
+        source_note,
         trace,
         exc_info=cause,
     )
@@ -205,14 +271,43 @@ def _record_chain_failure(
     )
 
 
+async def _ingress_safety_error(
+    parsed: dict[str, Any], trace: str
+) -> JSONResponse | None:
+    """Enforce Client-to-Agent ingress safety before executing the turn."""
+    question = str(parsed.get("question") or "")
+    verdict = await safety.inspect_ingress(question, trace=trace)
+    if verdict.allowed:
+        return None
+    code = verdict.code or safety.INGRESS_POLICY_REFUSED
+    message = verdict.reason or "The request was refused by ingress safety policy."
+    with observability.observation(
+        "turn.refused", trace_metadata=turn.refusal_trace_metadata(parsed),
+    ) as span:
+        _StageLog(intent=parsed.get("intent")).record(
+            trace, question, "refused", error=code,
+        )
+        trace_id = (
+            observability.span_trace_id(span) or observability.current_trace_id()
+        )
+    return JSONResponse(
+        {"error": code, "message": message, "langfuse_trace_id": trace_id},
+        status_code=400,
+    )
+
+
 async def ask_route(request: Request) -> JSONResponse:
     error = _auth_error(request)
     if error is not None:
         return error
     trace = _trace(request)
     parsed, error = await _question_or_error(request)
-    if error is not None:
-        return error
+    if error is not None or parsed is None:
+        return error or JSONResponse({"error": "invalid_request"}, status_code=400)
+
+    safety_error = await _ingress_safety_error(parsed, trace)
+    if safety_error is not None:
+        return safety_error
 
     log = _StageLog(intent=parsed.get("intent"))
     refusal = await _unserved_admission(parsed, trace)
@@ -285,8 +380,12 @@ async def ask_stream_route(request: Request) -> Response:
         return error
     trace = _trace(request)
     parsed, error = await _question_or_error(request)
-    if error is not None:
-        return error
+    if error is not None or parsed is None:
+        return error or JSONResponse({"error": "invalid_request"}, status_code=400)
+
+    safety_error = await _ingress_safety_error(parsed, trace)
+    if safety_error is not None:
+        return safety_error
 
     refusal = await _unserved_admission(parsed, trace)
     if refusal is not None:
@@ -331,7 +430,7 @@ def _prose_settled(announced: list[str], payload: dict, trace: str) -> str | Non
 
 
 async def _stream_chain(
-    parsed: dict,
+    parsed: dict[str, Any],
     trace: str,
 ):
     """The whole streamed turn, under one trace span."""
@@ -341,7 +440,7 @@ async def _stream_chain(
 
 
 async def _stream_frames(
-    parsed: dict,
+    parsed: dict[str, Any],
     trace: str,
 ):
     """Yield stage frames as they happen, then exactly one terminal frame."""
@@ -446,8 +545,10 @@ def _configure_logging() -> None:
 @asynccontextmanager
 async def _lifespan(_app: Starlette):
     _configure_logging()
-    yield
-    await turn.shutdown()
+    try:
+        yield
+    finally:
+        await turn.shutdown()
 
 
 app = Starlette(

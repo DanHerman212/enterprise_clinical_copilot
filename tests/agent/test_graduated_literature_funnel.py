@@ -94,7 +94,7 @@ def test_a_thin_pool_is_broadened_by_the_tool_and_read_once_by_the_engine():
     filtered and ranked, on three booleans that had no notion of cohort size. What the
     engine is left with is one call and the decision about how many abstracts to read —
     asserted here, with the broadening itself asserted in
-    `test_benchmark_ranking_2026_11_09.py`.
+    `test_benchmark_ranking.py`.
     """
     searched: list[tuple] = []
 

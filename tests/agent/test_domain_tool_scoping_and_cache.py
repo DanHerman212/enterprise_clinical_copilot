@@ -13,7 +13,7 @@ Four behaviours, each of which was a measured cost rather than a theory:
   short-lived `hadm_id`-scoped cache, so a six-turn thread pays for them once.
 
 The prompts' own budgets and the model's thinking level are asserted where they live —
-`test_prompt_contract.py` and `test_pass_a_spans_profiles_metadata_2026_11_15.py`.
+`test_prompt_contract.py` and `test_turn_spans_and_model_profiles.py`.
 """
 
 from __future__ import annotations

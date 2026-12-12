@@ -52,7 +52,7 @@ PROMPT_WORD_BUDGETS: dict[str, int] = {
     # two reported courses is the note's and which the panel's (`dev_d5_free_01`). Neither
     # compresses into fewer words without turning a rule into a slogan, so the ceilings
     # moved rather than the rules shrinking. Both new rules are quoted verbatim in
-    # `test_gate_c5_prep_2026_11_24.py`, so a later edit cannot quietly drop one to reclaim
+    # `test_lab_shift_and_dispersion_guardrails.py`, so a later edit cannot quietly drop one to reclaim
     # the room.
     "CHART_SPOKE": 870,
     "MEDS_SPOKE": 800,

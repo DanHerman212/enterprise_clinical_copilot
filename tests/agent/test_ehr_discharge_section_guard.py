@@ -33,7 +33,7 @@ from services.agent.postprocess import answer as answer_text
 from services.agent.postprocess import citations, discharge_section
 
 FIXTURES = json.loads(
-    (Path(__file__).parent / "fixtures" / "discharge_paragraphs_2026_11_11.json")
+    (Path(__file__).parent / "fixtures" / "discharge_paragraphs.json")
     .read_text())
 
 #: The three items whose discharge paragraph cited the hospital course. One admission, so

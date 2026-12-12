@@ -266,7 +266,7 @@ def test_the_ehr_prompt_keeps_a_planned_event_prospective():
 
 def test_the_new_prompt_text_carries_no_dev_set_literal():
     """The rule this stage added, stated without the record that taught it."""
-    from tests.agent.test_stage6f_citation_and_hygiene import DEV_SET_LITERALS
+    from tests.agent.test_prompt_hygiene_and_single_marker_rules import DEV_SET_LITERALS
 
     for name in ("CORE_HUB_PROMPT", "EHR_FORMATTING"):
         text = getattr(prompts, name)

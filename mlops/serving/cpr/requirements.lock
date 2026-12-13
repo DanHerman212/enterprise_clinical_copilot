@@ -1,0 +1,12 @@
+# Generated from mlops/serving/cpr/requirements.txt via `pip install --dry-run --only-binary :all: --report`
+# Verified for linux/amd64 and linux/arm64 (Python 3.12).
+
+numpy==1.26.4 \
+    --hash=sha256:675d61ffbfa78604709862923189bad94014bef562cc35cf61d3a07bba02a7ed \
+    --hash=sha256:9fad7dcb1aac3c7f0584a5a8133e3a43eeb2fe127f47e3632d43d677c66c102b
+scipy==1.17.1 \
+    --hash=sha256:02ae3b274fde71c5e92ac4d54bc06c42d80e399fec704383dcd99b301df37458 \
+    --hash=sha256:e19ebea31758fac5893a2ac360fedd00116cbb7628e650842a6691ba7ca28a21
+xgboost==2.1.4 \
+    --hash=sha256:8df6da72963969ab2bf49a520c3e147b1e15cbeddd3aa0e3e039b3532c739339 \
+    --hash=sha256:d366097d0db047315736f46af852feaa907f6d7371716af741cdce488ae36d20

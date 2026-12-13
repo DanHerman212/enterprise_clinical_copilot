@@ -44,7 +44,7 @@ RUN apt-get update \
 # starlette 1.1/1.3.1. The endpoint accepts JSON instances only and sits behind
 # Vertex's managed endpoint, so exploit surface is minimal; a future aiplatform
 # release that lifts the fastapi cap clears them.
-RUN pip install --no-cache-dir 'google-cloud-aiplatform[prediction]==1.161.0'
+RUN pip install --no-cache-dir --only-binary :all: 'google-cloud-aiplatform[prediction]==1.161.0'
 
 # CPR handler/predictor wiring (read by the model server at startup).
 ENV HANDLER_MODULE=google.cloud.aiplatform.prediction.handler
@@ -57,4 +57,6 @@ COPY . .
 
 # User serving dependencies (xgboost, numpy). Not --force-reinstall'd: the
 # image must be reproducible from its content hash (ECC-55).
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
+
+USER 1000

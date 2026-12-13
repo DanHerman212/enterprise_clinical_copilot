@@ -16,27 +16,7 @@ The diagram represents the tool calls and boundaries for 4 tools:
 - Structured data for the demo cohort is synthetic
 
 
-```mermaid
-flowchart LR
-  caller["Agent service"] --> server["server.py"]
-
-  server --> predict["tools/prediction.py"]
-  server --> retrieve["tools/retrieval.py"]
-  server --> lit["tools/literature.py"]
-
-  predict --> endpoint["dependencies/model_endpoint.py"]
-  endpoint --> vertex["Vertex AI"]
-  predict --> features["dependencies/features/"]
-  features --> bigquery["BigQuery"]
-  retrieve --> bigquery
-  retrieve --> vertex
-  lit --> pubmed["PubMed"]
-
-  runtime["runtime.py"] -.-> server
-  config["config.py"] -.-> server
-  contracts["contracts.py"] -.-> server
-  build["pipelines/"] -.-> retrieve
-```
+![MCP Tool Server Boundaries](../../assets/diagrams/mcp_service.png)
 
 ## Serving
 

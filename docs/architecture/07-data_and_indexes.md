@@ -6,24 +6,7 @@ The Data & Indexes layer owns the persistent evidentiary substrate from which th
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  SRC["Source Tables (BigQuery)<br/>Clinical Notes · Encoded Features"] --> FP["Offline Ingest Pipeline<br/>Data Fingerprint · Split Scoping"]
-
-  subgraph L7["Layer 7 — Data & Indexes"]
-    direction LR
-    FP --> CHK["Deterministic Chunker<br/>Section-Bounded · Reproducible IDs"]
-    CHK --> EMB["Vector Embedding Stage<br/>Single-Sourced Embedding Space"]
-    EMB --> MAN["Provenance Manifests<br/>Counts · Dimensions · Data Digest"]
-    MAN --> DEP["Blue/Green Index Deployer<br/>Staging Mount · Recall@10 Gate"]
-    DEP --> VS["Vertex AI Vector Search<br/>Admission-Restricted ANN Index"]
-    SRC --> BQ["Read-Only Serving Tables<br/>49-Feature View · Authorized Cohort"]
-  end
-
-  VS -->|"Datapoint IDs & Distances"| L5["Layer 5: Tools & Grounding<br/>(Retrieval & Feature Tools)"]
-  BQ -->|"Note Text & Feature Rows"| L5
-  BQ -->|"Training Splits"| L6["Layer 6: Custom ML Models<br/>(Training Pipeline)"]
-```
+![Layer 7 — Data & Indexes](../../assets/diagrams/arch_07_data_and_indexes.png)
 
 ## 3. Core Engineering Terms
 

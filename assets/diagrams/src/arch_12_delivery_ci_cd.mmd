@@ -1,0 +1,19 @@
+flowchart LR
+  GIT["Git Push to main<br/>(Prompt · Chain · App Code)"] -->|"GitHub Webhook"| TRIG["Cloud Build Trigger<br/>SA: cicd-deployer"]
+
+  subgraph L12["Layer 12 — Delivery Plane (CI/CD Pipelines)"]
+    direction LR
+    TRIG --> TEST["Automated Verification<br/>Unit · Integration · Eval Preflight"]
+    TEST --> BUILD["Build & Push Artifact<br/>Immutable Image Digest"]
+    
+    BUILD -->|"Site Pipeline"| STAGE["Deploy --no-traffic<br/>Staged Cloud Run Revision"]
+    STAGE --> MIG["Cloud Run Jobs<br/>check --deploy · migrate · seed_cohort"]
+    MIG -->|"Pass"| PROM["Promote Traffic 100%<br/>Atomic Cutover"]
+    MIG -.->|"Fail (Abort)"| ROLL["Zero-Downtime Rollback<br/>Previous Revision Keeps Serving"]
+    
+    BUILD -->|"Agent & MCP Pipelines"| SVC["Deploy Private Services<br/>Stamp CODE_REVISION + Resolve MCP_URL"]
+  end
+
+  PROM --> L1["Layer 1: Django BFF<br/>(Live Revision)"]
+  SVC --> L3["Layer 3: Orchestrator<br/>(Live Revision)"]
+  SVC --> L5["Layer 5: MCP Server<br/>(Live Revision)"]

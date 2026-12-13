@@ -1,0 +1,18 @@
+flowchart LR
+  subgraph SERVE["Online Serving Path (Layers 1–5)"]
+    direction LR
+    L2["Layer 2: Edge<br/>Stamps X-Cloud-Trace-Context"] --> L1["Layer 1: Django BFF<br/>Forwards Trace Context"]
+    L1 --> L3["Layer 3: Orchestrator<br/>Emits Record & Spans"]
+    L3 --> L4["Layer 4: Model Gateway<br/>Token & Finish Metadata"]
+    L3 --> L5["Layer 5: MCP Tools<br/>Per-Tool Latency & Codes"]
+  end
+
+  subgraph L10["Layer 10 — Observability Plane"]
+    direction LR
+    L1 -->|"Request Summary"| ARCH["Cloud Logging (Archive)<br/>1 JSON Execution Record / Turn<br/>Zero PII / Zero Clinical Text"]
+    L3 -->|"Structured JSON Line"| ARCH
+    ARCH --> MET["Cloud Monitoring<br/>Log-Based Metrics · 429 & Error Alerts"]
+    L3 -.->|"Best-Effort Async Callback<br/>(Non-Blocking Sink)"| LF["Self-Hosted Langfuse v4<br/>+ ClickHouse (Working Surface)<br/>In-Tenancy Trace Inspector"]
+  end
+
+  L9["Layer 9: Evaluation<br/>(Judge Scores & Verdicts)"] -.->|"Attach Scores by Trace ID"| LF

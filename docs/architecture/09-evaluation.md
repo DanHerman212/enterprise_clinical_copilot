@@ -6,24 +6,7 @@ The Evaluation layer is the cross-cutting quality assurance plane that empirical
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  CS["Versioned Case Sets<br/>Clinical Strata & Adversarial Probes"] --> PF["Preflight Smoke Gate<br/>30s Health & Retrieval Check"]
-
-  subgraph L9["Layer 9 — Evaluation Plane (evaluation/)"]
-    direction LR
-    PF --> COL["Trace Collector<br/>End-to-End Inference · Evidence Capture"]
-    COL --> EX["Exact Criteria<br/>Deterministic Trace & Guardrail Checks"]
-    COL --> JD["LLM-as-a-Judge Rater<br/>Isolated Judge Model · Versioned Rubric"]
-    EX --> AGG["Verdict Aggregator<br/>Pass Rates by Stratum & Trajectory"]
-    JD --> AGG
-    AGG --> GATE{"Release Quality Gate<br/>>= 85% Pass · 0 Safety Failures"}
-  end
-
-  COL <-->|"Invoke /ask & Capture<br/>Tool Results + Passages"| L3["Layer 3: Orchestrator<br/>(System Under Test)"]
-  AGG -->|"Attach Scores & Verdicts<br/>by Trace Identifier"| L10["Layer 10: Observability<br/>(Langfuse & JSONL Archive)"]
-  GATE -.->|"Enforce Pre-Release Gate"| L12["Layer 12: Delivery<br/>(CI/CD Pipeline)"]
-```
+![Layer 9 — Evaluation](../../assets/diagrams/arch_09_evaluation.png)
 
 ## 3. Core Engineering Terms
 

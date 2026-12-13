@@ -1,0 +1,21 @@
+flowchart LR
+  L3["Layer 3: Orchestrator<br/>(MCP Client & Delimiter Wrapper)"] -->|"Typed Tool Call<br/>+ OIDC Bearer Token"| MCP["FastMCP Server Boundary<br/>Input Schema & Bounds Validation"]
+
+  subgraph L5["Layer 5 — Tools & Grounding (services/mcp/)"]
+    direction LR
+    MCP --> T1["predict_readmission<br/>Risk Score & SHAP"]
+    MCP --> T2["rag_search & rag_search_sections<br/>Note Retrieval"]
+    MCP --> T3["discharge_medications & get_lab_trends<br/>Structured Chart Data"]
+    MCP --> T4["search_literature<br/>PubMed E-Utilities"]
+    
+    T1 --> VAL["Output Contract Validator<br/>Provenance Check · Error Sanitizer"]
+    T2 --> VAL
+    T3 --> VAL
+    T4 --> VAL
+  end
+
+  T1 -->|"Feature Row & Scoring"| L6["Layer 6: Custom ML Models<br/>(Vertex CPR Endpoint)"]
+  T2 -->|"Admission-Restricted Query"| L7["Layer 7: Data & Indexes<br/>(Vector Search & BigQuery)"]
+  T3 -->|"Admission-Scoped Read"| L7
+  T4 -->|"HTTPS Egress"| EXT["External: NCBI PubMed API"]
+  VAL -->|"Validated Payload or Structured Error<br/>(Escaped & Framed as Data)"| L3

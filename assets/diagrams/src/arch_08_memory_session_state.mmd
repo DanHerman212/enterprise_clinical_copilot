@@ -1,0 +1,12 @@
+flowchart LR
+  B["Layer 1: Browser UI<br/>(Carries conversation_id)"] -->|"Follow-Up Intent<br/>+ conversation_id"| BFF["Layer 1: Django BFF<br/>(Owner & Isolation Check)"]
+
+  subgraph L8["Layer 8 — Memory & Session State"]
+    direction LR
+    BFF <-->|"Read / Write Turns<br/>Enforce 20-Turn Ceiling"| STORE[("Cloud SQL (PostgreSQL)<br/>Conversation & Turn Store<br/>7-Day Fixed Retention")]
+    SWEEP["Cloud Run Scheduled Sweep<br/>Daily 03:00 ET · Batch Purge"] -->|"Cascade Delete Expired"| STORE
+    BFF -->|"Anchor Replay Window<br/>(Turn 1 + 5 Most Recent)"| REPLAY["Structural Replay Builder<br/>Dialogue + Tool Calls"]
+  end
+
+  REPLAY -->|"Stateless Request Envelope<br/>(Question + Bounded Turns)"| L3["Layer 3: Orchestrator<br/>(Rebuilds <tool_result> Frames)"]
+  L7["Layer 7: Data & Indexes<br/>(Deterministic Note Corpus)"] -.->|"Re-Derive Passage Text<br/>by Citation Identity"| L3

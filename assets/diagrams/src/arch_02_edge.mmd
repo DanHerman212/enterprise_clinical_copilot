@@ -1,0 +1,14 @@
+flowchart LR
+  U["Public Client"] --> DNS["Cloud DNS<br/>TTL 300s"]
+
+  subgraph L2["Layer 2 — Edge & Network Perimeter"]
+    direction LR
+    DNS -->|"Active Edge"| ALB["Global External ALB<br/>Anycast IP · Managed TLS"]
+    ALB --> WAF["Cloud Armor WAF<br/>Path-Scoped Throttle"]
+    DNS -.->|"Cost-Saving Drain"| DM["Cloud Run Domain Mapping<br/>Managed TLS"]
+  end
+
+  WAF -->|"Ingress: LB Only<br/>+ X-Cloud-Trace-Context"| BFF["Layer 1: Django BFF<br/>(Public Surface)"]
+  DM -.->|"Ingress: All<br/>+ X-Cloud-Trace-Context"| BFF
+  BFF -->|"OIDC Bearer Token<br/>+ X-Cloud-Trace-Context"| AG["Layer 3: Agent Service<br/>(IAM-Private)"]
+  AG -->|"OIDC Bearer Token"| MCP["Layer 5: MCP Server<br/>(IAM-Private)"]

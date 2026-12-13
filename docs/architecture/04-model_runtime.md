@@ -6,23 +6,7 @@ The Model Runtime & Gateway layer is the single, centralized policy boundary thr
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  L3["Layer 3: Orchestrator<br/>(Prompt Messages & Tool Schemas)"] --> GW["Model Gateway Boundary<br/>Input Validation · Timeout Chain"]
-
-  subgraph L4["Layer 4 — Model Runtime & Gateway"]
-    direction LR
-    GW --> POL["Policy Enforcement<br/>Model Pin: gemini-3.1-flash-lite<br/>Thinking Effort: Medium · Safety Filters"]
-    POL --> RETRY["Resilience Controller<br/>Observable Retries · 429 Tracking · Deadlines"]
-    RETRY --> SDK["Vertex AI Client<br/>us Multi-Region · ADC Auth"]
-    SDK --> RESP["Response Normalizer<br/>Token Accounting · Finish Reason Classifier"]
-  end
-
-  SDK -->|"HTTPS / gRPC"| VERTEX["Google Cloud Vertex AI<br/>(Managed Foundation Model Runtime)"]
-  VERTEX -.->|"Raw Generation Stream"| SDK
-  RESP -->|"Normalized Model Turn Result<br/>(Text or Tool Calls + Usage Metadata)"| L3
-  RESP -.->|"Token, Latency & 429 Metrics"| L10["Layer 10: Observability<br/>(Execution Record)"]
-```
+![Layer 4 — Model Runtime & Gateway](../../assets/diagrams/arch_04_model_runtime.png)
 
 ## 3. Core Engineering Terms
 

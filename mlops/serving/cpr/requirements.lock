@@ -10,3 +10,5 @@ scipy==1.17.1 \
 xgboost==2.1.4 \
     --hash=sha256:8df6da72963969ab2bf49a520c3e147b1e15cbeddd3aa0e3e039b3532c739339 \
     --hash=sha256:d366097d0db047315736f46af852feaa907f6d7371716af741cdce488ae36d20
+nvidia-nccl-cu12==2.32.7 ; platform_system == "Linux" and platform_machine == "x86_64" \
+    --hash=sha256:bd5afed3ab97da24cfa7986abf061f84cb651f507d6b46ab12a0518f45cf5a4b

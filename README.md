@@ -31,6 +31,21 @@ make check
 | `make test` | Full offline `pytest` suite (`-m "not live"`), excluding the live-ADC stdio test. |
 | `make check` | Runs `lint`, `boundaries`, and `test` sequentially (mirrors [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). |
 
+## Architecture & Deep-Dive Documentation
+
+- **Evaluation:**
+  - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
+  - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)
+- **Architecture Index:** [`docs/architecture/README.md`](docs/architecture/README.md) — index of the 12-layer reference architecture (`00`–`12`) and the three **CI-enforced module-boundary charters** verified by `make boundaries`:
+  - [`13-agent_module_boundaries.md`](docs/architecture/13-agent_module_boundaries.md) (`services/agent/`)
+  - [`14-mcp_service_architecture.md`](docs/architecture/14-mcp_service_architecture.md) (`services/mcp/`)
+  - [`15-evaluation_harness_architecture.md`](docs/architecture/15-evaluation_harness_architecture.md) (`evaluation/`)
+- **Service & Pipeline Guides:**
+  - Agent Service: [`services/agent/README.md`](services/agent/README.md)
+  - MCP Tool Server & RAG Pipelines: [`services/mcp/README.md`](services/mcp/README.md)
+  - MLOps Training & Serving: [`mlops/README.md`](mlops/README.md)
+  - Dataform ELT Pipeline: [`definitions/README.md`](definitions/README.md)
+
 ## Repository Map
 
 | Path | Responsibility |
@@ -45,17 +60,3 @@ make check
 | `scripts/` | Active operational utilities for endpoint launch/teardown, RAG recall-gated deploys, Cloud Run scaling, retention, and fixture sync. |
 | `tests/` | Domain-organized offline unit, contract, guardrail, boundary, and evaluation harness test suites. |
 | `docs/architecture/` | 12-layer reference architecture specification (`00`–`12`) and CI-enforced module-boundary charters (`13`–`15`). |
-
-## Architecture & Deep-Dive Documentation
-
-- **Architecture Index:** [`docs/architecture/README.md`](docs/architecture/README.md) — index of the 12-layer reference architecture (`00`–`12`) and the three **CI-enforced module-boundary charters** verified by `make boundaries`:
-  - [`13-agent_module_boundaries.md`](docs/architecture/13-agent_module_boundaries.md) (`services/agent/`)
-  - [`14-mcp_service_architecture.md`](docs/architecture/14-mcp_service_architecture.md) (`services/mcp/`)
-  - [`15-evaluation_harness_architecture.md`](docs/architecture/15-evaluation_harness_architecture.md) (`evaluation/`)
-- **Service & Pipeline Guides:**
-  - Agent Service: [`services/agent/README.md`](services/agent/README.md)
-  - MCP Tool Server & RAG Pipelines: [`services/mcp/README.md`](services/mcp/README.md)
-  - MLOps Training & Serving: [`mlops/README.md`](mlops/README.md)
-  - Dataform ELT Pipeline: [`definitions/README.md`](definitions/README.md)
-  - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
-  - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)

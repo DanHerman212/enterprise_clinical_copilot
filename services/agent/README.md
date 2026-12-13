@@ -10,66 +10,7 @@ The package is six subpackages in a single direction: `ingress` → `turn` → `
 calling back into nothing above them. `tests/agent/test_layer_separation.py` holds that
 import DAG acyclic; the arrows below are the DAG, not a drawing convention.
 
-```mermaid
-flowchart LR
-  caller["Django site"] --> http
-
-  subgraph ingress["ingress — the surface"]
-    http["http.py"]
-    contracts["contracts.py"]
-  end
-
-  subgraph turnpkg["turn — one turn, transport-blind"]
-    turn["turn.py"]
-  end
-
-  subgraph routing["routing — the question"]
-    route["routing.py"]
-    admctx["admission_context.py"]
-  end
-
-  subgraph engine["engine — the run"]
-    flow["graph.py"]
-    deterministic["deterministic.py"]
-    prompts["prompts.py"]
-    model["model.py"]
-    mcp["mcp_client.py"]
-  end
-
-  subgraph postprocess["postprocess — what may be served"]
-    guard["guardrail.py"]
-    cites["citations.py"]
-    follow["followups.py"]
-  end
-
-  subgraph presentation["presentation — what it looks like"]
-    a2ui["a2ui.py"]
-    canvas["canvas.py"]
-    domain["domain.py"]
-  end
-
-  subgraph telemetry["telemetry — the record"]
-    obs["observability.py"]
-    stages["stages.py"]
-  end
-
-  http --> turn --> flow --> guard --> a2ui --> answer["the answer"]
-  contracts -.-> http
-  route -.-> flow
-  admctx -.-> turn
-  prompts -.-> flow
-  deterministic -.-> flow
-  model -.-> flow
-  mcp <--> flow
-  mcp <--> tools["MCP server"]
-  cites -.-> guard
-  cites -.-> a2ui
-  canvas -.-> a2ui
-  domain -.-> canvas
-  follow -.-> a2ui
-  stages -.-> turn
-  obs -.-> turn
-```
+![Agent Orchestrator Architecture](../../assets/diagrams/agent_service.png)
 
 ## Modules
 

@@ -6,29 +6,7 @@ The Orchestrator layer is the core execution engine that governs what happens be
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  BFF["Layer 1: Django BFF<br/>(Request & Identity Token)"] --> API["Starlette Ingress<br/>/ask & /ask/stream"]
-
-  subgraph L3["Layer 3 — Orchestrator (services/agent/)"]
-    direction LR
-    API --> ROUTE{"Routing Seam<br/>Command vs. Free Text"}
-    
-    ROUTE -->|"Command Intent<br/>(/ehr, /meds, /labs, /risk)"| DET["Deterministic Path<br/>Fixed Tool Call Sequence"]
-    ROUTE -->|"Free-Text Intent<br/>(Clinical Queries)"| REACT["LangGraph ReAct Loop<br/>agent_node <--> tool_node<br/>Max 10 Steps · Max 5 Tools"]
-    
-    DET --> POST["Post-Processing Seam<br/>Citation Reconciliation · Guardrails · A2UI Canvas"]
-    REACT --> POST
-  end
-
-  POST -->|"Terminal Verified Payload"| API
-  POST -->|"Emit /ask/stream Events"| BFF
-  
-  REACT -.->|"Model Invocation"| L4["Layer 4: Model Gateway<br/>(Gemini Managed Runtime)"]
-  REACT -.->|"Tool Execution"| L5["Layer 5: Tools & Grounding<br/>(FastMCP Server)"]
-  DET -.->|"Tool Execution"| L5
-  API -.->|"Replay Prior Turns"| L8["Layer 8: Session State<br/>(Cloud SQL via BFF)"]
-```
+![Layer 3 — Orchestrator](../../assets/diagrams/arch_03_orchestrator.png)
 
 ## 3. Core Engineering Terms
 

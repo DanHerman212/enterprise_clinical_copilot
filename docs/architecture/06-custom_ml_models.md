@@ -6,22 +6,7 @@ The Custom ML Models layer governs the end-to-end lifecycle of predictive models
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  L7["Layer 7: Data & Indexes<br/>(BigQuery Encoded Features)"] --> PIPE["Vertex AI Training Pipeline<br/>Load · Drift Check · HPO · Fit"]
-
-  subgraph L6["Layer 6 — Custom ML Models (mlops/)"]
-    direction LR
-    PIPE --> GATES{"4 Hard Pipeline Gates<br/>Drift · Benchmark · Held-Out · Order"}
-    GATES -->|"Pass"| REG["Vertex Model Registry<br/>Lineage: Run · Commit · Data State"]
-    REG --> BDL["GCS Serving Bundle<br/>model.bst · manifest · threshold · SHA-256"]
-    BDL --> DEP["Blue/Green Deploy Controller<br/>Digest-Pinned CPR Image · Live Probe"]
-    DEP --> EP["Vertex AI CPR Endpoint<br/>Probability · Decision · TreeSHAP"]
-  end
-
-  L5["Layer 5: Tools & Grounding<br/>(predict_readmission)"] -->|"49 Keyed Features"| EP
-  EP -->|"Score + Attributions + Model ID"| L5
-```
+![Layer 6 — Custom ML Models](../../assets/diagrams/arch_06_custom_ml_models.png)
 
 ## 3. Core Engineering Terms
 

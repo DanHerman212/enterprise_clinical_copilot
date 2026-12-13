@@ -6,44 +6,7 @@ cohort, split, and feature logic.
 
 ## DAG
 
-```mermaid
-flowchart LR
-    subgraph SRC["sources"]
-        ADM["admissions"]
-        PAT["patients"]
-        LAB["labevents"]
-        DIA["diagnoses_icd"]
-        PRC["procedures_icd"]
-        RX["prescriptions"]
-        ED["edstays"]
-    end
-    subgraph STG["staging"]
-        COH["cohort"]
-        SPL["cohort_split"]
-    end
-    subgraph FEA["features"]
-        F1["feat_demographics"]
-        F2["feat_utilization"]
-        F3["feat_codes"]
-        F4["feat_medications"]
-        F5["feat_labs"]
-        F6["feat_oncology"]
-        FEAT["features"]
-        CLEAN["features_clean"]
-    end
-    subgraph MAR["marts"]
-        AN["analytics_dataset"]
-        ENC["analytics_dataset_encoded"]
-    end
-    SRC --> STG --> FEA
-    F1 --> FEAT
-    F2 --> FEAT
-    F3 --> FEAT
-    F4 --> FEAT
-    F5 --> FEAT
-    F6 --> FEAT
-    FEAT --> CLEAN --> AN --> ENC
-```
+![Dataform ELT DAG](../assets/diagrams/dataform_dag.png)
 
 ## Structure
 
@@ -70,5 +33,5 @@ npx --yes @dataform/cli@3.0.0 install
 npx --yes @dataform/cli@3.0.0 run
 ```
 
-See [`docs/data-pipeline.md`](../docs/data-pipeline.md) for the full data-representation
-story.
+See [Layer 7 — Data & Indexes](../docs/architecture/07-data_and_indexes.md) for the full data-representation
+architecture.

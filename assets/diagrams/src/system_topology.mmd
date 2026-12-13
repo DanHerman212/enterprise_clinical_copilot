@@ -1,0 +1,9 @@
+flowchart LR
+    EDGE["Edge / WAF<br/>(Cloud Armor + LB)"] --> BFF["Django BFF<br/>(danielmherman)"]
+    BFF --> AGENT["Agent Orchestrator<br/>(services/agent)"]
+    AGENT --> MCP["MCP Tool Server<br/>(services/mcp)"]
+    MCP --> VERTEX["Vertex AI<br/>(Readmission Endpoint)"]
+    MCP --> DATA["BigQuery + Vector Search<br/>(Features & Clinical Notes)"]
+    MCP --> PUBMED["PubMed E-utilities<br/>(Biomedical Literature)"]
+    ELT["Dataform ELT + MLOps<br/>(definitions/, mlops/)"] -.-> DATA
+    ELT -.-> VERTEX

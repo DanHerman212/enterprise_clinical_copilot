@@ -6,17 +6,7 @@ The clinician-facing browser workspace, Django Backend-for-Frontend (BFF), and E
 
 ## System Topology
 
-```mermaid
-flowchart LR
-    EDGE["Edge / WAF<br/>(Cloud Armor + LB)"] --> BFF["Django BFF<br/>(danielmherman)"]
-    BFF --> AGENT["Agent Orchestrator<br/>(services/agent)"]
-    AGENT --> MCP["MCP Tool Server<br/>(services/mcp)"]
-    MCP --> VERTEX["Vertex AI<br/>(Readmission Endpoint)"]
-    MCP --> DATA["BigQuery + Vector Search<br/>(Features & Clinical Notes)"]
-    MCP --> PUBMED["PubMed E-utilities<br/>(Biomedical Literature)"]
-    ELT["Dataform ELT + MLOps<br/>(definitions/, mlops/)"] -.-> DATA
-    ELT -.-> VERTEX
-```
+![Enterprise Clinical Copilot — System Topology](assets/diagrams/system_topology.png)
 
 - **Online Serving:** Inbound requests traverse Edge/WAF (`danielmherman`) for TLS/perimeter enforcement and Django BFF for authentication, cohort authorization, quotas, and session state before reaching `services/agent` over IAM/OIDC.
 - **Evidence Boundary:** `services/agent` accesses patient features, discharge notes, risk predictions, and PubMed records exclusively through typed MCP tools in `services/mcp` with patient-level isolation and deterministic guardrails.
@@ -67,4 +57,5 @@ make check
   - MCP Tool Server & RAG Pipelines: [`services/mcp/README.md`](services/mcp/README.md)
   - MLOps Training & Serving: [`mlops/README.md`](mlops/README.md)
   - Dataform ELT Pipeline: [`definitions/README.md`](definitions/README.md)
-  - Evaluation Rubric: [`evaluation/rubric.md`](evaluation/rubric.md)
+  - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
+  - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)

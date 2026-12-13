@@ -8,23 +8,7 @@ The Django BFF is the system's sole public application surface. It leverages Dja
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 60, "rankSpacing": 110, "padding": 20}}}%%
-flowchart LR
-  U["Clinician"] -->|"HTTPS"| B["Browser Workspace<br/>HTML / CSS / JS + A2UI Renderer<br/>(Untrusted Rendering Surface)"]
-
-  subgraph L1["Layer 1 — Client & Backend-for-Frontend"]
-    direction TB
-    B --> REQ["POST /demo/a2ui/ask/<br/>JSON Intent + Session Cookie + CSRF Token<br/>CSP: connect-src 'self'"]
-    REQ --> MW["Django Middleware Pipeline<br/>Security · Session State · Authentication · CSRF · Lockout"]
-    MW --> BFF["Django BFF Application Views (Cloud Run)<br/>Cohort Check · Quota Gate · Turn Loader · SSE Relay"]
-  end
-
-  BFF -->|"Read / Write Session & Turns"| DB[("Layer 8: Cloud SQL<br/>Session & Conversation Store")]
-  BFF -->|"Bearer OIDC Token + Trace ID"| AG["Layer 3: Agent Orchestrator<br/>IAM-Private Cloud Run"]
-  AG -.->|"SSE Stage Frames + Verified Payload"| BFF
-  BFF -.->|"Relayed SSE Stream"| B
-```
+![Layer 1 — Client & BFF](../../assets/diagrams/arch_01_client.png)
 
 ## 3. Core Engineering Terms
 

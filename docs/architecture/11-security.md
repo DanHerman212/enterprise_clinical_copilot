@@ -6,23 +6,7 @@ The Security & Identity layer is the cross-cutting governance plane that enforce
 
 ## 2. Architecture & Boundary Diagram
 
-```mermaid
-flowchart LR
-  U["Untrusted Caller"] -->|"HTTPS + WAF<br/>(Layer 2)"| BFF["Layer 1: Django BFF<br/>SA: website-sa<br/>Sole Public Surface"]
-
-  subgraph L11["Layer 11 — Security & Identity Plane (Trust Boundaries)"]
-    direction LR
-    BFF -->|"OIDC Identity Token<br/>aud = agent URL"| AG["Layer 3: Agent Service<br/>SA: agent-sa<br/>IAM-Private"]
-    AG -->|"OIDC Identity Token<br/>aud = mcp URL"| MCP["Layer 5: MCP Server<br/>SA: mcp-server-sa<br/>IAM-Private"]
-    MCP -->|"ADC Workload Identity<br/>+ hadm_id Query Filter"| DATA["Layers 6 & 7: Vertex & BQ<br/>Read-Only Data Scope"]
-    AG -->|"Pinned Model & Thresholds"| MOD["Layer 4: Model Gateway<br/>Vertex Safety Screening"]
-  end
-
-  NOTE["Untrusted Note Corpus"] -->|"Retrieved Evidence"| MCP
-  MCP -.->|"Size-Capped & Escaped<br/><tool_result> Frame"| AG
-  CICD["Layer 12: Cloud Build<br/>SA: cicd-deployer"] -.->|"Digest-Pinned Image"| AG
-  SEC[("Secret Manager<br/>Process-Start Read")] -.-> BFF
-```
+![Layer 11 — Security & Identity](../../assets/diagrams/arch_11_security.png)
 
 ## 3. Core Engineering Terms
 

@@ -114,6 +114,7 @@ evaluation/agent/results/hybrid_notes.json
 # undone for a file inside it, which is why this is not the single-line form.
 docs/*
 !docs/architecture/
+!docs/EVALUATION.md
 
 # Clean context archives (generated for review, never committed)
 /*-clean.zip

@@ -319,7 +319,9 @@ _LITERATURE_WRAPPER = re.compile(
     re.IGNORECASE,
 )
 
-_ADMISSION_SUFFIX = re.compile(r"(?<!\s)\s*+\bFor\s++admission\s++\d++\s*+(?:\.\s*+)?$", re.IGNORECASE)
+_ADMISSION_SUFFIX = re.compile(
+    r"\bFor\s{1,10}admission\s{1,10}\d{1,12}\s{0,10}\.?\s{0,10}$", re.IGNORECASE
+)
 
 
 def _literature_topic(state: dict[str, Any], question: str) -> str:

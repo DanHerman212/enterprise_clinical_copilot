@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 _REDACTED_AGE = re.compile(
-    r"(?<!_)_{3,}+\s*+(?:y(?:ea)?o|year[ -]?old|y)", re.IGNORECASE
+    r"_{3}\s{0,10}(?:y(?:ea)?o|year[ -]?old|y)", re.IGNORECASE
 )
 _ANSWER_AGE = re.compile(
     r"\b(?:a|an|the)?\s*\d{1,3}(?:\s*-\s*|\s+)(?:y(?:ea)?o|year[ -]old)\b",
@@ -82,12 +82,12 @@ def _source_doses(text: str) -> set[str]:
     return doses
 
 _FREQ_PATTERNS = [
-    (re.compile(r"\b(?:2|two)\s*+(?:(?:x|times)\s*+)?(?:a\s*day|daily|per\s*day)\b"
-                r"|\btwice\s*(?:a\s*day|daily)\b|\bBID\b", re.I), "BID"),
-    (re.compile(r"\b(?:3|three)\s*+(?:(?:x|times)\s*+)?(?:a\s*day|daily|per\s*day)\b|\bTID\b", re.I), "TID"),
-    (re.compile(r"\b(?:4|four)\s*+(?:(?:x|times)\s*+)?(?:a\s*day|daily|per\s*day)\b|\bQID\b", re.I), "QID"),
-    (re.compile(r"\b(?:1|one)\s*+(?:(?:x|times)\s*+)?(?:a\s*day|daily|per\s*day)\b"
-                r"|\bonce\s*(?:a\s*day|daily)\b|\bevery\s*day\b|\bDAILY\b|\bQD\b|\bQAM\b", re.I), "DAILY"),
+    (re.compile(r"\b(?:2|two)\s{0,5}(?:(?:x|times)\s{0,5})?(?:a\s{0,5}day|daily|per\s{0,5}day)\b"
+                r"|\btwice\s{0,5}(?:a\s{0,5}day|daily)\b|\bBID\b", re.I), "BID"),
+    (re.compile(r"\b(?:3|three)\s{0,5}(?:(?:x|times)\s{0,5})?(?:a\s{0,5}day|daily|per\s{0,5}day)\b|\bTID\b", re.I), "TID"),
+    (re.compile(r"\b(?:4|four)\s{0,5}(?:(?:x|times)\s{0,5})?(?:a\s{0,5}day|daily|per\s{0,5}day)\b|\bQID\b", re.I), "QID"),
+    (re.compile(r"\b(?:1|one)\s{0,5}(?:(?:x|times)\s{0,5})?(?:a\s{0,5}day|daily|per\s{0,5}day)\b"
+                r"|\bonce\s{0,5}(?:a\s{0,5}day|daily)\b|\bevery\s{0,5}day\b|\bDAILY\b|\bQD\b|\bQAM\b", re.I), "DAILY"),
     (re.compile(r"\bat\s*bedtime\b|\bHS\b|\bQHS\b", re.I), "HS"),
     (re.compile(r"\bQ([1-9][0-9]?)H\b", re.I), lambda m: f"Q{m.group(1)}H"),
     (re.compile(r"\bPRN\b|\bas[\s\-]*needed\b", re.I), "PRN"),
@@ -389,7 +389,7 @@ def normalise_factor_values(answer: str,
             return _clean_number(_value, _feature)
 
         rewritten = re.sub(
-            r"(?<![\d.])\d++\.\d++(?![\d])(?!\s*+%)",
+            r"(?<![\d.])\d{1,12}\.\d{1,24}(?![\d])(?!\s{0,10}%)",
             _replace, out)
         if rewritten != out:
             flags.append(f"factor_value_rounded:{raw}")

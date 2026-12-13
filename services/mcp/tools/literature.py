@@ -350,7 +350,7 @@ READMISSION_CANDIDATE_POOL = 25
 MIN_STRICT_CANDIDATES = 8
 
 _READMISSION_TERM = re.compile(r"readmi(?:ssion|tted)|rehospitali[sz]ation", re.IGNORECASE)
-_PERCENT = re.compile(r"(?<!\d)\d++(?:\.\d++)?\s*+%")
+_PERCENT = re.compile(r"(?<!\d)\d{1,12}(?:\.\d{1,12})?\s{0,10}%")
 _THIRTY_DAY = re.compile(
     r"\b30[\s-]?days?\b|\bthirty[\s-]?days?\b|\bwithin 30 days\b", re.IGNORECASE
 )

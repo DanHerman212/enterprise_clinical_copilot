@@ -7,7 +7,7 @@ the served endpoint that returns a 30-day readmission risk with an explanation.
 
 ![MLOps Readmission Pipeline](../assets/diagrams/mlops_pipeline.png)
 
-Source of truth: [`docs/diagrams/mlops.mmd`](../docs/diagrams/mlops.mmd).
+Source of truth: [`assets/diagrams/src/mlops_pipeline.mmd`](../assets/diagrams/src/mlops_pipeline.mmd).
 
 ## The prediction task
 
@@ -27,8 +27,7 @@ be knowable at that moment — no post-discharge leakage. The cohort is heavily 
 | Decision threshold | 0.11 (Fβ, β = 2) |
 | Features | 49 across 23 parent groups |
 
-Full model documentation: [`docs/data-and-model.md`](../docs/data-and-model.md). Evaluation (including the
-fairness audit): [`docs/evaluation.md`](../docs/evaluation.md).
+Full model architecture: [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md). Evaluation scorecard: [`docs/EVALUATION.md`](../docs/EVALUATION.md).
 
 ## Approach
 
@@ -82,6 +81,6 @@ mlops/
 
 | Document | Contents |
 |---|---|
-| [`../docs/data-and-model.md`](../docs/data-and-model.md) | Data and model lifecycle |
-| [`docs/workflow.md`](docs/workflow.md) | The full methodology |
-| [`../docs/system-overview.md`](../docs/system-overview.md) | System boundary and responsibilities |
+| [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md) | Custom ML lifecycle, training gates & serving bundle |
+| [`docs/EVALUATION.md`](../docs/EVALUATION.md) | Consolidated evaluation & model benchmarks |
+| [`00-reference_architecture_for_agent_system.md`](../docs/architecture/00-reference_architecture_for_agent_system.md) | System boundary and 12-layer responsibilities |

@@ -33,5 +33,5 @@ npx --yes @dataform/cli@3.0.0 install
 npx --yes @dataform/cli@3.0.0 run
 ```
 
-See [`docs/data-pipeline.md`](../docs/data-pipeline.md) for the full data-representation
-story.
+See [Layer 7 — Data & Indexes](../docs/architecture/07-data_and_indexes.md) for the full data-representation
+architecture.

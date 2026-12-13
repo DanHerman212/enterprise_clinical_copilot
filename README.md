@@ -67,4 +67,5 @@ make check
   - MCP Tool Server & RAG Pipelines: [`services/mcp/README.md`](services/mcp/README.md)
   - MLOps Training & Serving: [`mlops/README.md`](mlops/README.md)
   - Dataform ELT Pipeline: [`definitions/README.md`](definitions/README.md)
-  - Evaluation Rubric: [`evaluation/rubric.md`](evaluation/rubric.md)
+  - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
+  - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)

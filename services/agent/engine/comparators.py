@@ -131,7 +131,7 @@ _OTHER_HORIZON = re.compile(
     re.IGNORECASE,
 )
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_PERCENT_IN_TEXT = re.compile(r"(?<!\d)(\d++(?:\.\d++)?)\s*+%")
+_PERCENT_IN_TEXT = re.compile(r"(?<!\d)(\d{1,12}(?:\.\d{1,12})?)\s{0,10}%")
 _READMISSION_TERM = re.compile(r"readmi(?:ssion|tted)|rehospitali[sz]ation", re.IGNORECASE)
 _VERBAL_ZERO = re.compile(
     r"\bno\s+(?:patients?|cases?|subjects?|individuals?|persons?)\b[^.;]{0,80}?"
@@ -191,7 +191,10 @@ def _is_dispersion_figure(figure: str, sentence: str) -> bool:
         return False
     return seen
 
-_RANGE_RATE = re.compile(r"\d\s*+(?:%\s*+)?(?:to|through|\u2013|\u2014|-)\s*+\d", re.IGNORECASE)
+_RANGE_RATE = re.compile(
+    r"\d\s{0,10}(?:%\s{0,10})?(?:to|through|\u2013|\u2014|-)\s{0,10}\d",
+    re.IGNORECASE,
+)
 
 
 def _horizon_context(article: dict, sentence: str) -> str:
@@ -568,7 +571,7 @@ class TargetResult:
     source: str = "model"
 
 
-_SECTION_HEADER = re.compile(r"^\s*+([A-Z][A-Z0-9 ,/&()'.-]{2,}+):\s*+(.*)$")
+_SECTION_HEADER = re.compile(r"^\s{0,20}([A-Z][A-Z0-9 ,/&()'.-]{2,80}):(.*)$")
 
 _ENUMERATION = re.compile(r"^\s*(?:\d+[.)]|[-*\u2022\u00b7])\s+")
 
@@ -612,7 +615,7 @@ def fallback_target_from_sections(sections: dict | None) -> ClinicalTarget | Non
     for line in str((sections or {}).get("brief_hospital_course") or "").splitlines():
         header = _SECTION_HEADER.match(line)
         if header:
-            blocks.append(header.group(2) or "")
+            blocks.append((header.group(2) or "").strip())
     for block in blocks:
         phrase = _first_clause(block)
         if not _reads_as_condition(phrase):

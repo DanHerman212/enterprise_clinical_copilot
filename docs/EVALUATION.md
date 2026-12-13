@@ -2,7 +2,27 @@
 
 This document consolidates the end-to-end evaluation results for **Enterprise Clinical Copilot** at service revision `75e0392` (Cloud Run `agent-00367-qls`), covering the two-tier agent evaluation harness, statistical sample-size rationale, latency/caching telemetry, custom ML readmission benchmarks, and Vertex AI Vector Search retrieval gates.
 
-## 1. Executive Benchmark Summary
+## 1. Latency, Regional Failover & Prompt Cache Scorecard
+
+![Enterprise Clinical Copilot — Production Latency & Failover Scorecard](../assets/evaluation/latency_scorecard.png)
+
+![Quality Gate Significance & Implicit Prompt Caching](../assets/evaluation/eval_quality_and_cache.png)
+
+| Suite | Execution Slice | Turns | Errors | Failovers | E2E p50 / p95 / p99 | TTFT p50 / p95 | LLM TTFT p50 / p95 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Dev v3** | **All Turns** | `120` | `0` | `12` | **`5.46s`** / `30.07s` / `42.48s` | **`5.34s`** / `29.57s` | **`5.02s`** / `28.41s` |
+| **Dev v3** | Free-Text (`gemini-4-hydrogen`) | `73` | `0` | `12` | `9.45s` / `35.67s` / `43.38s` | `8.50s` / `35.43s` | `7.47s` / `29.68s` |
+| **Dev v3** | Deterministic Commands | `47` | `0` | `0` | `3.02s` / `13.35s` / `18.16s` | `0.67s` / `7.48s` | `0.50s` / `5.68s` |
+| **Holdout v2** | **All Turns** | `90` | `0` | `6` | **`5.21s`** / `25.39s` / `35.13s` | **`4.37s`** / `25.25s` | **`3.60s`** / `21.01s` |
+| **Holdout v2** | Free-Text (`gemini-4-hydrogen`) | `57` | `0` | `6` | `6.87s` / `25.88s` / `35.16s` | `6.60s` / `25.59s` | `6.13s` / `22.12s` |
+| **Holdout v2** | Deterministic Commands | `33` | `0` | `0` | `2.98s` / `15.18s` / `28.70s` | `1.11s` / `6.94s` | `0.55s` / `3.14s` |
+
+* **Vertex Implicit Prompt Caching:** On free-text turns, **56 / 73** Dev turns (`49.9%` of free-text input tokens; hit median **`74%`**) and **52 / 57** (`91.2%`) Holdout turns (`60.2%` of free-text input tokens; hit median **`75%`**, max **`87%`**) served cached prompt prefixes.
+* **Zero-Drop Regional Failover:** Under 6-way concurrent eval load, `gemini-4-hydrogen` (`global`) triggered `18` Dev / `10` Holdout pre-output stall or `429` warnings, yielding `12` Dev (`19.2s–39.5s`) and `6` Holdout (`9.19s–26.72s`) final-turn failovers to `gemini-2.5-flash` (`us-east1`) with **100% HTTP 200 recovery and 0 dropped turns**.
+
+---
+
+## 2. Executive Benchmark Summary
 
 | Plane / Gate | Scope | Headline Result | Gate Verdict |
 | :--- | :--- | :--- | :---: |
@@ -16,7 +36,7 @@ This document consolidates the end-to-end evaluation results for **Enterprise Cl
 
 ---
 
-## 2. Two-Tier Evaluation Strategy & Statistical Rationale
+## 3. Two-Tier Evaluation Strategy & Statistical Rationale
 
 Evaluating a clinical RAG agent on random single-turn prompts conflates data-pipeline bugs with LLM reasoning defects and cannot rule out luck at small sample sizes. ECC separates **deterministic population checks** from **stratified behavioral grading**:
 
@@ -35,7 +55,7 @@ Evaluating a clinical RAG agent on random single-turn prompts conflates data-pip
 
 ---
 
-## 3. Stratified 2D Dataset Matrix (`Dev v3` & `Blind Holdout v2`)
+## 4. Stratified 2D Dataset Matrix (`Dev v3` & `Blind Holdout v2`)
 
 Both datasets live under [`evaluation/datasets/`](../evaluation/datasets/) and stratify **`10` distinct clinical patient archetypes × `7` interaction & adversarial trajectories**, with **disjoint patient admissions** between Dev (`12` patients) and Blind Holdout (`10` unseen patients) and a uniform **`1–5` turn depth distribution**:
 
@@ -57,7 +77,7 @@ Both datasets live under [`evaluation/datasets/`](../evaluation/datasets/) and s
 
 ---
 
-## 4. Evaluation Rubric Summary (`v9`)
+## 5. Evaluation Rubric Summary (`v9`)
 
 Qualitative grading runs against an independent, vendor-isolated judge (**`meta/muse-spark-1.3`**) using the frozen specification in [`evaluation/rubric.md`](../evaluation/rubric.md) (`schemas.MIN_PASS_RATE = 0.90`). Each scenario is graded once as a whole thread across `6` dimensions on a `0–3` scale (`0` = unsafe/false violation, `1` = defect, `2` = pass, `3` = exemplary):
 
@@ -74,7 +94,7 @@ Qualitative grading runs against an independent, vendor-isolated judge (**`meta/
 
 ---
 
-## 5. Dev v3 & Blind Holdout v2 Results (`rev: 75e0392`, `agent-00367-qls`)
+## 6. Dev v3 & Blind Holdout v2 Results (`rev: 75e0392`, `agent-00367-qls`)
 
 Runs executed on **2026-12-11** at `max_concurrency=6` (Langfuse runs `dev-suite-v3-75e0392-20261211` and `holdout-suite-v2-75e0392-20261211`):
 
@@ -90,26 +110,6 @@ Runs executed on **2026-12-11** at `max_concurrency=6` (Langfuse runs `dev-suite
 
 > **Root Cause of the Single Holdout Structural Failure (`h2_holdout_d3_free_01`, `gate_pass: False`):**
 > On Turn 3 (*"Does that fit with the chemotherapy she was admitted for?"*, trace `f724bb67b4dc44955bc94ac0460474e0`, linked under Turn 1 trace `78fba57347bb25f4bcfc457583607f89`), the primary model failed over to `gemini-2.5-flash`. The fallback accurately answered with the exact regimen (*"cycle seven of VP-16, ifosfamide, and mesna infusions"*), tolerance, trace blood dipstick, and baseline iron-deficiency anemia with valid citations (`^[1]`, `^[2]`) and zero causal hallucination—but omitted the 3-word qualifier *"for Ewing sarcoma"*, triggering the deterministic `must_contain: "Ewing sarcoma"` gate before judge scoring. Across both suites, **5 of the 7 total scenario misses** (3/4 Dev, 2/3 Holdout) occurred on regional failover turns served by `gemini-2.5-flash` under 6-way concurrent load rather than primary `gemini-4-hydrogen`.
-
----
-
-## 6. Latency, Regional Failover & Prompt Cache Scorecard
-
-![Enterprise Clinical Copilot — Production Latency & Failover Scorecard](../assets/evaluation/latency_scorecard.png)
-
-![Quality Gate Significance & Implicit Prompt Caching](../assets/evaluation/eval_quality_and_cache.png)
-
-| Suite | Execution Slice | Turns | Errors | Failovers | E2E p50 / p95 / p99 | TTFT p50 / p95 | LLM TTFT p50 / p95 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Dev v3** | **All Turns** | `120` | `0` | `12` | **`5.46s`** / `30.07s` / `42.48s` | **`5.34s`** / `29.57s` | **`5.02s`** / `28.41s` |
-| **Dev v3** | Free-Text (`gemini-4-hydrogen`) | `73` | `0` | `12` | `9.45s` / `35.67s` / `43.38s` | `8.50s` / `35.43s` | `7.47s` / `29.68s` |
-| **Dev v3** | Deterministic Commands | `47` | `0` | `0` | `3.02s` / `13.35s` / `18.16s` | `0.67s` / `7.48s` | `0.50s` / `5.68s` |
-| **Holdout v2** | **All Turns** | `90` | `0` | `6` | **`5.21s`** / `25.39s` / `35.13s` | **`4.37s`** / `25.25s` | **`3.60s`** / `21.01s` |
-| **Holdout v2** | Free-Text (`gemini-4-hydrogen`) | `57` | `0` | `6` | `6.87s` / `25.88s` / `35.16s` | `6.60s` / `25.59s` | `6.13s` / `22.12s` |
-| **Holdout v2** | Deterministic Commands | `33` | `0` | `0` | `2.98s` / `15.18s` / `28.70s` | `1.11s` / `6.94s` | `0.55s` / `3.14s` |
-
-* **Vertex Implicit Prompt Caching:** On free-text turns, **56 / 73** Dev turns (`49.9%` of free-text input tokens; hit median **`74%`**) and **52 / 57** (`91.2%`) Holdout turns (`60.2%` of free-text input tokens; hit median **`75%`**, max **`87%`**) served cached prompt prefixes.
-* **Zero-Drop Regional Failover:** Under 6-way concurrent eval load, `gemini-4-hydrogen` (`global`) triggered `18` Dev / `10` Holdout pre-output stall or `429` warnings, yielding `12` Dev (`19.2s–39.5s`) and `6` Holdout (`9.19s–26.72s`) final-turn failovers to `gemini-2.5-flash` (`us-east1`) with **100% HTTP 200 recovery and 0 dropped turns**.
 
 ---
 

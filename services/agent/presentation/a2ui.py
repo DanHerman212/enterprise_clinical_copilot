@@ -161,8 +161,8 @@ def _without_markers(text: str, cites: set[int]) -> str:
         return " ".join(f"^[{number}]" for number in kept)
 
     cleaned = MARKER_PATTERN.sub(_drop, text or "")
-    cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
-    return re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"(?<![ \t])[ \t]++([.,;:!?])", r"\1", cleaned)
+    return re.sub(r"(?<![ \t])[ \t]++\n", "\n", cleaned)
 
 
 def literature_payload(

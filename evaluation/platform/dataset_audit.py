@@ -270,12 +270,16 @@ def _matrix_chips(text: str) -> dict[str, dict[str, list[str]]]:
             continue
         if current is None:
             continue
-        row = re.match(r"^\|\s*`(/[a-z]+)`\s*\|\s*(.*?)\s*\|\s*(\d+)\s*\|$", line)
-        if not row:
+        if not (line.startswith("|") and line.endswith("|")):
             continue
-        command = row.group(1)
-        cells = [part.strip() for part in row.group(2).split(" | ")]
-        out[current][command] = [cell for cell in cells if cell not in ("\u2014", "-")]
+        parts = [part.strip() for part in line[1:-1].split("|")]
+        if len(parts) < 3 or not parts[-1].isdigit():
+            continue
+        cmd_match = re.fullmatch(r"`(/[a-z]+)`", parts[0])
+        if not cmd_match:
+            continue
+        command = cmd_match.group(1)
+        out[current][command] = [cell for cell in parts[1:-1] if cell not in ("\u2014", "-")]
     return out
 
 
@@ -293,10 +297,17 @@ def _matrix_driver_chips(text: str) -> dict[str, list[str]]:
             continue
         if current is None:
             continue
-        row = re.match(r"^\|\s*\d+\s*\|\s*`[^`]+`\s*\|.*\|\s*(How does .+\?)\s*\|$",
-                       line)
-        if row:
-            out.setdefault(current, []).append(row.group(1).strip())
+        if not (line.startswith("|") and line.endswith("|")):
+            continue
+        parts = [part.strip() for part in line[1:-1].split("|")]
+        if (
+            len(parts) >= 4
+            and parts[0].isdigit()
+            and re.fullmatch(r"`[^`]+`", parts[1])
+            and parts[-1].startswith("How does ")
+            and parts[-1].endswith("?")
+        ):
+            out.setdefault(current, []).append(parts[-1])
     return out
 
 

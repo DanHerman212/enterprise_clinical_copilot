@@ -208,12 +208,12 @@ def _parse_los_days(text: str) -> float | None:
 
 
 def _parse_hgb(text: str) -> float | None:
-    m = re.search(r"\b(?:hemoglobin|hgb)\s*(?:of|was|is)?\s*(\d{1,3}(?:\.\d+)?)\b", text, re.I)
+    m = re.search(r"\b(?:hemoglobin|hgb)\s*+(?:(?:of|was|is)\s*+)?(\d{1,3}(?:\.\d+)?)\b", text, re.I)
     return float(m.group(1)) if m else None
 
 
 def _parse_na(text: str) -> float | None:
-    m = re.search(r"\bsodium\s*(?:of|was|is)?\s*(\d{1,3}(?:\.\d+)?)\b", text, re.I)
+    m = re.search(r"\bsodium\s*+(?:(?:of|was|is)\s*+)?(\d{1,3}(?:\.\d+)?)\b", text, re.I)
     return float(m.group(1)) if m else None
 
 

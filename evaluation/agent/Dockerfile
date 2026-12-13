@@ -21,13 +21,16 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # Dependencies first, so a change to the harness does not re-resolve them.
-COPY evaluation/agent/requirements.txt /app/evaluation/agent/requirements.txt
-RUN pip install --no-cache-dir -r /app/evaluation/agent/requirements.txt
+COPY evaluation/agent/requirements.lock /app/evaluation/agent/requirements.lock
+RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r /app/evaluation/agent/requirements.lock
 
 COPY services/ /app/services/
 COPY evaluation/agent/ /app/evaluation/agent/
 
 WORKDIR /app/evaluation/agent
+
+ENV HOME=/tmp
+USER 1000
 
 # PHASE selects the job; there is no default, because a job that silently picks a
 # phase is a job that can report on the wrong one.

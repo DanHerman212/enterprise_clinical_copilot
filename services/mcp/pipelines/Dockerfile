@@ -8,13 +8,13 @@
 # arm64 locally).
 FROM python:3.12-slim@sha256:e5c9fa26ffb76e11e0f054f30dc2523a2f9693f0c36c0cf1e39b27e152d899fc
 
-RUN pip install --no-cache-dir \
-    "google-cloud-bigquery>=3.20" \
-    "google-cloud-storage>=2.14" \
-    "google-cloud-aiplatform>=1.60" \
-    "google-genai>=1.0" \
+RUN pip install --no-cache-dir --only-binary :all: --no-binary kfp-server-api \
+    "google-cloud-bigquery==3.41.0" \
+    "google-cloud-storage==2.19.0" \
+    "google-cloud-aiplatform==1.161.0" \
+    "google-genai==2.17.0" \
     "kfp==2.16.1" \
-    "numpy>=1.24"
+    "numpy==1.26.4"
 
 # Bake the source in so @dsl.component wrappers can import their run_*
 # helpers (KFP lightweight components only serialize the decorated function
@@ -35,4 +35,6 @@ COPY retrieval /app/services/mcp/retrieval
 # config.py and the corpus configuration resolve relative to the package
 # (retrieval/index_config.py reads ../rag_config.yaml), so they ship together.
 COPY __init__.py config.py rag_config.yaml /app/services/mcp/
-ENV PYTHONPATH=/app
+ENV PYTHONPATH=/app \
+    HOME=/tmp
+USER 1000

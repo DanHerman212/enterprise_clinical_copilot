@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 LEVEL_LABELS: dict[str, dict[str, str]] = {
@@ -70,7 +71,7 @@ ABSENT = "Not recorded"
 def _is_level(value: Any) -> bool:
     """True only for a genuine one-hot hit. None and 0 are both "no"."""
     try:
-        return float(value) == 1.0
+        return math.isclose(float(value), 1.0, rel_tol=0.0, abs_tol=1e-9)
     except (TypeError, ValueError):
         return False
 
@@ -112,7 +113,11 @@ def decode_profile(row: dict[str, Any]) -> dict[str, str]:
         profile["gender"] = "Male"
     elif gender is not None and str(gender).strip() not in ("", "None"):
         try:
-            profile["gender"] = "Female" if float(gender) == 0.0 else ABSENT
+            profile["gender"] = (
+                "Female"
+                if math.isclose(float(gender), 0.0, rel_tol=0.0, abs_tol=1e-9)
+                else ABSENT
+            )
         except (TypeError, ValueError):
             profile["gender"] = ABSENT
     else:

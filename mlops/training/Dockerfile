@@ -10,18 +10,18 @@
 # at /app/mlops and /app is what belongs on PYTHONPATH.
 FROM us-docker.pkg.dev/vertex-ai/training/xgboost-cpu.2-1:latest
 
-RUN pip install --no-cache-dir \
-    "numpy<2" \
-    shap>=0.45 \
-    evidently==0.4.34 \
-    optuna>=3.6 \
-    matplotlib>=3.9 \
-    joblib>=1.4 \
-    pyarrow>=15 \
-    "google-cloud-bigquery[pandas]>=3.20" \
-    google-cloud-bigquery-storage>=2.25 \
-    google-cloud-aiplatform>=1.60 \
-    kfp==2.16.1
+RUN pip install --no-cache-dir --only-binary :all: --no-binary kfp-server-api \
+    "numpy==1.26.4" \
+    "shap==0.49.1" \
+    "evidently==0.4.34" \
+    "optuna==4.9.0" \
+    "matplotlib==3.9.4" \
+    "joblib==1.5.3" \
+    "pyarrow==19.0.1" \
+    "google-cloud-bigquery[pandas]==3.41.0" \
+    "google-cloud-bigquery-storage==2.37.0" \
+    "google-cloud-aiplatform==1.161.0" \
+    "kfp==2.16.1"
 
 # Bake the project source into the image so the thin @dsl.component wrappers can
 # `import` their `run_*` helpers at runtime. KFP lightweight components only
@@ -37,4 +37,6 @@ WORKDIR /app
 # The missingness policy travels inside the package, which is where it is read
 # from: mlops/data/config.py resolves it to mlops/artifacts/missingness_policy.csv.
 # Every other file under artifacts/ is kept out of the build by .gcloudignore.
+ENV HOME=/tmp
+USER 1000
 

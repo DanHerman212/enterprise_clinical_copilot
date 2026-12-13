@@ -152,8 +152,8 @@ def net_benefit(y_true, y_proba, pt: float) -> float:
     (Vickers & Elkin, 2006). ``pt`` in (0, 1).
     """
     y_true = np.asarray(y_true).astype(int)
-    n = len(y_true)
-    if n == 0 or pt <= 0 or pt >= 1:
+    n = y_true.size
+    if n == 0 or not (0.0 < pt < 1.0):
         return float("nan")
     c = confusion_counts(y_true, y_proba, pt)
     w = pt / (1 - pt)

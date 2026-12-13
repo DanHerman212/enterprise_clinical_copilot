@@ -69,7 +69,7 @@ HEALTH_ROUTE = "/health"
 CONTAINER_PORT = 8080
 
 # Files whose contents determine the image tag (rebuild only when they change).
-HASH_INPUTS = ["Dockerfile", "predictor.py", "requirements.txt"]
+HASH_INPUTS = ["Dockerfile", "predictor.py", "requirements.txt", "requirements.lock"]
 
 # The serving bundle is discovered from the latest pipeline provenance record
 # (readmission-final-*). Set BUNDLE_URI to override (e.g. to pin a specific run).

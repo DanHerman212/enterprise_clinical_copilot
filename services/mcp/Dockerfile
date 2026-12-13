@@ -6,8 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-COPY services/mcp/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+COPY services/mcp/requirements.lock ./requirements.lock
+RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
 
 # Copy only runtime MCP server code (exclude offline pipelines and ingestion/eval scripts).
 COPY services/mcp/__init__.py services/mcp/config.py services/mcp/runtime.py \

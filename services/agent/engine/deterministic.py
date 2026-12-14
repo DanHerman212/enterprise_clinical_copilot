@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Callable
@@ -837,6 +838,7 @@ async def _retrying(
         call, what=what, attempts=attempts, pause_fn=_pause_before_retry
     )
 
+STREAM_HEDGE_DELAY_S = gateway.EGRESS_BUDGETS.stream_hedge_delay_s
 STREAM_FIRST_TOKEN_TIMEOUT_S = gateway.EGRESS_BUDGETS.command_first_token_timeout_s
 MEDS_AINVOKE_TIMEOUT_S = gateway.EGRESS_BUDGETS.meds_ainvoke_timeout_s
 STREAM_CHUNK_TIMEOUT_S = gateway.EGRESS_BUDGETS.stream_chunk_timeout_s
@@ -925,9 +927,23 @@ async def _read_formatting_stream(
     state: _FormatStreamState,
     announce: Callable[[str], None],
     on_thought: Callable[[str], None] | None,
+    enable_hedge: bool = True,
 ) -> None:
-    stream = llm.astream(prompt, config=config).__aiter__()
+    stream = None
     try:
+        try:
+            stream, first_chunk = await model_turn.acquire_first_chunk_hedged(
+                lambda: llm.astream(prompt, config=config).__aiter__(),
+                first_token_timeout_s=STREAM_FIRST_TOKEN_TIMEOUT_S,
+                hedge_delay_s=STREAM_HEDGE_DELAY_S,
+                heartbeat_interval_s=0.0,
+                enable_hedge=enable_hedge,
+            )
+        except StopAsyncIteration:
+            return
+        _consume_formatting_chunk(
+            first_chunk, state, announce=announce, on_thought=on_thought
+        )
         while True:
             timeout = (
                 STREAM_FIRST_TOKEN_TIMEOUT_S
@@ -942,7 +958,8 @@ async def _read_formatting_stream(
                 chunk, state, announce=announce, on_thought=on_thought
             )
     finally:
-        await _close_formatting_stream(stream)
+        if stream is not None:
+            await _close_formatting_stream(stream)
 
 
 async def _fallback_formatting_ainvoke(
@@ -972,24 +989,98 @@ async def _fallback_formatting_ainvoke(
     return reply
 
 
+async def _run_formatting_regional_failover(
+    failover_factory: Callable[[], Any],
+    prompt: list[Any],
+    *,
+    config: dict | None,
+    announce: Callable[[str], None],
+    on_thought: Callable[[str], None] | None,
+    exc: Exception,
+) -> Any:
+    elapsed_primary = getattr(exc, "elapsed_seconds", None)
+    logger.warning(
+        "formatting stream failing over to regional backup (elapsed=%s error=%s)",
+        f"{elapsed_primary:.1f}s" if isinstance(elapsed_primary, (int, float)) else "n/a",
+        exc,
+    )
+    backup_llm = failover_factory()
+    if not callable(getattr(backup_llm, "astream", None)):
+        reply = await _retrying(
+            lambda: asyncio.wait_for(
+                backup_llm.ainvoke(prompt, config=config),
+                timeout=FALLBACK_AINVOKE_TIMEOUT_S,
+            ),
+            what="the formatting turn",
+            attempts=2,
+        )
+        piece = text_of(getattr(reply, "content", None))
+        if piece:
+            announce(piece)
+        return reply
+
+    started = time.monotonic()
+    state = _FormatStreamState()
+    try:
+        await asyncio.wait_for(
+            _read_formatting_stream(
+                backup_llm,
+                prompt,
+                config=config,
+                state=state,
+                announce=announce,
+                on_thought=on_thought,
+                enable_hedge=False,
+            ),
+            timeout=FALLBACK_AINVOKE_TIMEOUT_S,
+        )
+    except TimeoutError as timeout_exc:
+        elapsed = time.monotonic() - started
+        raise model_turn.ModelTimeoutError(
+            f"regional failover formatting stream timed out after {elapsed:.1f}s "
+            f"(budget {FALLBACK_AINVOKE_TIMEOUT_S:.0f}s)",
+            timeout_source="regional_failover_timeout",
+            budget_seconds=FALLBACK_AINVOKE_TIMEOUT_S,
+            elapsed_seconds=elapsed,
+        ) from timeout_exc
+    if state.turn is None:
+        raise RuntimeError("the regional failover formatting model returned no chunks")
+    return state.turn
+
+
 async def _recover_formatting_stream_error(
     llm: Any,
     prompt: list[Any],
     *,
     config: dict | None,
     announce: Callable[[str], None],
+    on_thought: Callable[[str], None] | None = None,
     exc: Exception,
     attempt: int,
     seen_text: bool,
+    failover_factory: Callable[[], Any] | None = None,
 ) -> tuple[bool, Any]:
     if seen_text:
         raise exc
+    kind = gateway.classify_error(exc)
+    timed_out = isinstance(exc, TimeoutError)
+    if failover_factory is not None and (
+        timed_out or kind in (gateway.TRANSPORT, gateway.CAPACITY)
+    ):
+        reply = await _run_formatting_regional_failover(
+            failover_factory,
+            prompt,
+            config=config,
+            announce=announce,
+            on_thought=on_thought,
+            exc=exc,
+        )
+        return False, reply
     if attempt < RETRY_MAX_ATTEMPTS and _rate_limited(exc):
         await _pause_before_retry(attempt, "the formatting turn")
         return True, None
     if (
-        isinstance(exc, TimeoutError)
-        or gateway.classify_error(exc) == gateway.TRANSPORT
+        timed_out or kind == gateway.TRANSPORT
     ) and callable(getattr(llm, "ainvoke", None)):
         reply = await _fallback_formatting_ainvoke(
             llm, prompt, config=config, announce=announce, exc=exc
@@ -1006,6 +1097,7 @@ async def _formatting_turn(
     announce: Callable[[str], None] | None = None,
     on_thought: Callable[[str], None] | None = None,
     invoke_timeout_s: float | None = None,
+    failover_factory: Callable[[], Any] | None = None,
 ) -> Any:
     """Run one formatting model turn, streaming deltas when `announce` is provided."""
     if announce is None:
@@ -1033,9 +1125,11 @@ async def _formatting_turn(
                 prompt,
                 config=config,
                 announce=announce,
+                on_thought=on_thought,
                 exc=exc,
                 attempt=attempt,
                 seen_text=state.seen_text,
+                failover_factory=failover_factory,
             )
             if should_retry:
                 attempt += 1
@@ -1531,6 +1625,16 @@ async def _run_standard_formatting(
                        if command.wire == "labs" else ""),
         )),
     ]
+    failover_spec = (
+        model_gateway.failover_target(ctx.model)
+        if command.wire == "literature"
+        else None
+    )
+    failover_factory = (
+        (lambda spec=failover_spec: model_gateway.build_llm(spec[0], call_profile=spec[1]))
+        if failover_spec is not None
+        else None
+    )
     return await _formatting_turn(
         llm,
         format_messages,
@@ -1544,6 +1648,7 @@ async def _run_standard_formatting(
         invoke_timeout_s=(
             MEDS_AINVOKE_TIMEOUT_S if command.wire == "meds" else None
         ),
+        failover_factory=failover_factory,
     )
 
 

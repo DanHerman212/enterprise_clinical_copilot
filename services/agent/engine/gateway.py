@@ -22,11 +22,12 @@ class EgressBudgets:
 
     model_timeout_s: float = timeout_chain().model
     model_max_retries: int = 0
-    stream_first_token_timeout_s: float = 18.0
-    stream_heartbeat_interval_s: float = 10.0
+    stream_hedge_delay_s: float = 8.0
+    stream_first_token_timeout_s: float = 16.0
+    stream_heartbeat_interval_s: float = 8.0
     stream_chunk_timeout_s: float = 30.0
     fallback_ainvoke_timeout_s: float = 35.0
-    command_first_token_timeout_s: float = 25.0
+    command_first_token_timeout_s: float = 16.0
     meds_ainvoke_timeout_s: float = 12.0
     comparator_budget_s: float = 25.0
 

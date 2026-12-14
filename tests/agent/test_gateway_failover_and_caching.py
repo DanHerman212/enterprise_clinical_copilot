@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessageChunk, HumanMessage, SystemMessage
 
-from services.agent.engine import gateway, graph, mcp_client, prompts
+from services.agent.engine import deterministic, gateway, graph, mcp_client, prompts
 from services.agent.engine import model as model_gateway
 from services.agent.telemetry import stages
 
@@ -235,3 +235,227 @@ def test_prefix_caching_stability_across_turns_and_rounds_with_runtime_enforceme
     # Turn 1 disallowed `predict_readmission` call was refused by tool_executor without calling MCP.
     assert "predict_readmission" not in executed_tools
     assert "rag_search" in executed_tools
+
+
+def test_streamed_turn_same_model_hedge_recovers_without_regional_failover(monkeypatch):
+    """When attempt 1 stalls past STREAM_HEDGE_DELAY_S, a same-model hedge wins and avoids regional failover."""
+    monkeypatch.setattr(model_gateway, "STREAM_HEARTBEAT_INTERVAL_S", 0.015)
+    monkeypatch.setattr(model_gateway, "STREAM_HEDGE_DELAY_S", 0.02)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.25)
+
+    counts = {"primary": 0, "backup": 0, "closed": 0}
+
+    class _SlowThenFastPrimary:
+        async def astream(self, _messages):
+            counts["primary"] += 1
+            call_no = counts["primary"]
+            try:
+                if call_no == 1:
+                    await asyncio.sleep(0.5)
+                    yield AIMessageChunk(content="stale primary")  # pragma: no cover
+                else:
+                    await asyncio.sleep(0.01)
+                    yield AIMessageChunk(content="Hydrogen ")
+                    yield AIMessageChunk(content="hedge recovered.")
+            finally:
+                counts["closed"] += 1
+
+    def _unexpected_backup():
+        counts["backup"] += 1
+        return None  # pragma: no cover
+
+    events: list[dict[str, Any]] = []
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _SlowThenFastPrimary(),
+            [HumanMessage(content="Summarize clinical course")],
+            events.append,
+            immediate=True,
+            failover_factory=_unexpected_backup,
+        )
+    )
+
+    assert counts["primary"] == 2
+    assert counts["backup"] == 0
+    assert counts["closed"] == 2
+    assert turn.content == "Hydrogen hedge recovered."
+    deltas = [e.get("text") for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA]
+    assert deltas == ["Hydrogen ", "hedge recovered."]
+    review_labels = [e.get("label") for e in events if e.get("stage") == stages.STAGE_REVIEWING]
+    assert model_gateway.LABEL_REGIONAL_FAILOVER not in review_labels
+
+
+def test_streamed_turn_primary_can_still_win_after_hedge_launches(monkeypatch):
+    """If primary responds right after hedge launches while hedge is slower, primary wins without duplicate deltas."""
+    monkeypatch.setattr(model_gateway, "STREAM_HEARTBEAT_INTERVAL_S", 0.01)
+    monkeypatch.setattr(model_gateway, "STREAM_HEDGE_DELAY_S", 0.02)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.3)
+
+    counts = {"primary": 0, "backup": 0}
+
+    class _RacePrimary:
+        async def astream(self, _messages):
+            counts["primary"] += 1
+            if counts["primary"] == 1:
+                await asyncio.sleep(0.035)
+                yield AIMessageChunk(content="Primary ")
+                yield AIMessageChunk(content="won race.")
+            else:
+                await asyncio.sleep(0.5)
+                yield AIMessageChunk(content="loser hedge")  # pragma: no cover
+
+    def _unexpected_backup():
+        counts["backup"] += 1
+        return None  # pragma: no cover
+
+    events: list[dict[str, Any]] = []
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _RacePrimary(),
+            [HumanMessage(content="Explain labs")],
+            events.append,
+            immediate=True,
+            failover_factory=_unexpected_backup,
+        )
+    )
+
+    assert counts == {"primary": 2, "backup": 0}
+    assert turn.content == "Primary won race."
+    deltas = [e.get("text") for e in events if e.get("stage") == stages.STAGE_ANSWER_DELTA]
+    assert deltas == ["Primary ", "won race."]
+
+
+def test_streamed_turn_fast_primary_never_launches_hedge(monkeypatch):
+    """Healthy turns answering before STREAM_HEDGE_DELAY_S open only one stream."""
+    monkeypatch.setattr(model_gateway, "STREAM_HEDGE_DELAY_S", 0.1)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.3)
+
+    counts = {"primary": 0}
+
+    class _FastPrimary:
+        async def astream(self, _messages):
+            counts["primary"] += 1
+            await asyncio.sleep(0.01)
+            yield AIMessageChunk(content="Fast primary answer.")
+
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _FastPrimary(),
+            [HumanMessage(content="Hi")],
+            None,
+            immediate=False,
+        )
+    )
+
+    assert counts["primary"] == 1
+    assert turn.content == "Fast primary answer."
+
+
+def test_streamed_turn_dual_stall_triggers_regional_failover(monkeypatch):
+    """When both primary and same-model hedge stall past STREAM_FIRST_TOKEN_TIMEOUT_S, regional backup answers."""
+    monkeypatch.setattr(model_gateway, "STREAM_HEARTBEAT_INTERVAL_S", 0.01)
+    monkeypatch.setattr(model_gateway, "STREAM_HEDGE_DELAY_S", 0.02)
+    monkeypatch.setattr(model_gateway, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(model_gateway, "FALLBACK_AINVOKE_TIMEOUT_S", 0.5)
+
+    counts = {"primary": 0, "backup": 0}
+
+    class _BothStalledPrimary:
+        async def astream(self, _messages):
+            counts["primary"] += 1
+            await asyncio.sleep(0.5)
+            yield  # pragma: no cover
+
+    class _BackupLLM:
+        async def astream(self, _messages):
+            yield AIMessageChunk(content="Regional backup.")
+
+    def _failover():
+        counts["backup"] += 1
+        return _BackupLLM()
+
+    turn = asyncio.run(
+        model_gateway.streamed_turn(
+            _BothStalledPrimary(),
+            [HumanMessage(content="Check notes")],
+            None,
+            immediate=False,
+            failover_factory=_failover,
+        )
+    )
+
+    assert counts == {"primary": 2, "backup": 1}
+    assert turn.content == "Regional backup."
+
+
+def test_formatting_turn_hedges_on_stall_and_uses_regional_failover_as_last_resort(monkeypatch):
+    """Deterministic `/pubmed` formatting hedges same-model first and uses regional failover if both stall or 429."""
+    monkeypatch.setattr(deterministic, "STREAM_HEDGE_DELAY_S", 0.02)
+    monkeypatch.setattr(deterministic, "STREAM_FIRST_TOKEN_TIMEOUT_S", 0.06)
+    monkeypatch.setattr(deterministic, "FALLBACK_AINVOKE_TIMEOUT_S", 0.5)
+
+    # Case 1: Same-model hedge recovers without touching regional backup or unary ainvoke.
+    counts_hedge = {"primary": 0, "backup": 0, "ainvoke": 0}
+
+    class _HedgeRecoveredPrimary:
+        async def astream(self, _prompt, config=None):
+            counts_hedge["primary"] += 1
+            if counts_hedge["primary"] == 1:
+                await asyncio.sleep(0.5)
+                yield AIMessageChunk(content="stale")  # pragma: no cover
+            else:
+                await asyncio.sleep(0.01)
+                yield AIMessageChunk(content="PubMed hedge prose.")
+
+        async def ainvoke(self, _prompt, config=None):
+            counts_hedge["ainvoke"] += 1
+            raise AssertionError("blocking ainvoke should not be called when hedge succeeds")
+
+    announced: list[str] = []
+    reply = asyncio.run(
+        deterministic._formatting_turn(
+            _HedgeRecoveredPrimary(),
+            [],
+            config=None,
+            announce=announced.append,
+            failover_factory=lambda: counts_hedge.__setitem__("backup", counts_hedge["backup"] + 1),
+        )
+    )
+    assert counts_hedge == {"primary": 2, "backup": 0, "ainvoke": 0}
+    assert announced == ["PubMed hedge prose."]
+    assert model_gateway.text_of(reply.content) == "PubMed hedge prose."
+
+    # Case 2: Both primary and hedge stall -> fails over to regional backup stream, never slow primary ainvoke.
+    counts_failover = {"primary": 0, "backup": 0, "ainvoke": 0}
+
+    class _DeadPrimary:
+        async def astream(self, _prompt, config=None):
+            counts_failover["primary"] += 1
+            await asyncio.sleep(0.5)
+            yield  # pragma: no cover
+
+        async def ainvoke(self, _prompt, config=None):
+            counts_failover["ainvoke"] += 1
+            raise AssertionError("should not block 35s retrying stalled primary via ainvoke")
+
+    class _RegionalBackup:
+        async def astream(self, _prompt, config=None):
+            yield AIMessageChunk(content="Regional PubMed summary.")
+
+    def _backup():
+        counts_failover["backup"] += 1
+        return _RegionalBackup()
+
+    announced_fo: list[str] = []
+    reply_fo = asyncio.run(
+        deterministic._formatting_turn(
+            _DeadPrimary(),
+            [],
+            config=None,
+            announce=announced_fo.append,
+            failover_factory=_backup,
+        )
+    )
+    assert counts_failover == {"primary": 2, "backup": 1, "ainvoke": 0}
+    assert announced_fo == ["Regional PubMed summary."]
+    assert model_gateway.text_of(reply_fo.content) == "Regional PubMed summary."

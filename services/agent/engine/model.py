@@ -76,6 +76,7 @@ def has_tool_call(chunk: AIMessageChunk) -> bool:
     return bool(getattr(chunk, "tool_call_chunks", None))
 
 
+STREAM_HEDGE_DELAY_S = EGRESS_BUDGETS.stream_hedge_delay_s
 STREAM_FIRST_TOKEN_TIMEOUT_S = EGRESS_BUDGETS.stream_first_token_timeout_s
 STREAM_HEARTBEAT_INTERVAL_S = EGRESS_BUDGETS.stream_heartbeat_interval_s
 STREAM_CHUNK_TIMEOUT_S = EGRESS_BUDGETS.stream_chunk_timeout_s
@@ -250,6 +251,205 @@ async def _cancel_task_quietly(task: asyncio.Task[Any]) -> None:
         logger.debug("Ignoring cancelled stream task error: %s", exc)
 
 
+def _first_token_timeout_error(
+    source: str,
+    timeout: float,
+    elapsed: float,
+) -> ModelTimeoutError:
+    return ModelTimeoutError(
+        f"model stream timed out ({source}) after {elapsed:.1f}s (budget {timeout:.0f}s)",
+        timeout_source=source,
+        budget_seconds=timeout,
+        elapsed_seconds=elapsed,
+    )
+
+
+async def _wait_for_task_with_heartbeat(
+    task: asyncio.Task[Any],
+    *,
+    wait_limit_s: float,
+    heartbeat_interval_s: float,
+    on_heartbeat: Callable[[], None] | None,
+) -> bool:
+    """Wait up to `wait_limit_s` for `task`, firing `on_heartbeat` after `heartbeat_interval_s`."""
+    if on_heartbeat is not None and 0 < heartbeat_interval_s < wait_limit_s:
+        started = time.monotonic()
+        done, _ = await asyncio.wait({task}, timeout=heartbeat_interval_s)
+        if task in done:
+            return False
+        on_heartbeat()
+        remaining = max(wait_limit_s - (time.monotonic() - started), 0.001)
+        await asyncio.wait({task}, timeout=remaining)
+        return True
+    await asyncio.wait({task}, timeout=wait_limit_s)
+    return False
+
+
+async def _acquire_single_stream(
+    stream: Any,
+    first_task: asyncio.Task[Any],
+    *,
+    started: float,
+    first_token_timeout_s: float,
+    heartbeat_interval_s: float,
+    on_heartbeat: Callable[[], None] | None,
+    timeout_source: str,
+) -> tuple[Any, Any]:
+    remaining = first_token_timeout_s
+    if on_heartbeat is not None and 0 < heartbeat_interval_s < first_token_timeout_s:
+        done, _ = await asyncio.wait({first_task}, timeout=heartbeat_interval_s)
+        if first_task in done:
+            try:
+                return stream, first_task.result()
+            except BaseException:
+                await _close_stream_quietly(stream)
+                raise
+        on_heartbeat()
+        remaining = max(first_token_timeout_s - (time.monotonic() - started), 0.001)
+    try:
+        chunk = await asyncio.wait_for(first_task, timeout=remaining)
+        return stream, chunk
+    except TimeoutError as exc:
+        await _cancel_task_quietly(first_task)
+        await _close_stream_quietly(stream)
+        raise _first_token_timeout_error(
+            timeout_source, first_token_timeout_s, time.monotonic() - started
+        ) from exc
+    except BaseException:
+        await _close_stream_quietly(stream)
+        raise
+
+
+async def _finish_hedged_winner(
+    winner_task: asyncio.Task[Any],
+    winner_stream: Any,
+    loser_task: asyncio.Task[Any],
+    loser_stream: Any,
+    *,
+    started: float,
+    hedge_won: bool,
+) -> tuple[Any, Any]:
+    await _cancel_task_quietly(loser_task)
+    await _close_stream_quietly(loser_stream)
+    if hedge_won:
+        logger.info(
+            "speculative same-model hedge won first-chunk race in %.2fs",
+            time.monotonic() - started,
+        )
+    return winner_stream, winner_task.result()
+
+
+async def _race_hedged_streams(
+    primary_stream: Any,
+    primary_task: asyncio.Task[Any],
+    hedge_stream: Any,
+    hedge_task: asyncio.Task[Any],
+    *,
+    started: float,
+    first_token_timeout_s: float,
+    timeout_source: str,
+) -> tuple[Any, Any]:
+    deadline = started + first_token_timeout_s
+    legs: dict[asyncio.Task[Any], tuple[Any, bool]] = {
+        primary_task: (primary_stream, False),
+        hedge_task: (hedge_stream, True),
+    }
+    last_exc: BaseException | None = None
+    while legs:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        done, _ = await asyncio.wait(
+            set(legs), timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+        )
+        if not done:
+            break
+        for task in done:
+            stream, is_hedge = legs.pop(task)
+            exc = task.exception()
+            if exc is None:
+                loser_task, (loser_stream, _) = next(iter(legs.items()), (None, (None, False)))
+                if loser_task is not None:
+                    return await _finish_hedged_winner(
+                        task, stream, loser_task, loser_stream,
+                        started=started, hedge_won=is_hedge,
+                    )
+                if is_hedge:
+                    logger.info(
+                        "speculative same-model hedge won first-chunk race in %.2fs",
+                        time.monotonic() - started,
+                    )
+                return stream, task.result()
+            await _close_stream_quietly(stream)
+            last_exc = exc
+
+    for task, (stream, _) in legs.items():
+        await _cancel_task_quietly(task)
+        await _close_stream_quietly(stream)
+    if last_exc is not None and not legs:
+        raise last_exc
+    raise _first_token_timeout_error(
+        timeout_source, first_token_timeout_s, time.monotonic() - started
+    )
+
+
+async def acquire_first_chunk_hedged(
+    open_stream: Callable[[], Any],
+    *,
+    first_token_timeout_s: float,
+    hedge_delay_s: float,
+    heartbeat_interval_s: float = 0.0,
+    on_heartbeat: Callable[[], None] | None = None,
+    enable_hedge: bool = True,
+    timeout_source: str = "stream_first_token_timeout",
+) -> tuple[Any, Any]:
+    """Open `open_stream()` and acquire its first chunk, launching one speculative hedge on 0-byte stall."""
+    started = time.monotonic()
+    primary_stream = open_stream()
+    primary_task: asyncio.Task[Any] = asyncio.ensure_future(primary_stream.__anext__())
+    if not (enable_hedge and 0 < hedge_delay_s < first_token_timeout_s):
+        return await _acquire_single_stream(
+            primary_stream,
+            primary_task,
+            started=started,
+            first_token_timeout_s=first_token_timeout_s,
+            heartbeat_interval_s=heartbeat_interval_s,
+            on_heartbeat=on_heartbeat,
+            timeout_source=timeout_source,
+        )
+
+    emitted_heartbeat = await _wait_for_task_with_heartbeat(
+        primary_task,
+        wait_limit_s=hedge_delay_s,
+        heartbeat_interval_s=heartbeat_interval_s,
+        on_heartbeat=on_heartbeat,
+    )
+    if primary_task.done():
+        exc = primary_task.exception()
+        if exc is None:
+            return primary_stream, primary_task.result()
+        await _close_stream_quietly(primary_stream)
+        raise exc
+
+    if not emitted_heartbeat and on_heartbeat is not None and 0 < heartbeat_interval_s <= hedge_delay_s:
+        on_heartbeat()
+    logger.warning(
+        "stream 0-byte stall after %.1fs; launching speculative same-model hedge",
+        time.monotonic() - started,
+    )
+    hedge_stream = open_stream()
+    hedge_task: asyncio.Task[Any] = asyncio.ensure_future(hedge_stream.__anext__())
+    return await _race_hedged_streams(
+        primary_stream,
+        primary_task,
+        hedge_stream,
+        hedge_task,
+        started=started,
+        first_token_timeout_s=first_token_timeout_s,
+        timeout_source=timeout_source,
+    )
+
+
 async def _await_stream_chunk(
     stream: Any,
     timeout: float,
@@ -277,12 +477,7 @@ async def _await_stream_chunk(
     except TimeoutError as exc:
         await _cancel_task_quietly(next_task)
         elapsed = time.monotonic() - started
-        raise ModelTimeoutError(
-            f"model stream timed out ({source}) after {elapsed:.1f}s (budget {timeout:.0f}s)",
-            timeout_source=source,
-            budget_seconds=timeout,
-            elapsed_seconds=elapsed,
-        ) from exc
+        raise _first_token_timeout_error(source, timeout, elapsed) from exc
 
 
 async def _read_stream_attempt(
@@ -292,9 +487,26 @@ async def _read_stream_attempt(
     on_event: Any,
     *,
     immediate: bool,
+    enable_hedge: bool = True,
 ) -> None:
-    stream = llm.astream(messages).__aiter__()
+    def _emit_heartbeat() -> None:
+        state.emitted_heartbeat = True
+        emit(on_event, stages.reviewing_event(label=LABEL_DELIBERATING_HEARTBEAT))
+
+    stream = None
     try:
+        try:
+            stream, first_chunk = await acquire_first_chunk_hedged(
+                lambda: llm.astream(messages).__aiter__(),
+                first_token_timeout_s=STREAM_FIRST_TOKEN_TIMEOUT_S,
+                hedge_delay_s=STREAM_HEDGE_DELAY_S,
+                heartbeat_interval_s=STREAM_HEARTBEAT_INTERVAL_S,
+                on_heartbeat=_emit_heartbeat,
+                enable_hedge=enable_hedge,
+            )
+        except StopAsyncIteration:
+            return
+        _consume_stream_chunk(first_chunk, state, on_event, immediate=immediate)
         while True:
             timeout = (
                 STREAM_FIRST_TOKEN_TIMEOUT_S
@@ -307,7 +519,8 @@ async def _read_stream_attempt(
                 break
             _consume_stream_chunk(chunk, state, on_event, immediate=immediate)
     finally:
-        await _close_stream_quietly(stream)
+        if stream is not None:
+            await _close_stream_quietly(stream)
 
 
 async def _bounded_ainvoke(
@@ -393,7 +606,14 @@ async def _run_regional_failover(
     state = _StreamAttemptState()
     try:
         await asyncio.wait_for(
-            _read_stream_attempt(backup_llm, messages, state, on_event, immediate=immediate),
+            _read_stream_attempt(
+                backup_llm,
+                messages,
+                state,
+                on_event,
+                immediate=immediate,
+                enable_hedge=False,
+            ),
             timeout=FALLBACK_AINVOKE_TIMEOUT_S,
         )
     except TimeoutError as timeout_exc:

@@ -54,11 +54,13 @@ def test_egress_budgets_is_frozen_and_shared_across_engine_modules() -> None:
     assert model_turn.EGRESS_BUDGETS is budgets
     assert model_turn.MODEL_TIMEOUT_SECONDS == budgets.model_timeout_s
     assert model_turn.MODEL_MAX_RETRIES == budgets.model_max_retries
+    assert model_turn.STREAM_HEDGE_DELAY_S == budgets.stream_hedge_delay_s
     assert model_turn.STREAM_FIRST_TOKEN_TIMEOUT_S == budgets.stream_first_token_timeout_s
     assert model_turn.STREAM_HEARTBEAT_INTERVAL_S == budgets.stream_heartbeat_interval_s
     assert model_turn.STREAM_CHUNK_TIMEOUT_S == budgets.stream_chunk_timeout_s
     assert model_turn.FALLBACK_AINVOKE_TIMEOUT_S == budgets.fallback_ainvoke_timeout_s
 
+    assert deterministic.STREAM_HEDGE_DELAY_S == budgets.stream_hedge_delay_s
     assert deterministic.STREAM_FIRST_TOKEN_TIMEOUT_S == budgets.command_first_token_timeout_s
     assert deterministic.MEDS_AINVOKE_TIMEOUT_S == budgets.meds_ainvoke_timeout_s
     assert deterministic.STREAM_CHUNK_TIMEOUT_S == budgets.stream_chunk_timeout_s

@@ -66,6 +66,10 @@ artifacts/
 .DS_Store
 Thumbs.db
 .idea/
+.vscode/
+.sonarlint/
+.github/modernize/
+.github/copilot-instructions.md
 *.swp
 *.swo
 

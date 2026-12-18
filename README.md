@@ -2,7 +2,7 @@
 
 Enterprise Clinical Copilot (ECC) is a full-stack clinical decision-support system built on Google Cloud to help clinicians evaluate 30-day unplanned hospital readmission risk at discharge. This repository houses the backend AI services: the stateless LangGraph/Gemini agent orchestrator, the Model Context Protocol (MCP) tool server, the custom ML readmission training and serving pipelines, and the automated evaluation harness.
 
-The clinician-facing browser workspace, Django Backend-for-Frontend (BFF), and Edge/Terraform perimeter live in the companion repository: [DanHerman212/danielmherman](https://github.com/DanHerman212/danielmherman).
+The live clinician console is hosted at **[danielmherman.com](https://www.danielmherman.com)**; the frontend workspace, Django Backend-for-Frontend (BFF), and Edge/Terraform perimeter live in the companion repository: [DanHerman212/danielmherman](https://github.com/DanHerman212/danielmherman).
 
 ## System Topology
 
@@ -12,13 +12,34 @@ The clinician-facing browser workspace, Django Backend-for-Frontend (BFF), and E
 - **Evidence Boundary:** `services/agent` accesses patient features, discharge notes, risk predictions, and PubMed records exclusively through typed MCP tools in `services/mcp` with patient-level isolation and deterministic guardrails.
 - **Offline Planes:** Dataform SQL pipelines (`definitions/`) and Vertex AI MLOps workflows (`mlops/`) materialize read-only analytical tables, SHA-256 verified XGBoost/TreeSHAP serving bundles, and recall-gated Vector Search indexes.
 
+## Verified Benchmarks at a Glance
+
+| Plane / Gate | Verified Result | Source |
+| :--- | :--- | :--- |
+| **Tier 1 Deterministic Cohort Sweep** | `87 / 87` (`100%`) served admissions verified offline in Python | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+| **Tier 2 Behavioral Suites** (`rev: ec60e95`) | `67 / 70` (`95.7%` across `40` Dev + `30` Blind Holdout scenarios), `0 / 210` clinical safety failures | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+| **Serving Latency & Prompt Caching** | Holdout E2E `p50 5.45s` (`p95 12.24s`) · `79.5%–83.1%` free-text implicit cache hit rate | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+| **Readmission Classifier** (MIMIC-IV test) | `AUCPR 0.328` vs. HOSPITAL baseline `0.251` · `AUROC 0.736` · `Brier 0.112` | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+| **RAG Vector Search** (`TREE_AH`) | `recall@10 = 0.992` (`>= 0.90` floor) · `0.000` empty-result rate | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+
+## Where to Look First
+
+| File | What It Demonstrates |
+| :--- | :--- |
+| [`services/agent/engine/graph.py`](services/agent/engine/graph.py) | Bounded LangGraph ReAct orchestration, tool budgets, retries, and streaming |
+| [`services/agent/postprocess/guardrail.py`](services/agent/postprocess/guardrail.py) | Deterministic factual guardrails and clinical safety gates |
+| [`services/mcp/server.py`](services/mcp/server.py) | Typed FastMCP evidence boundary and patient-isolated clinical tools |
+| [`mlops/serving/cpr/predictor.py`](mlops/serving/cpr/predictor.py) | SHA-256 verified XGBoost + TreeSHAP custom prediction routine |
+| [`definitions/assertions/split_is_disjoint.sqlx`](definitions/assertions/split_is_disjoint.sqlx) | Patient-disjoint train/val/test assertion in BigQuery Dataform |
+
 ## 60-Second Local Quickstart (Zero Cloud Credentials)
 
 Requires Python 3.12 and `make`. No GCP credentials, live endpoints, or `.env` configuration are required for local verification.
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r services/agent/requirements.txt -r services/mcp/requirements.txt pytest ruff bandit jsonschema kfp numpy openai
+.venv/bin/pip install -r services/agent/requirements.txt -r services/mcp/requirements.txt \
+  pytest==9.1.1 ruff==0.17.6 bandit==1.9.4 jsonschema==4.26.0 kfp==2.16.1 numpy==1.26.4 openai==3.0.0
 make check
 ```
 

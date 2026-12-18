@@ -431,7 +431,10 @@ def test_the_rubric_covers_the_three_refusal_classes_the_suite_tests():
 
 def test_the_rubric_version_is_recorded_so_runs_stay_comparable():
     assert RUBRIC.startswith("# Evaluation Rubric v9")
-    assert "Version 7, 2026-10-29" in RUBRIC
+    assert "**Version 9, 2026-11-27.**" in RUBRIC
+    assert "Version 7, 2026-10-29" not in RUBRIC
+    changelog = (REPO / "evaluation" / "RUBRIC_CHANGELOG.md").read_text()
+    assert "Version 7, 2026-10-29" in changelog
     from evaluation.platform.sync_dev_suite import RUBRIC_VERSION
 
     assert RUBRIC_VERSION == "v9"

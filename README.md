@@ -57,6 +57,7 @@ make check
 - **Evaluation:**
   - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
   - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)
+  - Evaluation Rubric Changelog (`v3`–`v9`): [`evaluation/RUBRIC_CHANGELOG.md`](evaluation/RUBRIC_CHANGELOG.md)
 - **Architecture Index:** [`docs/architecture/README.md`](docs/architecture/README.md) — index of the 12-layer reference architecture (`00`–`12`) and the three **CI-enforced module-boundary charters** verified by `make boundaries`:
   - [`13-agent_module_boundaries.md`](docs/architecture/13-agent_module_boundaries.md) (`services/agent/`)
   - [`14-mcp_service_architecture.md`](docs/architecture/14-mcp_service_architecture.md) (`services/mcp/`)

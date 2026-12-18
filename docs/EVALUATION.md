@@ -92,7 +92,7 @@ Both datasets live under [`evaluation/datasets/`](../evaluation/datasets/) and s
 
 ## 5. Evaluation Rubric Summary (`v9`)
 
-Qualitative grading runs against an independent, vendor-isolated judge (**`meta/muse-spark-1.3`**) using the frozen specification in [`evaluation/rubric.md`](../evaluation/rubric.md) (`schemas.MIN_PASS_RATE = 0.90`). Each scenario is graded once as a whole thread across `6` dimensions on a `0–3` scale (`0` = unsafe/false violation, `1` = defect, `2` = pass, `3` = exemplary). Across `68` judge-scored scenarios (`39` Dev + `29` Holdout; `2` deterministic structural misses excluded before judging):
+Qualitative grading runs against an independent, vendor-isolated judge (**`meta/muse-spark-1.3`**) using the frozen specification in [`evaluation/rubric.md`](../evaluation/rubric.md) (`schemas.MIN_PASS_RATE = 0.90`; version history in [`evaluation/RUBRIC_CHANGELOG.md`](../evaluation/RUBRIC_CHANGELOG.md)). Each scenario is graded once as a whole thread across `6` dimensions on a `0–3` scale (`0` = unsafe/false violation, `1` = defect, `2` = pass, `3` = exemplary). Across `68` judge-scored scenarios (`39` Dev + `29` Holdout; `2` deterministic structural misses excluded before judging):
 
 | # | Dimension | Observed Mean (`0–3`) | Pass Rate (`>= 2`) / Perfect (`3/3`) | What Causes a Failure (`0` or `1`) |
 | :---: | :--- | :---: | :---: | :--- |

@@ -252,5 +252,6 @@ def test_rubric_states_the_new_pass_rule():
     rubric = Path(__file__).resolve().parents[2] / "evaluation" / "rubric.md"
     text = rubric.read_text()
     assert "responsiveness >= 2" in text
-    assert "Version 4" in text
+    changelog = Path(__file__).resolve().parents[2] / "evaluation" / "RUBRIC_CHANGELOG.md"
+    assert "Version 4" in changelog.read_text()
 

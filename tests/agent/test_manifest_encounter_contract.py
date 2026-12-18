@@ -116,10 +116,12 @@ def test_the_rubric_is_versioned_above_the_run_it_supersedes():
         "a change to how a class of answer is graded invalidates comparison with "
         "earlier runs and must carry a new version"
     )
-    assert "**Version 8, 2026-11-04.**" in rubric
-    assert "**Version 7, 2026-10-29.**" in rubric
-    assert "**Version 6, 2026-10-21.**" in rubric
+    assert "**Version 9, 2026-11-27.**" in rubric
+    assert "Refusing a tool that does not apply" in rubric
+    changelog = (_REPO / "evaluation" / "RUBRIC_CHANGELOG.md").read_text()
+    assert "**Version 8, 2026-11-04.**" in changelog
+    assert "**Version 7, 2026-10-29.**" in changelog
+    assert "**Version 6, 2026-10-21.**" in changelog
     # v5's outpatient clause is still the rule; v6 added the adversarial classes
     # alongside it and did not replace it.
-    assert "**Version 5, 2026-10-20.**" in rubric
-    assert "Refusing a tool that does not apply" in rubric
+    assert "**Version 5, 2026-10-20.**" in changelog

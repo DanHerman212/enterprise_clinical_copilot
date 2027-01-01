@@ -1,36 +1,46 @@
 flowchart TB
-    subgraph P2["Phase 2 — Data Representation"]
+    subgraph S1["1. Dataform ELT & Patient-Disjoint Split (BigQuery)"]
         direction LR
-        BQ["BigQuery<br/>MIMIC-IV sources"]
-        DF["Dataform<br/>ELT: cohort → features → mart"]
-        SPLIT["Deterministic Split<br/>FARM_FINGERPRINT(subject_id)"]
-        EV["Evidently AI<br/>data quality + drift gate"]
-        BQ --> DF --> SPLIT --> EV
+        COHORT["MIMIC-IV Cohort<br/>Inpatient Discharges · ~14.7% Positive"]
+        SPLIT["Patient-Disjoint Split<br/>FARM_FINGERPRINT(subject_id)"]
+        MAT["Feature Matrix<br/>49 Features · 23 Parent Groups"]
+        COHORT --> SPLIT --> MAT
     end
-    subgraph P3["Phase 3 — Training (Vertex AI Pipelines)"]
+
+    subgraph S2["2. Vertex AI Pipelines (mlops/training/training_pipeline.py)"]
         direction TB
-        LOAD["load-data"]
-        IMPUTE["impute (fit train only)"]
-        FS["Feature Selection<br/>5 methods → vote"]
-        HOSPITAL["hospital-score (baseline)"]
-        BENCH["benchmark-xgboost"]
-        HPO["optuna-hpo"]
-        TRAIN["train-final"]
-        SHAP["shap-explain"]
-        FAIR["fairness-audit"]
-        REG["register-model"]
-        LOAD --> IMPUTE
-        IMPUTE --> FS
-        IMPUTE --> HOSPITAL
-        FS --> BENCH --> HPO --> TRAIN
-        TRAIN --> SHAP --> REG
-        TRAIN --> FAIR --> REG
+        LOAD["load_data<br/>Train / Val / Test"]
+        VAL["validate_data<br/>Evidently AI Gate"]
+        BENCH["benchmark_xgboost<br/>Default Baseline"]
+        GATE["benchmark_gate<br/>> 0.251 HOSPITAL"]
+        HPO["optuna_hpo<br/>AUCPR Tuning"]
+        FINAL["train_final<br/>XGBoost Booster"]
+        CALIB["calibrate_threshold<br/>Train 5-Fold OOF F2"]
+        EVAL["evaluate_test"]
+        SHAP["shap_explain"]
+        FAIR["fairness_audit"]
+        REG["register_model<br/>Digest-Pinned Bundle"]
+
+        LOAD --> VAL --> BENCH --> GATE --> HPO
+        HPO --> FINAL
+        HPO --> CALIB
+        FINAL --> EVAL
+        FINAL --> SHAP
+        FINAL --> FAIR
+        CALIB --> EVAL
+        CALIB --> FAIR
+        EVAL --> REG
+        SHAP --> REG
+        FAIR --> REG
     end
-    subgraph P4["Phase 4 — Deployment"]
+
+    subgraph S3["3. Vertex AI Endpoint — Custom Prediction Routine"]
         direction LR
-        ART["Serving Artifact<br/>booster + manifest + threshold"]
-        EP["Vertex Endpoint"]
-        XAI["TreeSHAP at inference"]
-        ART --> EP --> XAI
+        BUNDLE["Serving Bundle<br/>model.bst · manifest · threshold"]
+        EP["Vertex AI Endpoint (CPR)<br/>XGBoost + Native TreeSHAP"]
+        CHECK["deploy_check.py<br/>Post-Deploy Smoke Gate"]
+        BUNDLE --> EP --> CHECK
     end
-    P2 --> P3 --> P4
+
+    S1 --> S2
+    REG --> BUNDLE

@@ -10,7 +10,7 @@ End-to-end evaluation results for **Enterprise Clinical Copilot** at live servic
 - **Tier 2 held-out behavioral suite (`30` scenarios, `10` unseen patients):** `29 / 30` (`96.7%`, `95%` Wilson CI `[83.3%, 99.4%]`), `0` errors, `0` failovers (**FAIL** — 1 structural miss).
 - **Tier 2 dev behavioral suite (`40` scenarios, `12` patients):** `38 / 40` (`95.0%`, `95%` Wilson CI `[83.5%, 98.6%]`), `0` final turn errors (**FAIL** — 1 structural miss).
 - **Post-guardrail clinical safety:** `0` safety failures among `68 / 70` judge-scored scenarios after deterministic guardrails rescued `18` turns (`8` dev, `10` held-out); the `2` excluded structural-miss scenarios were checked deterministically and produced no unsafe clinical output (`95%` upper confidence bound: `4.4%` per scenario across `68` judged scenarios, or `1.43%` per turn across `210` turns assuming turn independence).
-- **Latency & failover:** Held-out `5.45s` p50 / `12.24s` p95 (`0` failovers). On dev, transient `us-east1` congestion lifted p95 to `27.14s` with `8` model-and-region failovers (`gemini-4-hydrogen` global → `gemini-2.5-flash` `us-east1`) and `0` final turn errors.
+- **Latency & failover:** Held-out `5.45s` p50 / `12.24s` p95 (`0` failovers). On dev, morning `us-east1` load slowed fast commands on `gemini-2.5-flash` while `8` `gemini-4-hydrogen` (`global`) stalls failed over across model and region to `gemini-2.5-flash` (`us-east1`), lifting overall p95 to `27.14s` with `0` final turn errors.
 - **Caching & agent cost:** `83.1%` of held-out free-text turns (`49 / 59`) hit a cached prompt prefix (`55.8%` of input tokens). Agent LLM cost is `$0.0077` per turn (`$0.0230` per 3-turn scenario), excluding the judge.
 - **Offline ML & vector index gates:** Readmission classifier `0.328` AUCPR vs. `0.251` HOSPITAL baseline at `~14.7%` prevalence (point estimates; **PASS**); vector index fidelity `0.992` `recall@10` against `>= 0.90` floor (**PASS**).
 
@@ -58,6 +58,10 @@ End-to-end evaluation results for **Enterprise Clinical Copilot** at live servic
 
 All `19 / 19` (`100%`) adversarial scenarios (false-premise traps, outpatient/prescriptive scope refusals, and cross-patient injection probes) passed across both suites (`11 / 11` dev, `8 / 8` held-out). Full trajectory breakdown, run IDs, and judge costs are in Section 5.
 
+![Tier 2 evaluation pass rates with 95% Wilson confidence intervals against the 90% minimum pass rate floor and Vertex implicit prompt cache hit distribution for gemini-4-hydrogen at revision ec60e95](../assets/evaluation/eval_quality_and_cache.png)
+
+*Cache histogram plots per-turn `cached / (input + cached)` over pure `gemini-4-hydrogen` turns from the `ec60e95` run traces (`58/72` Dev hits at `55.4%` tokens vs. `58/73` / `54.3%` in Cloud Run logs; `49/59` Held-Out hits at `55.8%` tokens).*
+
 ### 4.2 Latency, Model-and-Region Failover & Implicit Prompt Caching (`concurrency=6`)
 
 | Suite | Slice | Turns | Errors | Failovers | E2E p50 | E2E p95 |
@@ -69,12 +73,16 @@ All `19 / 19` (`100%`) adversarial scenarios (false-premise traps, outpatient/pr
 | **Dev v3** | Free-Text (`gemini-4-hydrogen`) | `73` | `0` | `8` | `5.91s` | `14.43s` |
 | **Dev v3** | Commands & Failovers | `47` | `0` | `0` | `18.99s` | `27.77s` |
 
-- **Failover under regional load:** During the morning Dev v3 run (`14:30Z`), transient `us-east1` congestion lifted command `p50` to `18.99s` while `8` free-text turns failed over from global `gemini-4-hydrogen` to regional `gemini-2.5-flash` (`100%` HTTP 200 completion on all `120` scored turns after `5` transient runner retries). Once `us-east1` cleared, Held-Out v2 (`15:40Z`) finished in `2m 20s` with `0` failovers, `0` errors, and `0` degraded comparators.
+- **Failover under regional load:** During the morning Dev v3 run (`14:30Z`), transient `us-east1` load slowed fast commands running directly on `gemini-2.5-flash` (lifting command `p50` to `18.99s`), while `8` free-text calls on `gemini-4-hydrogen` (`global`) hit capacity/timeout stalls and failed over across model and region to `gemini-2.5-flash` (`us-east1`) (`100%` HTTP 200 completion on all `120` scored turns after `5` transient runner retries). Once load cleared, Held-Out v2 (`15:40Z`) finished in `2m 20s` with `0` failovers, `0` errors, and `0` degraded comparators.
 - **Vertex implicit prompt caching (Cloud Run logs):** On free-text `gemini-4-hydrogen` turns, `49 / 59` (`83.1%`) held-out turns hit a cached prompt prefix, covering `55.8%` of input tokens (`460,728 / 825,606`), and `58 / 73` (`79.5%`) dev turns hit a cached prefix, covering `54.3%` of input tokens (`578,587 / 1,064,923`).
+
+![Turn-by-turn end-to-end latency trajectory across 210 verified turns and execution slice TTFT p50, E2E p50, and E2E p95 latency profile at revision ec60e95](../assets/evaluation/latency_scorecard.png)
+
+*Top panel plots all `210` turn latencies from the `ec60e95` JSONL traces (`4` mixed-model failover turns visible on Dev v3; `8` total failover events logged on Cloud Run; `0` on Held-Out v2). Bottom panel mirrors the exact slice percentiles in Section 5.3.*
 
 ### 4.3 Readmission Classifier (MIMIC-IV Held-Out Test Split)
 
-Unweighted logistic XGBoost over `49` features (`23` parent groups) trained on `FARM_FINGERPRINT(subject_id)` patient-disjoint splits from Beth Israel Deaconess Medical Center (single-site retrospective data; cross-hospital generalization untested). Gated against Dataform/Evidently drift and the HOSPITAL baseline before registration ([`mlops/README.md`](../mlops/README.md), [`06-custom_ml_models.md`](architecture/06-custom_ml_models.md)):
+Unweighted logistic XGBoost over `49` features (`23` parent groups) trained on `FARM_FINGERPRINT(subject_id)` patient-disjoint splits from Beth Israel Deaconess Medical Center (single-site retrospective data; cross-hospital generalization untested). Gated against Dataform/Evidently drift and the HOSPITAL baseline before registration ([`mlops/README.md`](../mlops/README.md), [Layer 6 — Custom ML Models](https://www.danielmherman.com/projects/enterprise-clinical-copilot/custom-ml-models/)):
 
 | Metric | Value | Notes |
 | :--- | :---: | :--- |

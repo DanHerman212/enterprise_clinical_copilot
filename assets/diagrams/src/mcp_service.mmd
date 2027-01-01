@@ -1,19 +1,58 @@
 flowchart LR
-  caller["Agent service"] --> server["server.py"]
+  caller["Agent Orchestrator<br/>services/agent · OIDC / HTTP or stdio"] --> server
 
-  server --> predict["tools/prediction.py"]
-  server --> retrieve["tools/retrieval.py"]
-  server --> lit["tools/literature.py"]
+  subgraph online["Online Serving (Cloud Run · Zero Pipeline Imports)"]
+    direction LR
+    server["server.py<br/>FastMCP Server & Auth Guard"]
 
-  predict --> endpoint["dependencies/model_endpoint.py"]
-  endpoint --> vertex["Vertex AI"]
-  predict --> features["dependencies/features/"]
-  features --> bigquery["BigQuery"]
-  retrieve --> bigquery
-  retrieve --> vertex
-  lit --> pubmed["PubMed"]
+    subgraph cfg["Config & Contracts"]
+      config["config.py"]
+      runtime["runtime.py"]
+      contracts["contracts.py"]
+    end
 
-  runtime["runtime.py"] -.-> server
-  config["config.py"] -.-> server
-  contracts["contracts.py"] -.-> server
-  build["pipelines/"] -.-> retrieve
+    subgraph tools["tools/ — 7 Registered Tools"]
+      pred["prediction.py"]
+      ret["retrieval.py"]
+      labs["labs.py"]
+      prof["admission_profile.py"]
+      lit["literature.py"]
+      val["_validation.py"]
+    end
+
+    subgraph deps["dependencies/ — Data & Model Access"]
+      feat["features/*"]
+      synlabs["labs/synthetic.py"]
+      ep["model_endpoint.py"]
+    end
+
+    subgraph retpkg["retrieval/ — Sections & Index Config"]
+      sections["sections.py · chunking.py"]
+      rconf["index_config.py · concepts.py"]
+      reval["embed.py · gate.py · eval_report.py"]
+    end
+
+    server --> tools
+    tools --> deps
+    tools --> retpkg
+    server -.-> cfg
+    tools -.-> cfg
+  end
+
+  subgraph offline["Offline Build Path — Never Imported by Serving"]
+    pipes["pipelines/<br/>rag_ingest_pipeline.py · recall_k.py · components/*"]
+  end
+
+  pubmed["PubMed E-utilities<br/>De-Identified Literature (httpx)"]
+  vertex["Vertex AI<br/>Readmission Endpoint & Vector Search"]
+  bq["BigQuery<br/>Admission Features & Discharge Notes"]
+
+  lit --> pubmed
+  ep --> vertex
+  ret --> vertex
+  feat --> bq
+  ret --> bq
+
+  pipes -.-> retpkg
+  pipes -->|"Builds & Gates Vector Index"| vertex
+  pipes --> bq

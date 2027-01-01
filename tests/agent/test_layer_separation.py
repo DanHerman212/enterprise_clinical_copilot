@@ -1002,6 +1002,18 @@ def test_the_mcp_subpackages_import_only_downwards():
     assert violations == [], "the mcp DAG is not one-way:\n" + "\n".join(violations)
 
 
+def test_mcp_readme_mentions_every_module():
+    """Every non-__init__.py module in services/mcp/ is documented in its README."""
+    readme_text = pathlib.Path(MCP_ROOT, "README.md").read_text(encoding="utf-8")
+    actual = sorted(
+        str(path.relative_to(MCP_ROOT)).replace("\\", "/")
+        for path in MCP_ROOT.rglob("*.py")
+        if "__pycache__" not in path.parts and path.name != "__init__.py"
+    )
+    missing = [mod for mod in actual if mod not in readme_text]
+    assert not missing, f"modules missing from services/mcp/README.md: {missing}"
+
+
 def test_the_platform_never_imports_the_retired_collector():
     """`evaluation/agent/` is legacy analysis; the live harness must not reach it.
 

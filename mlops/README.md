@@ -25,7 +25,7 @@ Predict at discharge whether an inpatient stay results in a 30-day unplanned rea
 | Decision threshold | 0.11 | Selected via 5-fold patient-grouped out-of-fold CV on train ($F_\beta$, $\beta = 2$) |
 | Features | 49 | Across 23 parent groups |
 
-See [`docs/EVALUATION.md`](../docs/EVALUATION.md) §4.3 for consolidated metrics and limitations, and [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md) for architecture notes.
+See [`docs/EVALUATION.md`](../docs/EVALUATION.md) §4.3 for consolidated metrics and limitations, and [Layer 6 — Custom ML Models](https://www.danielmherman.com/projects/enterprise-clinical-copilot/custom-ml-models/) for architecture notes.
 
 ## Invariants (Each Enforced by Tests)
 

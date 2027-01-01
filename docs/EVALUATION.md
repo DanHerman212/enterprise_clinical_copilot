@@ -82,7 +82,7 @@ All `19 / 19` (`100%`) adversarial scenarios (false-premise traps, outpatient/pr
 
 ### 4.3 Readmission Classifier (MIMIC-IV Held-Out Test Split)
 
-Unweighted logistic XGBoost over `49` features (`23` parent groups) trained on `FARM_FINGERPRINT(subject_id)` patient-disjoint splits from Beth Israel Deaconess Medical Center (single-site retrospective data; cross-hospital generalization untested). Gated against Dataform/Evidently drift and the HOSPITAL baseline before registration ([`mlops/README.md`](../mlops/README.md), [`06-custom_ml_models.md`](architecture/06-custom_ml_models.md)):
+Unweighted logistic XGBoost over `49` features (`23` parent groups) trained on `FARM_FINGERPRINT(subject_id)` patient-disjoint splits from Beth Israel Deaconess Medical Center (single-site retrospective data; cross-hospital generalization untested). Gated against Dataform/Evidently drift and the HOSPITAL baseline before registration ([`mlops/README.md`](../mlops/README.md), [Layer 6 — Custom ML Models](https://www.danielmherman.com/projects/enterprise-clinical-copilot/custom-ml-models/)):
 
 | Metric | Value | Notes |
 | :--- | :---: | :--- |

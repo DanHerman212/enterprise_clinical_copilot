@@ -9,7 +9,9 @@ This layered separation enforces a strict division of responsibilities: user int
 
 ## 2. System Topology Diagram
 
-![12-Layer Reference Architecture](../../assets/diagrams/arch_00_reference.png)
+![System architecture diagram showing Cloud Armor, Django BFF, Agent Orchestrator, MCP Tool Server, BigQuery, Vertex AI, PubMed, and offline Dataform/MLOps pipelines](../../assets/diagrams/system_topology.png)
+
+*Interactive 12-layer deep-dive explorer: [danielmherman.com/projects/enterprise-clinical-copilot](https://www.danielmherman.com/projects/enterprise-clinical-copilot/).*
 
 ---
 

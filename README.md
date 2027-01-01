@@ -1,84 +1,86 @@
 # Enterprise Clinical Copilot (Backend)
 
-Enterprise Clinical Copilot (ECC) is a full-stack clinical decision-support system built on Google Cloud to help clinicians evaluate 30-day unplanned hospital readmission risk at discharge. This repository houses the backend AI services: the stateless LangGraph/Gemini agent orchestrator, the Model Context Protocol (MCP) tool server, the custom ML readmission training and serving pipelines, and the automated evaluation harness.
+[![Offline CI Gate](https://github.com/DanHerman212/enterprise_clinical_copilot/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DanHerman212/enterprise_clinical_copilot/actions/workflows/ci.yml)
 
-The live clinician console is hosted at **[danielmherman.com](https://www.danielmherman.com)**; the frontend workspace, Django Backend-for-Frontend (BFF), and Edge/Terraform perimeter live in the companion repository: [DanHerman212/danielmherman](https://github.com/DanHerman212/danielmherman).
+A clinician selects a discharged hospital patient and asks about 30-day readmission risk, chart history, labs, or medications. The copilot retrieves chart evidence, estimates readmission risk with a custom ML model, and streams an answer with citations to chart evidence, checked by deterministic guardrails before it is finalized.
 
-## System Topology
+[![Clinician selecting a patient in Enterprise Clinical Copilot, streaming a cited chart summary, inspecting 30-day readmission risk drivers, and asking a follow-up lab question](assets/demo_preview.gif)](https://www.danielmherman.com)
 
-![Enterprise Clinical Copilot — System Topology](assets/diagrams/system_topology.png)
+> **Not for clinical use.** This is a solo engineering project, not a medical device.
+> The 30-day readmission model was trained and evaluated offline on credentialed MIMIC-IV data; the public demo serves no MIMIC-IV records and runs on public MTSamples discharge notes paired with synthetic patient records.
 
-- **Online Serving:** Inbound requests traverse Edge/WAF (`danielmherman`) for TLS/perimeter enforcement and Django BFF for authentication, cohort authorization, quotas, and session state before reaching `services/agent` over IAM/OIDC.
-- **Evidence Boundary:** `services/agent` accesses patient features, discharge notes, risk predictions, and PubMed records exclusively through typed MCP tools in `services/mcp` with patient-level isolation and deterministic guardrails.
-- **Offline Planes:** Dataform SQL pipelines (`definitions/`) and Vertex AI MLOps workflows (`mlops/`) materialize read-only analytical tables, SHA-256 verified XGBoost/TreeSHAP serving bundles, and recall-gated Vector Search indexes.
+This repo holds the backend: a LangGraph/Gemini agent, a Model Context Protocol (MCP) clinical tool server, an XGBoost readmission pipeline, and an LLM-as-judge evaluation harness. Try the live app at **[danielmherman.com](https://www.danielmherman.com)**, or see the frontend and edge infrastructure in [DanHerman212/danielmherman](https://github.com/DanHerman212/danielmherman).
 
-## Verified Benchmarks at a Glance
+## How a Request Flows
 
-| Plane / Gate | Verified Result | Source |
-| :--- | :--- | :--- |
-| **Tier 1 Deterministic Cohort Sweep** | `87 / 87` (`100%`) served admissions verified offline in Python | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
-| **Tier 2 Behavioral Suites** (`rev: ec60e95`) | `67 / 70` (`95.7%` across `40` Dev + `30` Blind Holdout scenarios), `0 / 210` clinical safety failures | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
-| **Serving Latency & Prompt Caching** | Holdout E2E `p50 5.45s` (`p95 12.24s`) · `79.5%–83.1%` free-text implicit cache hit rate | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
-| **Readmission Classifier** (MIMIC-IV test) | `AUCPR 0.328` vs. HOSPITAL baseline `0.251` · `AUROC 0.736` · `Brier 0.112` | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
-| **RAG Vector Search** (`TREE_AH`) | `recall@10 = 0.992` (`>= 0.90` floor) · `0.000` empty-result rate | [`docs/EVALUATION.md`](docs/EVALUATION.md) |
+![System architecture diagram showing requests flowing from Cloud Armor and the Django BFF through the LangGraph, Gemini, and guardrails Agent Orchestrator and MCP Tool Server to BigQuery, Vertex AI, and PubMed, with offline Dataform ELT and MLOps pipelines feeding BigQuery and Vertex AI](assets/diagrams/system_topology.png)
+
+1. **Ingress and auth ([`danielmherman`](https://github.com/DanHerman212/danielmherman)):** Requests pass through Cloud Armor, a load balancer, and a Django backend-for-frontend (BFF) that handles login, usage quotas, and conversation history before calling `services/agent` over IAM/OIDC.
+2. **Routing (`services/agent`):** `/ehr`, `/labs`, and `/meds` run fixed tool paths formatted with `gemini-2.5-flash`. `/pubmed` runs a fixed literature path formatted with `gemini-4-hydrogen`, and open-ended clinical questions run a bounded LangGraph loop on `gemini-4-hydrogen`.
+3. **Evidence and guardrails (`services/mcp`, `services/agent/postprocess`):** Every patient-chart lookup is pinned to one hospital admission (`hadm_id`) and reads BigQuery, Vertex AI Vector Search, or the XGBoost readmission endpoint; literature queries read PubMed. Deterministic guardrails then verify risk scores, lab values, medications and dosing, discharge dispositions, patient ages, and inline citations against the retrieved evidence before finalizing the answer.
+4. **Offline pipelines (`definitions/`, `mlops/`):** Dataform SQL pipelines build patient-disjoint feature tables in BigQuery, and Vertex AI pipelines train, gate, and deploy the readmission model and vector search index separately from request serving.
+
+## Verified Results
+
+- **Agent behavior (held-out):** `29 / 30` scenarios (`96.7%`) passed across `10` unseen patients (re-run after fixes; `27 / 30` on the first run, before fixes), and `67 / 70` across both suites. `0` clinical safety failures among `68 / 70` judge-scored scenarios after guardrails rescued `18` turns (`8` dev, `10` held-out); the `2` excluded structural-miss scenarios passed deterministic safety checks (`95%` upper confidence bound: `4.4%` per scenario, or `1.43%` per turn assuming independence).
+- **Latency and cost:** `5.45s` median and `12.24s` p95 end-to-end on the held-out run (`0` errors, `0` failovers). During a transient `us-east1` capacity event on the dev run, p95 rose to `27.14s` with `8` failovers and `0` final turn errors. Agent LLM cost is `$0.0077` per turn (`$0.023` per 3-turn scenario), excluding the judge.
+- **Prompt caching:** `83.1%` of held-out free-text turns (`49 / 59`) hit a cached prompt prefix, covering `55.8%` of input tokens (`79.5%` of turns / `54.3%` of input tokens on dev).
+- **Readmission classifier (MIMIC-IV test split):** `0.328` AUCPR vs. `0.251` for the HOSPITAL clinical baseline at `~14.7%` positive prevalence (`0.736` AUROC, `0.112` Brier score).
+- **Vector index fidelity:** `0.992` `recall@10` (`>= 0.90` promotion floor; `0.000` empty-result rate), measuring approximate-vs-exact nearest-neighbor agreement over the `555,770`-vector corpus. This checks index fidelity only; retrieval relevance against human-labeled queries is not separately measured.
+
+> **Strict release gate:** Both Tier 2 suites report `FAIL` because the gate requires zero structural misses and each suite had one (a Vertex safety block on dev; a test expectation on holdout that required a PubMed ID when PubMed returned zero articles, left unchanged so holdout runs stay comparable). Full scorecard, confidence intervals, and the `87 / 87` zero-LLM cohort check: [`docs/EVALUATION.md`](docs/EVALUATION.md).
 
 ## Where to Look First
 
 | File | What It Demonstrates |
 | :--- | :--- |
-| [`services/agent/engine/graph.py`](services/agent/engine/graph.py) | Bounded LangGraph ReAct orchestration, tool budgets, retries, and streaming |
-| [`services/agent/postprocess/guardrail.py`](services/agent/postprocess/guardrail.py) | Deterministic factual guardrails and clinical safety gates |
-| [`services/mcp/server.py`](services/mcp/server.py) | Typed FastMCP evidence boundary and patient-isolated clinical tools |
-| [`mlops/serving/cpr/predictor.py`](mlops/serving/cpr/predictor.py) | SHA-256 verified XGBoost + TreeSHAP custom prediction routine |
+| [`services/mcp/server.py`](services/mcp/server.py) | Typed FastMCP evidence boundary and `hadm_id`-isolated clinical tools |
+| [`services/agent/postprocess/guardrail.py`](services/agent/postprocess/guardrail.py) | Deterministic factual guardrails and safety gates |
+| [`services/agent/engine/graph.py`](services/agent/engine/graph.py) | Bounded LangGraph loop, tool budgets, retries, and streaming |
+| [`evaluation/platform/evaluators.py`](evaluation/platform/evaluators.py) | Deterministic pre-judge assertions, rubric judge composite scoring, and release gate (`gate_verdict`) |
+| [`mlops/serving/cpr/predictor.py`](mlops/serving/cpr/predictor.py) | SHA-256 verified XGBoost + TreeSHAP custom prediction routine (CPR) |
 | [`definitions/assertions/split_is_disjoint.sqlx`](definitions/assertions/split_is_disjoint.sqlx) | Patient-disjoint train/val/test assertion in BigQuery Dataform |
 
-## 60-Second Local Quickstart (Zero Cloud Credentials)
+```text
+enterprise_clinical_copilot/
+├── services/      # Stateless LangGraph/Gemini agent (agent/) and FastMCP tool server (mcp/)
+├── evaluation/    # Stratified 70-scenario eval suites, v9 rubric, and LLM-as-judge harness
+├── mlops/         # XGBoost readmission training pipeline, gates, and CPR serving container
+├── definitions/   # BigQuery Dataform SQLX cohort, patient-disjoint split, and feature marts
+└── docs/          # Evaluation scorecard and architecture specifications (00–15)
+```
 
-Requires Python 3.12 and `make`. No GCP credentials, live endpoints, or `.env` configuration are required for local verification.
+## Local Verification (Zero Cloud Credentials)
+
+Requires Python 3.12 and `make`. No GCP credentials, live endpoints, or `.env` configuration are needed:
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r services/agent/requirements.txt -r services/mcp/requirements.txt \
-  pytest==9.1.1 ruff==0.17.6 bandit==1.9.4 jsonschema==4.26.0 kfp==2.16.1 numpy==1.26.4 openai==3.0.0
+make setup
 make check
 ```
 
-*(Exact pinned CI package versions are declared in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).)*
+`make setup` installs SHA-256 hash-locked dependencies from `requirements-ci.lock` into `.venv` (generated from `services/agent/requirements.txt`, `services/mcp/requirements.txt`, and `requirements-dev.txt`, and shared with [`.github/workflows/ci.yml`](.github/workflows/ci.yml); includes `openai` for the OpenAI-compatible cross-vendor judge client in `evaluation/platform/judge_call.py`). `make check` runs Ruff lint/complexity, Bandit SAST, layer-boundary checks, and 3,000+ offline tests.
 
-| Target | What It Runs |
-| :--- | :--- |
-| `make lint` | Ruff lint & complexity (`C901 <= 15`) + Bandit SAST (`-ll --skip B104,B608`) on `services/` and `shared/`. |
-| `make boundaries` | CI-enforced architecture layer-separation tests (`tests/agent/test_layer_separation.py`). |
-| `make test` | Full offline `pytest` suite (`-m "not live"`), excluding the live-ADC stdio test. |
-| `make check` | Runs `lint`, `boundaries`, and `test` sequentially (mirrors [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). |
+## Design Decisions
 
-## Architecture & Deep-Dive Documentation
+- **Typed MCP evidence boundary (`services/mcp/server.py`):** Chose a typed MCP server validating and pinning every chart tool to one `hadm_id` over direct database tools, because prompt instructions alone cannot guarantee cross-patient isolation or consistent output schemas.
+- **Deterministic post-processing guardrails (`services/agent/postprocess/guardrail.py`):** Chose code checks over prompt-only safety to verify risk scores, labs, medications, dispositions, ages, and citations. The checks corrected `18` of `210` eval turns (`~9%`), backing the `0` post-guardrail safety failures above.
+- **Fixed command paths plus a bounded loop (`services/agent/engine/deterministic.py`):** Chose fixed `gemini-2.5-flash` paths for `/ehr`, `/labs`, and `/meds` over a reasoning loop on every turn, keeping known lookups deterministic and testable (`4.38s` vs. `5.73s` held-out median), while capping free-text `gemini-4-hydrogen` turns at `5` tool calls (`2` per tool).
 
-- **Evaluation:**
-  - Evaluation Benchmark Scorecard: [`docs/EVALUATION.md`](docs/EVALUATION.md)
-  - Evaluation Rubric (Full v9 Judge Spec): [`evaluation/rubric.md`](evaluation/rubric.md)
-  - Evaluation Rubric Changelog (`v3`–`v9`): [`evaluation/RUBRIC_CHANGELOG.md`](evaluation/RUBRIC_CHANGELOG.md)
-- **Architecture Index:** [`docs/architecture/README.md`](docs/architecture/README.md) — index of the 12-layer reference architecture (`00`–`12`) and the three **CI-enforced module-boundary charters** verified by `make boundaries`:
-  - [`13-agent_module_boundaries.md`](docs/architecture/13-agent_module_boundaries.md) (`services/agent/`)
-  - [`14-mcp_service_architecture.md`](docs/architecture/14-mcp_service_architecture.md) (`services/mcp/`)
-  - [`15-evaluation_harness_architecture.md`](docs/architecture/15-evaluation_harness_architecture.md) (`evaluation/`)
-- **Service & Pipeline Guides:**
-  - Agent Service: [`services/agent/README.md`](services/agent/README.md)
-  - MCP Tool Server & RAG Pipelines: [`services/mcp/README.md`](services/mcp/README.md)
-  - MLOps Training & Serving: [`mlops/README.md`](mlops/README.md)
-  - Dataform ELT Pipeline: [`definitions/README.md`](definitions/README.md)
+## Known Limits and Next Steps
 
-## Repository Map
+- **Demo data and single-site training:** Both the live app and agent evaluations run on public MTSamples notes paired with synthetic patient records; risk scores on synthetic patients demonstrate the pipeline only and are not clinically meaningful. The classifier was trained and tested on retrospective MIMIC-IV data from one hospital system (Beth Israel Deaconess Medical Center), so cross-site generalization and prospective clinical validity are untested.
+- **Small evaluation sample:** `30` held-out scenarios yield a wide `95%` Wilson confidence interval (`83.3%–99.4%` at `29 / 30`).
+- **Provider safety-filter false positives:** Vertex AI's model-level `SAFETY` filter withheld a legitimate free-text allergy query on dev (causing its structural miss). When triggered, the app returns a clear fallback notice and still surfaces the retrieved records directly (`services/agent/postprocess/answer.py`).
+- **Retrieval relevance unmeasured:** Vector index evaluation verifies approximate-vs-exact search fidelity (`recall@10`), not human-labeled clinical passage relevance.
+- **LLM judge calibration:** Cross-vendor grading (`meta/muse-spark-1.3`) reports near-ceiling rubric means across all six dimensions (`2.82–2.99 / 3.00`) and was informally spot-checked by the author during rubric updates (`v3`–`v9`), without a formal inter-rater audit. Because near-ceiling rubric scores discriminate weakly, pre-judge structural checks and deterministic guardrails carry the main weight for agent answers, and `Responsiveness` (`2.82 / 3.00`, `10` scenarios scoring `2`) is the weakest dimension.
+- **Scope non-goals:** Read-only assistant only; intentionally excludes EHR/FHIR write-back, prescriptive treatment orders, and live PHI ingestion.
+- **Next steps:** Run a blind human spot-check on a stratified sample of judged traces to measure human-judge agreement, and test targeted handling for false-positive medical safety blocks.
 
-| Path | Responsibility |
-| :--- | :--- |
-| `services/agent/` | Stateless LangGraph + Gemini orchestrator, routing, guardrails, citations, A2UI presentation, and telemetry. |
-| `services/mcp/` | FastMCP clinical tool server (`predict_readmission`, `rag_search`, lab/med tools, PubMed) and KFP RAG ingest pipelines. |
-| `shared/` | Cross-service contracts, A2UI schemas, structured error taxonomy, and shared configuration helpers. |
-| `evaluation/` | Stratified dev/holdout evaluation suites, frozen rubric, trace capture, and independent LLM-as-a-Judge harness. |
-| `mlops/` | XGBoost readmission model training, feature encoding contract, calibration/evaluation, and custom prediction routine (CPR) serving. |
-| `definitions/` | Dataform SQLX ELT pipeline building cohorts, splits, features, and serving marts in BigQuery. |
-| `infra/` | Infrastructure manifests for the self-hosted observability stack (`infra/langfuse/`). |
-| `scripts/` | Active operational utilities for endpoint launch/teardown, RAG recall-gated deploys, Cloud Run scaling, retention, and fixture sync. |
-| `tests/` | Domain-organized offline unit, contract, guardrail, boundary, and evaluation harness test suites. |
-| `docs/architecture/` | 12-layer reference architecture specification (`00`–`12`) and CI-enforced module-boundary charters (`13`–`15`). |
+## Documentation
+
+- **Evaluation Scorecard:** [`docs/EVALUATION.md`](docs/EVALUATION.md) — benchmarks, failure breakdown, confidence intervals, and the `87 / 87` zero-LLM cohort check.
+- **Architecture & Full Repository Map:** [`docs/architecture/README.md`](docs/architecture/README.md) — system overview (`00`), 12 architecture layers (`01`–`12`), 3 CI-enforced module-boundary charters (`13`–`15`), and full directory map.
+- **Judge Rubric (`v9`):** [`evaluation/rubric.md`](evaluation/rubric.md) — frozen 6-dimension grading rubric for the cross-vendor LLM judge.
+- **Readmission ML Pipeline:** [`mlops/README.md`](mlops/README.md) — Dataform feature lineage, XGBoost training gates, and TreeSHAP serving contract.

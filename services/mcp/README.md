@@ -4,16 +4,14 @@ The diagram represents the tool calls and boundaries for 4 tools:
 1. Calling a risk model
 2. Deterministic EHR notes retrieval
 3. RAG EHR notes retrieval
-4. Integration with Pubmed for retrieval of medical literature<br>
-<br>
+4. Integration with PubMed for retrieval of medical literature
 
-- Risk model was developed in house using [MLOPs](../../mlops/README.md) pipeline on `Gemini Enterprise` (formerly Vertex AI)  
-- Data ingestion, chunking, embeddings, automated through pipelines on `Gemini Enterprise`<br>
-- Vector db, vector index and index endpoints are built and deployed using on `Gemini Enterprise`<br>
-- Integration with Pubmed is initated through `langchain-community` library<br>
-- ML Training dataset and rag corpus used for Vector Search was developed using `mimic-iv` dataset<br>
-- Public consumption of the dataset is prohibited, so a demo dataset from `MTSamples` was used with real EHR clinical discharge notes<br>
-- Structured data for the demo cohort is synthetic
+- Risk model was developed using the [MLOps](../../mlops/README.md) pipeline on Vertex AI.
+- Data ingestion, chunking, and embeddings are automated through pipelines on Vertex AI.
+- Vector index and index endpoints are built and deployed on Vertex AI.
+- Integration with PubMed uses the `langchain-community` library.
+- The readmission model and original vector index were trained and evaluated offline on credentialed MIMIC-IV data.
+- Because MIMIC-IV cannot be redistributed publicly, the live demo serves no MIMIC-IV records and runs on public MTSamples discharge notes paired with synthetic patient records.
 
 
 ![MCP Tool Server Boundaries](../../assets/diagrams/mcp_service.png)

@@ -286,11 +286,36 @@ def test_the_archive_path_the_collector_uses_is_ignored_by_git():
 
     repo = Path(__file__).resolve().parents[2]
     path = "evaluation/agent/results/traces_http.jsonl"
-    result = subprocess.run(
-        ["git", "check-ignore", "-v", path], cwd=repo,
-        capture_output=True, text=True)
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "-v", path], cwd=repo,
+            capture_output=True, text=True)
+    except FileNotFoundError:
+        result = None
 
-    assert result.returncode == 0, (
-        f"{path} is not ignored; a collector run would leave clinical text "
-        f"untracked but committable")
-    assert "evaluation/agent/results/" in result.stdout
+    if result is not None and result.returncode == 0:
+        assert "evaluation/agent/results/" in result.stdout
+        return
+
+    stderr = (result.stderr or "").lower() if result is not None else "missing git"
+    git_unavailable = (
+        result is None
+        or "xcode-select" in stderr
+        or "not a git repository" in stderr
+        or "unable to read data link" in stderr
+    )
+    if not git_unavailable:
+        raise AssertionError(
+            f"{path} is not ignored; a collector run would leave clinical text "
+            f"untracked but committable")
+
+    # Fallback when git CLI is unavailable (e.g., ZIP download or sandboxed macOS).
+    lines = [
+        line.strip()
+        for line in (repo / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "evaluation/agent/results/*.jsonl" in lines, (
+        f"{path} is not covered by an active rule in .gitignore")
+    assert f"!{path}" not in lines, (
+        f"{path} is explicitly un-ignored in .gitignore")

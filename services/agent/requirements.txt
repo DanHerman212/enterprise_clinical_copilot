@@ -15,7 +15,7 @@ langgraph==1.2.11
 langchain==1.3.16
 langchain-core==1.6.0
 langchain-google-genai==4.3.5
-google-auth==2.50.0
+google-auth==2.56.3
 uvicorn[standard]==0.47.0
 langfuse==4.14.4
 

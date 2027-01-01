@@ -1,0 +1,11 @@
+# Development, linting, security, and evaluation test dependencies.
+# Shared between local `make setup` and `.github/workflows/ci.yml`.
+# Note: `openai` is used as an OpenAI-compatible client for the cross-vendor
+# LLM-as-a-Judge (`evaluation/platform/judge_call.py`), not for serving answers.
+pytest==9.1.1
+jsonschema==4.26.0
+kfp==2.16.1
+numpy==1.26.4
+openai==3.0.0
+ruff==0.17.6
+bandit==1.9.4

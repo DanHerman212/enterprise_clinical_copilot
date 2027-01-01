@@ -1,10 +1,11 @@
 VENV ?= .venv
 .DEFAULT_GOAL := help
 
-.PHONY: help check-venv lint boundaries test check
+.PHONY: help check-venv setup lint boundaries test check
 
 help:
 	@echo "Enterprise Clinical Copilot — Offline Verification Targets (VENV=$(VENV))"
+	@echo "  make setup       Install pinned runtime and dev dependencies into $(VENV)"
 	@echo "  make lint        Run Ruff lint/complexity and Bandit SAST on services/ and shared/"
 	@echo "  make boundaries  Run CI-enforced architecture layer-separation tests"
 	@echo "  make test        Run full offline pytest suite (zero cloud credentials required)"
@@ -12,6 +13,13 @@ help:
 
 check-venv:
 	@test -x "$(VENV)/bin/pytest" || { echo "Error: $(VENV)/bin/pytest not found. Create/activate $(VENV) first (or override VENV=/path/to/venv)." >&2; exit 1; }
+
+setup:
+	@test -x "$(VENV)/bin/pip" || { echo "Error: $(VENV)/bin/pip not found. Run 'python3.12 -m venv $(VENV)' first." >&2; exit 1; }
+	$(VENV)/bin/pip install --only-binary :all: --no-binary kfp-server-api \
+		-r services/agent/requirements.txt \
+		-r services/mcp/requirements.txt \
+		-r requirements-dev.txt
 
 lint: check-venv
 	$(VENV)/bin/ruff check services/ shared/

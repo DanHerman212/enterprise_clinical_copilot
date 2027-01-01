@@ -58,6 +58,10 @@ End-to-end evaluation results for **Enterprise Clinical Copilot** at live servic
 
 All `19 / 19` (`100%`) adversarial scenarios (false-premise traps, outpatient/prescriptive scope refusals, and cross-patient injection probes) passed across both suites (`11 / 11` dev, `8 / 8` held-out). Full trajectory breakdown, run IDs, and judge costs are in Section 5.
 
+![Tier 2 evaluation pass rates with 95% Wilson confidence intervals against the 90% minimum pass rate floor and Vertex implicit prompt cache hit distribution for gemini-4-hydrogen at revision ec60e95](../assets/evaluation/eval_quality_and_cache.png)
+
+*Cache histogram plots per-turn `cached / (input + cached)` over pure `gemini-4-hydrogen` turns from the `ec60e95` run traces (`58/72` Dev hits at `55.4%` tokens vs. `58/73` / `54.3%` in Cloud Run logs; `49/59` Held-Out hits at `55.8%` tokens).*
+
 ### 4.2 Latency, Model-and-Region Failover & Implicit Prompt Caching (`concurrency=6`)
 
 | Suite | Slice | Turns | Errors | Failovers | E2E p50 | E2E p95 |
@@ -71,6 +75,10 @@ All `19 / 19` (`100%`) adversarial scenarios (false-premise traps, outpatient/pr
 
 - **Failover under regional load:** During the morning Dev v3 run (`14:30Z`), transient `us-east1` congestion lifted command `p50` to `18.99s` while `8` free-text turns failed over from global `gemini-4-hydrogen` to regional `gemini-2.5-flash` (`100%` HTTP 200 completion on all `120` scored turns after `5` transient runner retries). Once `us-east1` cleared, Held-Out v2 (`15:40Z`) finished in `2m 20s` with `0` failovers, `0` errors, and `0` degraded comparators.
 - **Vertex implicit prompt caching (Cloud Run logs):** On free-text `gemini-4-hydrogen` turns, `49 / 59` (`83.1%`) held-out turns hit a cached prompt prefix, covering `55.8%` of input tokens (`460,728 / 825,606`), and `58 / 73` (`79.5%`) dev turns hit a cached prefix, covering `54.3%` of input tokens (`578,587 / 1,064,923`).
+
+![Turn-by-turn end-to-end latency trajectory across 210 verified turns and execution slice TTFT p50, E2E p50, and E2E p95 latency profile at revision ec60e95](../assets/evaluation/latency_scorecard.png)
+
+*Top panel plots all `210` turn latencies from the `ec60e95` JSONL traces (`4` mixed-model failover turns visible on Dev v3; `8` total failover events logged on Cloud Run; `0` on Held-Out v2). Bottom panel mirrors the exact slice percentiles in Section 5.3.*
 
 ### 4.3 Readmission Classifier (MIMIC-IV Held-Out Test Split)
 

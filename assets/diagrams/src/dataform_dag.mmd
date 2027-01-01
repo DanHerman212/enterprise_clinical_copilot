@@ -1,5 +1,5 @@
 flowchart LR
-    subgraph SRC["sources"]
+    subgraph SRC["sources/ (7 declarations)"]
         ADM["admissions"]
         PAT["patients"]
         LAB["labevents"]
@@ -8,29 +8,41 @@ flowchart LR
         RX["prescriptions"]
         ED["edstays"]
     end
-    subgraph STG["staging"]
-        COH["cohort"]
-        SPL["cohort_split"]
+
+    subgraph STG["staging/ (2)"]
+        COH["cohort.sqlx<br/>Inpatient Discharges, LOS >= 1d"]
+        SPL["cohort_split.sqlx<br/>FARM_FINGERPRINT(subject_id)"]
     end
-    subgraph FEA["features"]
+
+    subgraph FEA["features/ (9)"]
         F1["feat_demographics"]
         F2["feat_utilization"]
         F3["feat_codes"]
         F4["feat_medications"]
         F5["feat_labs"]
         F6["feat_oncology"]
-        FEAT["features"]
-        CLEAN["features_clean"]
+        F7["feat_target"]
+        FEAT["features.sqlx"]
+        CLEAN["features_clean.sqlx"]
+        F1 --> FEAT
+        F2 --> FEAT
+        F3 --> FEAT
+        F4 --> FEAT
+        F5 --> FEAT
+        F6 --> FEAT
+        F7 --> FEAT
+        FEAT --> CLEAN
     end
-    subgraph MAR["marts"]
-        AN["analytics_dataset"]
-        ENC["analytics_dataset_encoded"]
+
+    subgraph MAR["marts/ (2)"]
+        AN["analytics_dataset.sqlx<br/>Contract Mart + Inline Checks"]
+        ENC["analytics_dataset_encoded.sqlx<br/>One-Hot Training Table"]
+        AN --> ENC
     end
-    SRC --> STG --> FEA
-    F1 --> FEAT
-    F2 --> FEAT
-    F3 --> FEAT
-    F4 --> FEAT
-    F5 --> FEAT
-    F6 --> FEAT
-    FEAT --> CLEAN --> AN --> ENC
+
+    BASE["baselines/hospital_score.sqlx<br/>7-Variable HOSPITAL Baseline"]
+    ASSRT["assertions/split_is_disjoint.sqlx<br/>Blocking Check: 0 Leakage"]
+
+    SRC --> STG --> FEA --> MAR
+    COH --> BASE
+    AN -.->|"Asserts 0 leakage"| ASSRT

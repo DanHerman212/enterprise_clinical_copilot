@@ -1,54 +1,46 @@
 # MLOps — Readmission Risk
 
-The machine learning system: cohort construction, feature engineering, model training, and
-the served endpoint that returns a 30-day readmission risk with an explanation.
+Offline cohort construction, feature engineering, gated XGBoost training, and Vertex AI Custom Prediction Routine (CPR) serving for 30-day unplanned readmission risk with TreeSHAP attributions.
+
+- **Data boundary:** Trained and evaluated offline on single-site retrospective **MIMIC-IV** data from Beth Israel Deaconess Medical Center (cross-hospital generalization untested). The live demo serves **no MIMIC-IV records**; scores shown for synthetic patients validate pipeline wiring only.
 
 ## Architecture
 
-![MLOps Readmission Pipeline](../assets/diagrams/mlops_pipeline.png)
+![MLOps pipeline diagram showing Stage 1 Dataform ELT and patient-disjoint split in BigQuery, Stage 2 Vertex AI Pipelines (load_data, validate_data, benchmark_xgboost, benchmark_gate, optuna_hpo, train_final, calibrate_threshold, evaluate_test, shap_explain, fairness_audit, register_model), and Stage 3 Vertex AI CPR serving bundle and post-deploy smoke gate](../assets/diagrams/mlops_pipeline.png)
 
-Source of truth: [`assets/diagrams/src/mlops_pipeline.mmd`](../assets/diagrams/src/mlops_pipeline.mmd).
+*Editable Mermaid source: [`assets/diagrams/src/mlops_pipeline.mmd`](../assets/diagrams/src/mlops_pipeline.mmd).*
 
-## The prediction task
+## The Prediction Task
 
-Predict whether a patient discharged from Beth Israel Deaconess Medical Center will be
-readmitted within 30 days. The prediction is made **at discharge**, so every feature must
-be knowable at that moment — no post-discharge leakage. The cohort is heavily imbalanced
-(~14.7% positive), which is why **AUCPR** is the headline metric.
+Predict at discharge whether an inpatient stay results in a 30-day unplanned readmission. Every feature must be knowable at discharge (no post-discharge leakage). Because the cohort is imbalanced (`~14.7%` positive), **AUCPR** is the primary ranking metric.
 
-## Results
+## Results (MIMIC-IV Patient-Disjoint Test Split)
 
-| Metric | Value |
-|---|---|
-| Test AUCPR | **0.328** |
-| HOSPITAL baseline AUCPR | 0.251 |
-| Test AUROC | 0.736 |
-| Brier score | 0.112 |
-| Decision threshold | 0.11 (Fβ, β = 2) |
-| Features | 49 across 23 parent groups |
+| Metric | Value | Notes |
+| :--- | :---: | :--- |
+| Test AUCPR | **0.328** | Point estimate (no bootstrap CI); `~14.7%` positive prevalence |
+| HOSPITAL baseline AUCPR | 0.251 | Point estimate |
+| Test AUROC | 0.736 | Point estimate |
+| Brier score | 0.112 | Mean squared error of predicted probabilities |
+| Decision threshold | 0.11 | Selected via 5-fold patient-grouped out-of-fold CV on train ($F_\beta$, $\beta = 2$) |
+| Features | 49 | Across 23 parent groups |
 
-Full model architecture: [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md). Evaluation scorecard: [`docs/EVALUATION.md`](../docs/EVALUATION.md).
+See [`docs/EVALUATION.md`](../docs/EVALUATION.md) §4.3 for consolidated metrics and limitations, and [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md) for architecture notes.
+
+## Invariants (Each Enforced by Tests)
+
+- **Zero serving-to-training coupling:** `services/` never imports `mlops/` (`tests/agent/test_layer_separation.py::test_no_shipped_module_imports_the_training_package`).
+- **Bundle digest integrity:** Every file in the serving bundle is covered by its digest manifest (`mlops/training/tests/test_bundle_integrity.py`).
+- **Digest-pinned serving image:** The CPR container image is referenced by SHA-256 digest, not a mutable tag (`mlops/training/tests/test_image_identity.py`).
+- **Gate & registration lineage:** Promotion gates and registry entries record source data and code revision (`mlops/training/tests/test_gate_integrity.py`, `mlops/training/tests/test_registration_lineage.py`).
+- **Post-deploy smoke verification:** Deployment is incomplete until `deploy_check.py` verifies live responses match the promoted bundle (`mlops/training/tests/test_deploy_verification.py`).
 
 ## Approach
 
-**Data representation.** Dataform runs the ELT DAG (`sources → staging → features →
-analytics_dataset`) in BigQuery. The cohort is **inpatient-only**; the split uses
-`FARM_FINGERPRINT(subject_id)` for deterministic, patient-level assignment, guarded by a
-`split_is_disjoint` assertion. Evidently AI gates data quality and drift before training.
-
-**Feature selection.** Five methods vote over the candidate set, then XGBoost gain +
-grouped-CV RFE produce the final 49 features — deliberately broader than HOSPITAL's seven
-variables.
-
-**Training.** Imputation is fit on train only. A default-parameter XGBoost benchmark is
-gated on beating HOSPITAL before Optuna HPO (TPE sampler, median pruner) runs against
-AUCPR. Final training is followed by SHAP interpretability and a fairness audit before
-registration.
-
-**Serving.** The registered bundle is a native XGBoost booster (`model.bst`) plus a feature
-manifest (`manifest.json`) and the decision threshold (`threshold.json`). A Custom
-Prediction Routine computes **TreeSHAP** at inference and aggregates attributions to parent
-groups:
+- **Data representation:** Dataform runs the ELT DAG (`sources → staging → features → marts`) in BigQuery over inpatient discharges using deterministic patient-level splits (`FARM_FINGERPRINT(subject_id)`), guarded by `split_is_disjoint.sqlx` ([`definitions/README.md`](../definitions/README.md)). `validate_data` runs Evidently AI quality and drift gates before training.
+- **Training & gating:** `benchmark_xgboost` runs a default baseline gated against HOSPITAL (`benchmark_gate`) before `optuna_hpo` tunes against AUCPR. `train_final` fits the booster while `calibrate_threshold` selects the $F_2$ operating threshold via 5-fold patient-grouped out-of-fold CV on the training split.
+- **Audits & registration:** `register_model` waits on `evaluate_test`, `shap_explain`, and `fairness_audit` so no model is registered without evaluation and audit artifacts.
+- **Serving:** The registered bundle ships `model.bst`, `manifest.json`, and `threshold.json`. The CPR computes **TreeSHAP** attributions at inference aggregated to parent groups:
 
 ```json
 {
@@ -63,24 +55,24 @@ groups:
 }
 ```
 
-This response shape is what the [agent service](../services/agent/) consumes as its
-`predict_readmission` tool.
+This payload is consumed by [`services/mcp`](../services/mcp/README.md) (`predict_readmission`).
 
 ## Layout
 
 ```text
 mlops/
-├── data/          # Feature schema, encoding, and BigQuery helpers
-├── training/      # Vertex AI pipeline and training components
-├── evaluation/    # Baselines, validation, and feature selection
-├── serving/       # CPR explainer and deployment scripts
+├── data/          # Feature schema, encoding, thresholds, and BigQuery helpers
+├── training/      # Vertex AI / KFP pipeline, components, and unit tests
+├── evaluation/    # HOSPITAL baseline, validation, and feature selection
+├── serving/       # CPR explainer, digest-pinned deploy scripts, and smoke check
 └── notebooks/     # Exploration (gitignored)
 ```
 
-## Deeper reading
+## Run & Test
 
-| Document | Contents |
-|---|---|
-| [`06-custom_ml_models.md`](../docs/architecture/06-custom_ml_models.md) | Custom ML lifecycle, training gates & serving bundle |
-| [`docs/EVALUATION.md`](../docs/EVALUATION.md) | Consolidated evaluation & model benchmarks |
-| [`00-reference_architecture_for_agent_system.md`](../docs/architecture/00-reference_architecture_for_agent_system.md) | System boundary and 12-layer responsibilities |
+```bash
+.venv/bin/python -m pytest mlops/training/tests -q   # offline pipeline, gate, and integrity unit tests
+make check                                           # full offline CI suite (zero cloud credentials)
+```
+
+Consolidated scorecard: [`docs/EVALUATION.md`](../docs/EVALUATION.md). Dataform ELT semantic layer: [`definitions/README.md`](../definitions/README.md).

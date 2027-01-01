@@ -1,44 +1,85 @@
-# `services/agent` — the clinical copilot's reasoning service
+# `services/agent` — Clinical Copilot Reasoning Service
 
-The diagram is the request path, read left to right. The main line is the sequence a question
-passes through; the boxes grouped beneath it are the modules each step calls. The **record**
-sits off the path on purpose — one line is written for every run, including the ones that
-never reach an answer.
+The stateless orchestration service behind `POST /ask` and `POST /ask/stream`. It is organized as **four subpackages in the execution chain** (`ingress/`, `engine/`, `postprocess/`, `presentation/`), **coordinated by `turn.py`**, plus **two leaf packages** (`routing/`, `telemetry/`) that never import upward.
 
-The package is six subpackages in a single direction: `ingress` → `turn` → `engine` →
-`postprocess` → `presentation`, with `routing` and `telemetry` called from anywhere and
-calling back into nothing above them. `tests/agent/test_layer_separation.py` holds that
-import DAG acyclic; the arrows below are the DAG, not a drawing convention.
+Import direction and module ownership rules are specified in [`docs/architecture/13-agent_module_boundaries.md`](../../docs/architecture/13-agent_module_boundaries.md) and enforced offline by `tests/agent/test_layer_separation.py`.
 
-![Agent Orchestrator Architecture](../../assets/diagrams/agent_service.png)
+![services/agent architecture showing Django BFF entering ingress/, turn.py orchestrating engine/, postprocess/, and presentation/ to produce a guardrail-checked answer, with leaf packages routing/ and telemetry/ and downstreams Vertex AI Gemini, MCP Tool Server, and Langfuse](../../assets/diagrams/agent_service.png)
+
+*Diagram shows package roles and main boundaries (editable Mermaid source in [`assets/diagrams/src/agent_service.mmd`](../../assets/diagrams/src/agent_service.mmd)); full module inventory below.*
+
+## Invariants (Each Enforced by a Test)
+
+- **Acyclic import graph:** Upper packages only import downward and leaf packages never import upward (`test_subpackage_import_dag_is_acyclic`).
+- **Single citation owner:** Only `postprocess/citations.py` defines citation-marker regexes, and `presentation/` never transforms markers (`test_law1_only_citations_defines_a_marker_regex`, `test_law1_presentation_never_transforms_a_citation_marker`).
+- **Single settlement and fallback boundary:** `engine/` never calls `settle_answer` or selects user-facing fallback prose (`test_law2_the_engine_never_calls_settle_answer`, `test_law2_fallback_sentences_live_in_postprocess`).
+- **Single model gateway:** Only `engine/gateway.py` imports the Vertex AI provider SDK (`test_only_gateway_imports_vertex_provider_sdk`).
+- **Post-guardrail trace recording:** Root Langfuse trace output is written once in `turn.py` after guardrails run (`test_law5_the_trace_is_written_once_in_turn`).
 
 ## Modules
 
-| Path | What it is for |
-|---|---|
-| **`turn.py`** | One turn, from a parsed request to a validated payload: the deadline, the tool session, pre-flight hydration, the guardrails, the presentation, the execution record. Both routes call in here, so `/ask` and `/ask/stream` cannot differ in what they accept or when the checks run. |
-| **`ingress/`** | Everything that knows about a transport. |
-| `ingress/http.py` | The service surface: two routes, one answer and one stream, plus a health check. Owns IAM, status codes, SSE framing and keepalives, and nothing about the answer. |
-| `ingress/contracts.py` | The request and response contracts. Refuses anything outside the agreed shape, before a model runs and after. |
-| `ingress/run.py` | The developer entry point for asking a question by hand. Not part of the request path. |
-| **`engine/`** | The run itself: how a turn is asked for, what it may call, and how it ends. |
-| `engine/graph.py` | The graph: the model turns to choose a tool, the tool runs, the model turns again to narrate the result. |
-| `engine/deterministic.py` | The command path. A slash command names its tool; the model is not asked and has no tools bound, so a secondary search is impossible rather than forbidden. |
-| `engine/mcp_client.py` | The bridge to the tool server, presenting its tools to the model as ordinary tools. Holds the call budget, the once-per-turn set and the result rendering. |
-| `engine/prompts.py` | The system prompt, and with it the rules the model runs under. |
-| `engine/model.py` | How a turn ended — tokens, serving model, safety filters, and the reason an answer was cut short. |
-| **`routing/`** | What the user pressed or typed, turned into what the model is asked. |
-| `routing/routing.py` | The wording of the question: a chip or a typed sentence becomes the text the model receives, and a command becomes its tool and arguments. |
-| `routing/admission_context.py` | The admission's structured features, fetched once by the caller and stated to the model as verified ground truth, so a fact already in hand costs no tool call and needs no query. |
-| **`postprocess/`** | The deterministic checks after the model writes. The model proposes; this decides what may be served. |
-| `postprocess/guardrail.py` | The gate. An unsupported number is removed, an invented age redacted, a medication absent from the retrieved notes stripped. |
-| `postprocess/citations.py` | Citation reconciliation: the model's markers are renumbered against the passages actually retrieved and resolved to note sections. |
-| `postprocess/followups.py` | The follow-up chips, computed from the chart facts the turn already holds. Zero network calls: a chip is a control, so what it asks is a property of the record rather than of the model's imagination. |
-| **`presentation/`** | What the turn's evidence is drawn as, and the envelope it travels in. |
-| `presentation/a2ui.py` | The composer. Which calls were this turn's evidence, and what goes on the wire. |
-| `presentation/canvas.py` | The drawing: the estimate's band, the cohort table, the medication grid, the lab trajectories, and the ordering and unavailable-states that decide which a given turn gets. |
-| `presentation/domain.py` | The clinical vocabulary — feature labels, note sections, article fields — so the chart and the prose beside it cannot disagree. |
-| `presentation/__init__.py` | The envelope constants. They live here because the composer imports the canvas, so placing them in either would make the pair circular. |
-| **`telemetry/`** | The record. Off the request path; the service runs unchanged when tracing is switched off. |
-| `telemetry/stages.py` | Progress: what the run is doing, turned into the events a waiting caller sees. |
-| `telemetry/observability.py` | Tracing as a sink, never a dependency — the chain's identity, and one span per execution. |
+Every non-`__init__.py` module under `services/agent/` is listed below (enforced by `test_agent_readme_mentions_every_module`).
+
+### Root orchestrator
+Shared turn coordinator invoked by both HTTP routes so `/ask` and `/ask/stream` enforce identical checks.
+
+- **`turn.py`** — Coordinates one turn end to end: deadline, tool session, hydration, settlement, guardrails, presentation, and trace output.
+
+### `ingress/`
+HTTP/SSE transport, caller authentication, wire schemas, and prompt-safety checks before any model runs.
+
+- **`ingress/http.py`** — Starlette routes (`/ask`, `/ask/stream`, health check) handling IAM, SSE keepalives, streaming, and final responses.
+- **`ingress/contracts.py`** — Pydantic request/response contracts rejecting malformed payloads before and after model execution.
+- **`ingress/safety.py`** — Local delimiter/override rules always run first; Google Cloud Model Armor is off by default unless `MODEL_ARMOR_TEMPLATE` is set.
+- **`ingress/run.py`** — Developer CLI for invoking the agent directly over stdio or HTTP (off the request path).
+
+### `routing/`
+Leaf package owning slash-command dispatch, canonical tool registries, and upfront admission context.
+
+- **`routing/routing.py`** — Slash-command table (`/ehr`, `/labs`, `/meds`, `/pubmed`), routing predicates, and canonical tool wire-name registries.
+- **`routing/admission_context.py`** — Fetches structured admission features once upfront and frames them as grounded context.
+- **`routing/encounter.py`** — Classifies records as inpatient admissions versus outpatient visits outside readmission scope.
+
+### `engine/`
+Model execution, fixed command paths, MCP tool dispatch, and prompts. Never settles final citation prose.
+
+- **`engine/graph.py`** — Bounded LangGraph ReAct loop for open-ended clinical questions.
+- **`engine/deterministic.py`** — Fixed-tool command workflows (`/ehr`, `/labs`, `/meds`, `/pubmed`) with no open tool loop.
+- **`engine/gateway.py`** — Vertex AI gateway pinning `gemini-4-hydrogen` (`global`) for free-text/`/pubmed` and `gemini-2.5-flash` (`us-east1`) for `/ehr`/`/labs`/`/meds` and stall failover.
+- **`engine/model.py`** — Streaming model client capturing tokens, served model ID, safety flags, and finish reason.
+- **`engine/tool_executor.py`** — Default-deny `allowed_tools` checks, per-turn call/repeat budgets, session isolation, and payload projection before MCP calls.
+- **`engine/mcp_client.py`** — Pooled HTTP client for `services/mcp` with cached tool schemas and session recovery.
+- **`engine/comparators.py`** — Benchmark comparator extraction and abstract verification helpers.
+- **`engine/prompts.py`** — Single owner of the system prompt and per-command formatting instructions.
+
+### `postprocess/`
+Deterministic verification, prose settlement, and follow-up generation applied after model output.
+
+- **`postprocess/answer.py`** — Settles prose once in `turn.py`, repairs formatting, and owns fixed abstention and safety-filter fallbacks.
+- **`postprocess/guardrail.py`** — Verifies risk numbers, ages, medications, dispositions, labs, and dates against retrieved evidence.
+- **`postprocess/citations.py`** — Sole owner of `^[n]` citation parsing, renumbering, bounds checking, and note-section resolution.
+- **`postprocess/evidence_state.py`** — Structured session evidence record tracking retrieved facts across multi-turn chats.
+- **`postprocess/discharge_section.py`** — Restricts `/ehr` discharge summaries to note sections that state a discharge plan.
+- **`postprocess/followups.py`** — Zero-LLM follow-up chip generator built strictly from facts already in the record.
+
+### `presentation/`
+Read-only UI payload composition. Never alters citation indices or mutates agent state.
+
+- **`presentation/a2ui.py`** — Composes A2UI v0.9 surface messages and resolved citation metadata.
+- **`presentation/canvas.py`** — Builds risk bands, cohort tables, medication grids, lab trajectories, and unavailable states.
+- **`presentation/domain.py`** — Shared display labels for features, note sections, and article fields.
+
+### `telemetry/`
+Off-path observability sink; the service runs unchanged when tracing is disabled.
+
+- **`telemetry/observability.py`** — Langfuse client lifecycle, spans, and post-guardrail root trace I/O.
+- **`telemetry/stages.py`** — Builds SSE progress stage events emitted while a turn is in flight.
+
+## Run & Test
+
+```bash
+.venv/bin/pytest tests/agent/test_layer_separation.py -q   # boundary invariants & README module coverage
+make check                                                  # full offline CI suite (zero cloud credentials)
+```
+
+End-to-end Tier 1 / Tier 2 evaluation harness and scorecard: [`evaluation/`](../../evaluation/) and [`docs/EVALUATION.md`](../../docs/EVALUATION.md).

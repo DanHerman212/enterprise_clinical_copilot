@@ -1,58 +1,68 @@
 flowchart LR
-  caller["Django site"] --> http
+  caller["Django BFF<br/>POST /ask · /ask/stream"] --> ingress
 
-  subgraph ingress["ingress — the surface"]
+  subgraph ingress["ingress/ — Auth, SSE & Prompt Safety"]
     http["http.py"]
     contracts["contracts.py"]
+    safety["safety.py"]
+    run["run.py"]
   end
 
-  subgraph turnpkg["turn — one turn, transport-blind"]
-    turn["turn.py"]
+  subgraph turn_box["turn.py — Turn Orchestrator"]
+    direction LR
+
+    subgraph engine["engine/ — Loop, Fast Paths & Model Gateway"]
+      graph["graph.py"]
+      deterministic["deterministic.py"]
+      gateway["gateway.py"]
+      model["model.py"]
+      tool_exec["tool_executor.py"]
+      mcp["mcp_client.py"]
+      comparators["comparators.py"]
+      prompts["prompts.py"]
+    end
+
+    subgraph postprocess["postprocess/ — Settlement, Guardrails & Citations"]
+      answer["answer.py"]
+      guard["guardrail.py"]
+      cites["citations.py"]
+      evstate["evidence_state.py"]
+      disch["discharge_section.py"]
+      follow["followups.py"]
+    end
+
+    subgraph presentation["presentation/ — Read-Only A2UI Canvas & Sources"]
+      a2ui["a2ui.py"]
+      canvas["canvas.py"]
+      domain["domain.py"]
+    end
+
+    engine --> postprocess --> presentation
   end
 
-  subgraph routing["routing — the question"]
+  subgraph routing["routing/ — Slash Commands & Admission Context"]
     route["routing.py"]
     admctx["admission_context.py"]
+    encounter["encounter.py"]
   end
 
-  subgraph engine["engine — the run"]
-    flow["graph.py"]
-    deterministic["deterministic.py"]
-    prompts["prompts.py"]
-    model["model.py"]
-    mcp["mcp_client.py"]
-  end
-
-  subgraph postprocess["postprocess — what may be served"]
-    guard["guardrail.py"]
-    cites["citations.py"]
-    follow["followups.py"]
-  end
-
-  subgraph presentation["presentation — what it looks like"]
-    a2ui["a2ui.py"]
-    canvas["canvas.py"]
-    domain["domain.py"]
-  end
-
-  subgraph telemetry["telemetry — the record"]
+  subgraph telemetry["telemetry/ — Langfuse Sink & SSE Stages"]
     obs["observability.py"]
     stages["stages.py"]
   end
 
-  http --> turn --> flow --> guard --> a2ui --> answer["the answer"]
-  contracts -.-> http
-  route -.-> flow
-  admctx -.-> turn
-  prompts -.-> flow
-  deterministic -.-> flow
-  model -.-> flow
-  mcp <--> flow
-  mcp <--> tools["MCP server"]
-  cites -.-> guard
-  cites -.-> a2ui
-  canvas -.-> a2ui
-  domain -.-> canvas
-  follow -.-> a2ui
-  stages -.-> turn
-  obs -.-> turn
+  vertex["Vertex AI Gemini<br/>gemini-4-hydrogen (global)<br/>gemini-2.5-flash (us-east1)"]
+  mcp_srv["MCP Tool Server<br/>services/mcp · Patient-Isolated Tools"]
+  langfuse["Langfuse<br/>Off-Path Traces"]
+  out["Guardrail-Checked Answer<br/>SSE / JSON"]
+
+  ingress --> turn_box
+  presentation --> out
+  gateway <--> vertex
+  mcp <--> mcp_srv
+
+  ingress -.-> telemetry
+  turn_box -.-> telemetry
+  telemetry -.-> langfuse
+  turn_box -.-> routing
+  engine -.-> routing

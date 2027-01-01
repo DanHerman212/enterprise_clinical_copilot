@@ -146,6 +146,17 @@ def test_agent_module_manifest_is_exact():
     assert AGENT_MODULES - actual == set(), "modules named by the tree are missing"
 
 
+def test_agent_readme_mentions_every_module():
+    """Every non-__init__.py module in services/agent/ is documented in its README."""
+    readme_text = pathlib.Path(SERVICES, "agent", "README.md").read_text(encoding="utf-8")
+    missing = sorted(
+        mod
+        for mod in AGENT_MODULES
+        if not mod.endswith("__init__.py") and mod not in readme_text
+    )
+    assert not missing, f"modules missing from services/agent/README.md: {missing}"
+
+
 # --- the one-way subpackage DAG ---------------------------------------------
 
 #: What each package may import, from `docs/architecture/13-agent_module_boundaries.md`

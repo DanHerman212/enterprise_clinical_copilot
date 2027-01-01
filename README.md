@@ -60,7 +60,7 @@ make setup
 make check
 ```
 
-`make setup` installs `services/agent/requirements.txt`, `services/mcp/requirements.txt`, and `requirements-dev.txt` into `.venv` (shared with [`.github/workflows/ci.yml`](.github/workflows/ci.yml); includes `openai` for the OpenAI-compatible cross-vendor judge client in `evaluation/platform/judge_call.py`). `make check` runs Ruff lint/complexity, Bandit SAST, layer-boundary checks, and 3,000+ offline tests.
+`make setup` installs SHA-256 hash-locked dependencies from `requirements-ci.lock` into `.venv` (generated from `services/agent/requirements.txt`, `services/mcp/requirements.txt`, and `requirements-dev.txt`, and shared with [`.github/workflows/ci.yml`](.github/workflows/ci.yml); includes `openai` for the OpenAI-compatible cross-vendor judge client in `evaluation/platform/judge_call.py`). `make check` runs Ruff lint/complexity, Bandit SAST, layer-boundary checks, and 3,000+ offline tests.
 
 ## Design Decisions
 

@@ -23,19 +23,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: |
-            services/agent/requirements.txt
-            services/mcp/requirements.txt
-            requirements-dev.txt
+          cache-dependency-path: requirements-ci.lock
 
-      - name: Install pinned dependencies (shared with make setup)
+      - name: Install hash-locked dependencies (shared with make setup)
         run: |
           # kfp-server-api (transitive dep of kfp==2.16.1) is sdist-only on PyPI;
-          # every other package resolves strictly from binary wheels.
-          pip install --quiet --no-cache-dir --only-binary :all: --no-binary kfp-server-api \
-            -r services/agent/requirements.txt \
-            -r services/mcp/requirements.txt \
-            -r requirements-dev.txt
+          # every other package resolves strictly from SHA-256 verified binary wheels.
+          pip install --quiet --no-cache-dir --require-hashes --only-binary :all: --no-binary kfp-server-api \
+            -r requirements-ci.lock
 
       - name: Ruff lint & complexity (C901 <= 15)
         run: ruff check services/ shared/

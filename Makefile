@@ -16,10 +16,7 @@ check-venv:
 
 setup:
 	@test -x "$(VENV)/bin/pip" || { echo "Error: $(VENV)/bin/pip not found. Run 'python3.12 -m venv $(VENV)' first." >&2; exit 1; }
-	$(VENV)/bin/pip install --only-binary :all: --no-binary kfp-server-api \
-		-r services/agent/requirements.txt \
-		-r services/mcp/requirements.txt \
-		-r requirements-dev.txt
+	$(VENV)/bin/pip install --require-hashes --only-binary :all: --no-binary kfp-server-api -r requirements-ci.lock
 
 lint: check-venv
 	$(VENV)/bin/ruff check services/ shared/

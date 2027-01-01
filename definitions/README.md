@@ -36,4 +36,4 @@ npx --yes @dataform/cli@3.0.0 install
 npx --yes @dataform/cli@3.0.0 run
 ```
 
-See [`mlops/README.md`](../mlops/README.md) for downstream training and [Layer 7 — Data & Indexes](https://www.danielmherman.com/projects/enterprise-clinical-copilot/data-and-indexes/) for the data architecture.
+See [`mlops/README.md`](../mlops/README.md) for downstream training.

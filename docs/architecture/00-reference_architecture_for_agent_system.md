@@ -11,8 +11,6 @@ This layered separation enforces a strict division of responsibilities: user int
 
 ![System architecture diagram showing Cloud Armor, Django BFF, Agent Orchestrator, MCP Tool Server, BigQuery, Vertex AI, PubMed, and offline Dataform/MLOps pipelines](../../assets/diagrams/system_topology.png)
 
-*Interactive 12-layer deep-dive explorer: [danielmherman.com/projects/enterprise-clinical-copilot](https://www.danielmherman.com/projects/enterprise-clinical-copilot/).*
-
 ---
 
 ## 3. Core Architectural Terms

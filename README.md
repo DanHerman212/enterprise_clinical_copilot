@@ -81,6 +81,6 @@ make check
 ## Documentation
 
 - **Evaluation Scorecard:** [`docs/EVALUATION.md`](docs/EVALUATION.md) — benchmarks, failure breakdown, confidence intervals, and the `87 / 87` zero-LLM cohort check.
-- **Architecture & Full Repository Map:** [`docs/architecture/README.md`](docs/architecture/README.md) — system overview (`00`), 3 CI-enforced module-boundary charters (`13`–`15`), links to the live 12-layer explorer on danielmherman.com, and full directory map.
+- **Architecture & Full Repository Map:** [`docs/architecture/README.md`](docs/architecture/README.md) — system overview (`00`), 3 CI-enforced module-boundary charters (`13`–`15`), and full directory map.
 - **Judge Rubric (`v9`):** [`evaluation/rubric.md`](evaluation/rubric.md) — frozen 6-dimension grading rubric for the cross-vendor LLM judge.
 - **Readmission ML Pipeline:** [`mlops/README.md`](mlops/README.md) — Dataform feature lineage, XGBoost training gates, and TreeSHAP serving contract.
